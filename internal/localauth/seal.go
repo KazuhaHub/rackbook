@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -90,6 +91,11 @@ func newReplaySet(now func() time.Time) *replaySet {
 // Use records the nonce. It returns false when the nonce was used before, or when the set has no room for this
 // bucket (nothing is evicted: a full bucket must not push out another's entries).
 func (r *replaySet) Use(nonce, bucket string, expires time.Time) bool {
+	return r.Record(nonce, bucket, expires) == useOK
+}
+
+// Record is Use with the reason: a nonce that was used before (a replay) or no room.
+func (r *replaySet) Record(nonce, bucket string, expires time.Time) useResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -97,14 +103,24 @@ func (r *replaySet) Use(nonce, bucket string, expires time.Time) bool {
 		r.purge(now)
 	}
 	if _, dup := r.used[nonce]; dup {
-		return false
+		return useDup
 	}
 	if len(r.used) >= replayCapacity || r.perBkt[bucket] >= replayPerBucket {
-		return false
+		return useFull
 	}
 	r.used[nonce], r.owner[nonce] = expires, bucket
 	r.perBkt[bucket]++
-	return true
+	return useOK
+}
+
+// Room says a use for the bucket would be recorded now. While the set has no room the CAPTCHA is required (8.5).
+func (r *replaySet) Room(bucket string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.used) >= replayCapacity || r.perBkt[bucket] >= replayPerBucket {
+		r.purge(r.now())
+	}
+	return len(r.used) < replayCapacity && r.perBkt[bucket] < replayPerBucket
 }
 
 func (r *replaySet) purge(now time.Time) {
@@ -141,6 +157,10 @@ type ceremonyToken struct {
 	Data    *webauthn.SessionData `json:"d"`
 	// Extra carries what the caller needs back when the ceremony is finished (the hold of a setup).
 	Extra string `json:"x,omitempty"`
+	// The attempt of the CAPTCHA (8.7) is this same token: what it was minted for ("login" or "link", empty without a CAPTCHA) and, for
+	// the image provider, the answer of the image drawn for it. Nothing about it is kept by the server.
+	Kind string `json:"k,omitempty"`
+	Img  string `json:"a,omitempty"`
 }
 
 type sealedSessions struct {
@@ -156,6 +176,10 @@ func (ss *sealedSessions) Put(ctx context.Context, data *webauthn.SessionData) (
 		return "", err
 	}
 	t := ceremonyToken{Nonce: base64.RawURLEncoding.EncodeToString(n), Bucket: bucketOf(ctx), Expires: ss.now().Add(ceremonyTTL).Unix(), Data: data, Extra: extraOf(ctx)}
+	if m := metaOf(ctx); m != nil {
+		t.Kind, t.Img = m.Kind, m.Img
+		m.Nonce = nonceHex(t.Nonce)
+	}
 	return ss.s.seal(ss.purpose, t)
 }
 
@@ -169,10 +193,47 @@ func (ss *sealedSessions) Take(ctx context.Context, id string) (*webauthn.Sessio
 	if t.Bucket != bucketOf(ctx) || !now.Before(time.Unix(t.Expires, 0)) || t.Extra != extraOf(ctx) {
 		return nil, false
 	}
-	if !ss.replay.Use(t.Nonce, t.Bucket, time.Unix(t.Expires, 0)) {
+	// an attempt whose nonce the CAPTCHA has already recorded in this request (in the free set, the image set or the solved set) is
+	// not recorded a second time: it is single use all the same, and a verified solve must not lose its passkey to a full set
+	if spentOf(ctx) != t.Nonce && !ss.replay.Use(t.Nonce, t.Bucket, time.Unix(t.Expires, 0)) {
 		return nil, false
 	}
 	return t.Data, true
+}
+
+// attemptMeta is what an attempt is minted with, and what minting it reports back.
+type attemptMeta struct {
+	Kind  string // "login" or "link"; empty = a ceremony without a CAPTCHA
+	Img   string // the image answer, sealed into the token
+	Nonce string // out: the nonce of the minted token, hex (the cdata of Turnstile)
+}
+
+const ctxMeta ctxKey = 3
+const ctxSpent ctxKey = 4
+const ctxSolved ctxKey = 5
+
+// withSolved says the attempt carried a CAPTCHA that verified (as opposed to one for which none was needed).
+func withSolved(ctx context.Context) context.Context { return context.WithValue(ctx, ctxSolved, true) }
+func solvedOf(ctx context.Context) bool              { b, _ := ctx.Value(ctxSolved).(bool); return b }
+
+func withMeta(ctx context.Context, m *attemptMeta) context.Context {
+	return context.WithValue(ctx, ctxMeta, m)
+}
+func metaOf(ctx context.Context) *attemptMeta { m, _ := ctx.Value(ctxMeta).(*attemptMeta); return m }
+
+// withSpent says the CAPTCHA has recorded this nonce (as the token carries it) in this request.
+func withSpent(ctx context.Context, nonce string) context.Context {
+	return context.WithValue(ctx, ctxSpent, nonce)
+}
+func spentOf(ctx context.Context) string { s, _ := ctx.Value(ctxSpent).(string); return s }
+
+// nonceHex is the nonce as hex, which is what the page puts into the Turnstile widget as cdata.
+func nonceHex(nonce string) string {
+	raw, err := base64.RawURLEncoding.DecodeString(nonce)
+	if err != nil {
+		return ""
+	}
+	return hex.EncodeToString(raw)
 }
 
 const ctxExtra ctxKey = 2

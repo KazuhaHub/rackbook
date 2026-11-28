@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
+	"github.com/kazuhahub/rackbook/internal/audit"
 )
 
 // The commands of the online command line (docs/design-local-accounts.md, 11.2). They run in the server, through the
@@ -25,6 +26,20 @@ type AdminRequest struct {
 	Operator string `json:"operator"`
 	// GrantAdmin (recover): also commit local:<username> to auth.roles.admin, online only.
 	GrantAdmin bool `json:"grant_admin,omitempty"`
+	// Secret is the CAPTCHA secret of captcha-secret-set. It crosses only the sealed admin channel (or stays in the offline
+	// command's process); it is never printed, logged or recorded, and the type does not print itself.
+	Secret accounts.Secret `json:"secret,omitempty"`
+}
+
+// The commands that set and clear the CAPTCHA secret (9.3): the Sign-in & security page is piece 6, and until then this is the way.
+const (
+	CmdCaptchaSecretSet   = "captcha-secret-set"
+	CmdCaptchaSecretClear = "captcha-secret-clear"
+)
+
+// IsCaptchaSecretCmd says the command is about the CAPTCHA secret (it needs secrets.enc, not the account store).
+func IsCaptchaSecretCmd(cmd string) bool {
+	return cmd == CmdCaptchaSecretSet || cmd == CmdCaptchaSecretClear
 }
 
 // AdminResponse is its result. Links are complete only when the server knows its --base-url.
@@ -66,6 +81,10 @@ type AdminEnv struct {
 	// GrantAdmin commits the admin role entry; nil = not available (the offline command line).
 	GrantAdmin func(username, operator string) error
 	Now        func() time.Time
+	// Secrets is secrets.enc, for captcha-secret-set and -clear. EnvSecretSet says RACKBOOK_CAPTCHA_SECRET is set for the server,
+	// which then decides the secret (9.3); nil = it is not.
+	Secrets      *accounts.Secrets
+	EnvSecretSet func() bool
 }
 
 func (e AdminEnv) now() time.Time {
@@ -101,6 +120,9 @@ var ErrLastLocalAdmin = errors.New("this is the last active local administrator,
 
 // Do runs one command.
 func (e AdminEnv) Do(req AdminRequest) AdminResponse {
+	if IsCaptchaSecretCmd(req.Cmd) {
+		return e.captchaSecret(req)
+	}
 	by := accounts.CLI(strings.TrimSpace(req.Operator))
 	now := e.now()
 	user := normalise(req.Username)
@@ -233,6 +255,55 @@ func (e AdminEnv) Do(req AdminRequest) AdminResponse {
 	return fail1(fmt.Errorf("unknown command %q", req.Cmd))
 }
 
+// captchaSecret stores or clears the CAPTCHA secret in secrets.enc, as an audited change (settings_secret_set or
+// settings_secret_cleared, with the name and never the value). A blank secret is refused (it would mean "keep", 9.3); removing takes
+// the explicit clear command.
+func (e AdminEnv) captchaSecret(req AdminRequest) AdminResponse {
+	op := strings.TrimSpace(req.Operator)
+	if op == "" {
+		return AdminResponse{Error: "an operator name is needed for the audit event (--operator)"}
+	}
+	if e.Secrets == nil {
+		return AdminResponse{Error: "secrets.enc is not available", Code: "no_secrets"}
+	}
+	actor := audit.Event{Method: "cli", Detail: []string{"operator:" + op}}
+	env := e.EnvSecretSet != nil && e.EnvSecretSet()
+	if env {
+		return AdminResponse{Error: "RACKBOOK_CAPTCHA_SECRET is set for the server: the deployment decides the secret and the stored one is not used. Unset it first", Code: "set_by_deployment"}
+	}
+	if req.Cmd == CmdCaptchaSecretClear {
+		if !e.Secrets.Status().HasCaptchaSecret {
+			return AdminResponse{OK: true, Lines: []string{"no CAPTCHA secret was stored"}}
+		}
+		if err := e.Secrets.Apply(accounts.Update{Clear: []string{accounts.SecretCaptcha}}, actor); err != nil {
+			return fail1(err)
+		}
+		return AdminResponse{OK: true, Lines: []string{"the CAPTCHA secret is cleared; a token provider cannot verify until a new one is set"}}
+	}
+	v := string(req.Secret)
+	if err := CheckCaptchaSecret(v); err != nil {
+		return AdminResponse{Error: err.Error(), Code: "bad_secret"}
+	}
+	if err := e.Secrets.Apply(accounts.Update{Set: map[string]string{accounts.SecretCaptcha: v}}, actor); err != nil {
+		return fail1(err)
+	}
+	return AdminResponse{OK: true, Lines: []string{"the CAPTCHA secret is stored in secrets.enc (it is never shown again)"}}
+}
+
+// CheckCaptchaSecret says a provider secret is plausible: printable characters only, no spaces, and a length a provider could
+// have issued. It is also what stops a pasted line break or a whole file from being stored. The error never holds the value.
+func CheckCaptchaSecret(v string) error {
+	if len(v) < 8 || len(v) > 512 {
+		return errors.New("the CAPTCHA secret must be between 8 and 512 characters")
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' {
+			return errors.New("the CAPTCHA secret may hold only printable ASCII characters, with no spaces or line breaks")
+		}
+	}
+	return nil
+}
+
 func (e AdminEnv) resetLink(user, scope, tok string, now time.Time) AdminLink {
 	return AdminLink{Username: user, Kind: accounts.LinkReset, Scope: scope, URL: e.link(tok), Expires: now.Add(e.ResetTTL()).UTC().Format(time.RFC3339)}
 }
@@ -255,6 +326,7 @@ func (s *Service) AdminEnv() AdminEnv {
 		},
 		Now:     s.now,
 		Revoker: s.currentRevoker(), CommonList: s.o.CommonList,
+		Secrets: s.o.Secrets, EnvSecretSet: s.CaptchaEnvSecretSet,
 	}
 }
 

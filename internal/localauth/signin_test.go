@@ -1,9 +1,7 @@
 package localauth
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -754,40 +752,30 @@ func TestEveryAnswerIsNoStoreJSON(t *testing.T) {
 	_ = http.StatusOK
 }
 
-type fakeCaptcha struct{ required bool }
-
-func (f *fakeCaptcha) Required(bucket, name string) bool { return f.required }
-func (f *fakeCaptcha) Verify(_ context.Context, _, solve, _ string) error {
-	if solve == "right" {
-		return nil
-	}
-	return errors.New("wrong")
-}
-
-// The CAPTCHA is piece 5: off here, with a hook that the sign-in asks before the throttle when one is set.
-func TestCaptchaHookPointIsOffAndAsksBeforeTheThrottleWhenSet(t *testing.T) {
+// With the CAPTCHA off (the default) the sign-in is the sign-in of piece 4: the attempt says "captcha": false and carries no
+// challenge, a login needs no attempt and no solve, and a network that reaches the throttle is refused until the window ends.
+func TestCaptchaIsOffUntilEnabled(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	alice := e.addAccount("alice")
-	if r := e.browser(addrA).post("/auth/local/attempt", map[string]string{}); r.json()["captcha"] != false {
-		t.Fatalf("%s", r.Body)
+	a := e.browser(addrA).post("/auth/local/attempt", map[string]string{})
+	if a.json()["captcha"] != false || a.json()["challenge"] != nil || a.json()["attempt"] == "" {
+		t.Fatalf("%s", a.Body)
 	}
 	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 200 {
 		t.Fatalf("with no CAPTCHA configured: %d %s", r.Status, r.Body)
 	}
-	fc := &fakeCaptcha{required: true}
-	e2 := newEnv(t, envOpts{mutate: func(o *Options) { o.Captcha = fc }})
-	alice2 := e2.addAccount("alice")
-	before := e2.svc.sample.seq()
-	r := e2.login1(e2.browser(addrA), alice2, goodPassword, e2.code(alice2))
-	if r.Status != 401 || r.code() != "captcha_required" || e2.svc.sample.seq() != before {
-		t.Fatalf("an unsolved CAPTCHA must refuse before any hash: %d %s", r.Status, r.Body)
+	b := e.browser(addrB)
+	for i := 0; i < 10; i++ {
+		e.login1(b, alice, "wrong password!!", "")
 	}
-	if a := e2.browser(addrA).post("/auth/local/attempt", map[string]string{}); a.json()["captcha"] != true {
-		t.Fatalf("%s", a.Body)
+	if r := e.login1(b, alice, goodPassword, e.code(alice)); r.Status != 429 || r.code() != "too_many_attempts" {
+		t.Fatalf("the throttle refuses with the CAPTCHA off: %d %s", r.Status, r.Body)
 	}
-	ok := e2.browser(addrA).post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": e2.code(alice2), "captcha": "right"})
-	if ok.Status != 200 {
-		t.Fatalf("%d %s", ok.Status, ok.Body)
+	if got := e.svc.CSPSources("/auth/login"); got != nil {
+		t.Fatalf("no CAPTCHA, no origins: %v", got)
+	}
+	if len(e.events("captcha_failed")) != 0 {
+		t.Fatal("no CAPTCHA, no captcha_failed")
 	}
 }
 

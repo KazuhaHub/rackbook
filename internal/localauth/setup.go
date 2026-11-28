@@ -31,6 +31,10 @@ const (
 
 type linkRequest struct {
 	Token string `json:"token"`
+	// Attempt and Captcha are the attempt (POST /auth/local/attempt with context "link") and the solve, which opening a link
+	// needs while the CAPTCHA is on (8.5).
+	Attempt string `json:"attempt,omitempty"`
+	Captcha string `json:"captcha,omitempty"`
 }
 
 type setupFailures struct {
@@ -143,7 +147,13 @@ func (s *Service) setupOpen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if c := s.tables.Pre(f.bucket, "", set.ThrottleMax, set.ThrottleWindow); c.Throttled {
+	// with the CAPTCHA on for links it is always required, so it stands in for the throttle's refusal (8.2, 8.5)
+	if s.captchaConfig(set, kindLink).on {
+		if _, ans := s.captchaGate(r.Context(), set, kindLink, f.bucket, "", f.addr, in.Attempt, in.Captcha); ans != nil {
+			s.answerCaptcha(w, f, ans)
+			return
+		}
+	} else if c := s.tables.Pre(f.bucket, "", set.ThrottleMax, set.ThrottleWindow); c.Throttled {
 		s.refuseEarly(w, f, "throttled")
 		return
 	}

@@ -149,6 +149,44 @@ func (t *tables) NameFails(name string, window time.Duration) int {
 	return r.fails
 }
 
+// CaptchaOver says the CAPTCHA trigger of after_failures has fired for this attempt (8.5): the bucket or the typed name has
+// threshold failures in the throttle window, or the bucket has reached the throttle's max (the CAPTCHA then stands in for the
+// refusal, 8.2). It reads only the memory tables, which treat an existing name and an unknown one alike, so whether a CAPTCHA
+// appears never says whether a name exists. A name or a pair that cannot get a row (the bucket has used its quota of rows) is
+// treated as over the threshold (8.6). An empty name has no name or pair to look at.
+func (t *tables) CaptchaOver(bucket, name string, threshold, throttleMax int, window time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if r := t.buck[bucket]; r != nil {
+		r.live(now, window)
+		if r.fails >= threshold || r.fails >= throttleMax {
+			return true
+		}
+	}
+	if name == "" {
+		return false
+	}
+	nk := t.nameKey(name)
+	if r := t.name[nk]; r != nil {
+		r.live(now, window)
+		if r.fails >= threshold {
+			return true
+		}
+	} else if n := t.newNames[bucket]; n != nil && n.hour == now.Unix()/3600 && n.n >= maxNewNameRowsPerHour {
+		return true // the bucket has made all the name rows it may this hour: a name it cannot count is over
+	}
+	if r := t.pair[pairKey{nk, bucket}]; r != nil {
+		r.live(now, window)
+		if r.fails >= threshold {
+			return true
+		}
+	} else if t.pairsOf[bucket] >= maxPairRowsPerBucket {
+		return true
+	}
+	return false
+}
+
 // ticket is the reservation of one attempt in the tables: Begin counts the attempt as a failure before any work is done, so that
 // a burst of parallel requests cannot all be checked against the counts that were there before the first of them. A success gives
 // it back (Refund); a failure keeps it. The locks the attempt set are remembered so that a success undoes them too.
@@ -188,7 +226,7 @@ func (t *tables) Begin(bucket, name string, max int, window time.Duration, lock 
 	if r := t.name[nk]; r != nil {
 		c.Locked = c.Locked || r.locked(now)
 	}
-	if enforce && (c.Throttled || c.Locked) {
+	if enforce && (c.Throttled && !lock.CaptchaInstead || c.Locked) {
 		return ticket{}, c
 	}
 	tk := ticket{counted: true, bucket: bucket, pk: pk, nk: nk}
@@ -400,4 +438,7 @@ type lockSetting struct {
 	Enabled  bool
 	Duration time.Duration
 	Scope    string
+	// CaptchaInstead: the CAPTCHA is on for this sign-in, so reaching the throttle makes it required (it was checked before the
+	// throttle) instead of refusing the network (8.2). The attempt is still counted, and the locks still refuse.
+	CaptchaInstead bool
 }

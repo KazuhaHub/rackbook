@@ -54,23 +54,21 @@ type Options struct {
 	Now      func() time.Time
 	Sleep    func(time.Duration) // a test seam; nil = time.Sleep
 	Logger   *slog.Logger
-	// Captcha is the hook of piece 5; nil = the CAPTCHA is off.
-	Captcha Captcha
+	// Secrets is secrets.enc, where the CAPTCHA secret of a token provider is stored (9.3); nil = none stored.
+	Secrets *accounts.Secrets
+	// EnvCaptchaSecret is RACKBOOK_CAPTCHA_SECRET. When set it wins over the stored secret, and the command line cannot change it.
+	EnvCaptchaSecret accounts.Secret
+	// CaptchaHTTP and CaptchaEndpoint are seams for tests, which point the siteverify calls at a fake on 127.0.0.1; both are
+	// empty in production (the provider's public endpoint, the default transport).
+	CaptchaHTTP     *http.Client
+	CaptchaEndpoint string
+	// SkipProbe leaves the outage probe's timer off (tests call probeOnce themselves).
+	SkipProbe bool
 	// CommonList is a list of common passwords for the password rules and for the gate; nil (always, in production) = the embedded
 	// list. Local sign-in opens only when the list has accounts.MinCommonPasswords entries (see Ready).
 	CommonList *accounts.CommonList
 	// SkipCalibration leaves the hash-only sample empty at start (tests fill it themselves).
 	SkipCalibration bool
-}
-
-// Captcha is the hook point of the CAPTCHA (docs/design-local-accounts.md, 8.5; piece 5). It is off: the server gives no
-// implementation, the throttle and the NIST cap always apply, and a throttled network is refused until the window ends.
-// A later piece sets Options.Captcha and the sign-in asks it before the throttle, as 8.1 orders.
-type Captcha interface {
-	// Required says a CAPTCHA must be solved for this attempt now (the trigger of 8.5). name is the typed name.
-	Required(bucket, name string) bool
-	// Verify checks the solve the request carries; an error refuses the attempt (401 captcha_required).
-	Verify(ctx context.Context, attempt, solve, remoteIP string) error
 }
 
 // Service implements the sign-in of local accounts.
@@ -90,6 +88,15 @@ type Service struct {
 	sealer  *sealer
 	replay  *replaySet
 	pk      *passkeyKit
+
+	// the CAPTCHA (captcha.go): the image and solved sets of 8.7, the rendering budget, the siteverify slots, the aggregated
+	// captcha_failed events and the outage probe
+	imageSet        *nonceSet
+	solved          *solvedSet
+	imgBudget       *imageBudget
+	siteverifySlots chan struct{}
+	capFailed       *aggregator
+	probe           probe
 
 	// degraded is set when a counter write or an audit line could not be written. While it is set every attempt, right or wrong,
 	// gets the same 503 before anything is verified; a probe write on a backoff clears it when the store works again.
@@ -138,6 +145,9 @@ func New(o Options) (*Service, error) {
 	s.refused = newAggregator("login_refused", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.sealer = newSealer(o.Key)
 	s.replay = newReplaySet(s.now)
+	s.imageSet, s.solved, s.imgBudget = newNonceSet(s.now, imageSetPerBucket, imageSetCapacity), newSolvedSet(s.now), newImageBudget(s.now)
+	s.siteverifySlots = make(chan struct{}, maxSiteverifyInFlight)
+	s.capFailed = newAggregator("captcha_failed", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.guard = newAcctGuard()
 	s.writeEst, s.sleepers = 2*time.Millisecond, make(chan struct{}, maxSSOSleepers)
 	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.replay); err != nil {
@@ -149,6 +159,11 @@ func New(o Options) (*Service, error) {
 	}
 	s.wg.Add(1)
 	go s.flusher()
+	s.warnCaptcha()
+	if !o.SkipProbe {
+		s.wg.Add(1)
+		go s.probeLoop()
+	}
 	return s, nil
 }
 
@@ -157,6 +172,7 @@ func (s *Service) Close() {
 	s.once.Do(func() { close(s.stop) })
 	s.wg.Wait()
 	s.refused.Flush(s.now(), true)
+	s.capFailed.Flush(s.now(), true)
 }
 
 // calibrate runs the hash-only sample's first runs through the slots, in the background (8.6).
@@ -184,6 +200,7 @@ func (s *Service) flusher() {
 			return
 		case <-t.C:
 			s.refused.Flush(s.now(), false)
+			s.capFailed.Flush(s.now(), false)
 		}
 	}
 }
@@ -414,3 +431,16 @@ func contextBackground() context.Context { return context.Background() }
 // SSOOnlyInForce says sso_only is on, offered, and backed by a local administrator (see ssoOnly): the role editor refuses
 // to remove the last local administrator while it is.
 func (s *Service) SSOOnlyInForce() bool { return s.ssoOnly(s.settings()) }
+
+// warnCaptcha says at start what is wrong with the CAPTCHA settings, so that the operator does not find out from a refused sign-in:
+// a token provider without a secret refuses every sign-in that needs a CAPTCHA, because nothing can verify the solve (8.5, fail
+// closed).
+func (s *Service) warnCaptcha() {
+	set := s.settings()
+	if !set.CaptchaEnabled || !config.TokenProvider(set.CaptchaProvider) {
+		return
+	}
+	if _, ok := s.captchaSecret(); !ok {
+		s.log.Warn("auth.captcha uses a token provider and no secret is set: a sign-in that needs a CAPTCHA is refused until it is (rackbook accounts captcha-secret set, or RACKBOOK_CAPTCHA_SECRET)", "provider", set.CaptchaProvider)
+	}
+}

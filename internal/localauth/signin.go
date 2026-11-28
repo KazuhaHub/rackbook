@@ -19,8 +19,16 @@ import (
 // The one-step sign-in (docs/design-local-accounts.md, 5.6 and 8): the password and the second factor are checked in
 // the same request and a failure never says which was wrong.
 
-// attempt starts a passkey ceremony: a sealed token that carries the challenge. With the CAPTCHA (piece 5) it
-// also says whether a CAPTCHA is needed now; it never is yet.
+// attemptRequest is the optional body of POST /auth/local/attempt: what the attempt is for ("login", the default, or "link"; any
+// other context, such as a passkey proof, mints a ceremony without a CAPTCHA) and, for the CAPTCHA trigger, the name typed so far.
+type attemptRequest struct {
+	Context  string `json:"context"`
+	Username string `json:"username"`
+}
+
+// attempt mints an attempt: a sealed token that carries a passkey challenge and, with the CAPTCHA, what it is for, whether a
+// CAPTCHA is needed now and, for the image provider, the answer of the image drawn for it (8.7). Minting costs the server
+// nothing it keeps. With the CAPTCHA off it is the ceremony of piece 4 and says "captcha": false.
 func (s *Service) attempt(w http.ResponseWriter, r *http.Request) {
 	bucket, _ := s.where(r)
 	if s.tables.Flood(bucket) {
@@ -28,14 +36,54 @@ func (s *Service) attempt(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "too_many_attempts", msgTooMany)
 		return
 	}
-	opts, token, err := s.pk.BeginLogin(withBucket(r.Context(), bucket))
+	var in attemptRequest
+	if r.ContentLength != 0 {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in) // a body that is not understood is an empty one
+	}
+	set := s.settings()
+	kind := in.Context
+	if kind == "" {
+		kind = kindLogin
+	}
+	c := s.captchaConfig(set, kind)
+	meta := &attemptMeta{}
+	need, image := false, ""
+	if c.on {
+		meta.Kind = kind
+		if need = s.captchaRequired(c, set, kind, bucket, normalise(in.Username)); need && !config.TokenProvider(c.provider) {
+			var err error
+			if image, meta.Img, err = s.drawImage(bucket); err != nil {
+				if errors.Is(err, errImageBudget) {
+					s.sleep(refusalDelay)
+					fail(w, http.StatusTooManyRequests, "too_many_attempts", msgTooMany)
+					return
+				}
+				s.log.Error("could not draw a CAPTCHA image", "err", err)
+				fail(w, http.StatusInternalServerError, "internal", "internal error")
+				return
+			}
+		}
+	}
+	opts, token, err := s.pk.BeginLogin(withMeta(withBucket(r.Context(), bucket), meta))
 	if err != nil {
 		s.log.Error("could not start a passkey ceremony", "err", err)
 		fail(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	needed := s.o.Captcha != nil && s.o.Captcha.Required(bucket, "")
-	reply(w, http.StatusOK, map[string]any{"attempt": token, "captcha": needed, "passkey": opts})
+	out := map[string]any{"attempt": token, "captcha": need, "passkey": opts}
+	if need {
+		ch := map[string]any{"provider": c.provider}
+		switch c.provider {
+		case config.CaptchaImage:
+			ch["image"] = image
+		case config.CaptchaTurnstile:
+			ch["site_key"], ch["action"], ch["cdata"] = c.siteKey, kind, meta.Nonce
+		default:
+			ch["site_key"] = c.siteKey
+		}
+		out["challenge"] = ch
+	}
+	reply(w, http.StatusOK, out)
 }
 
 type signInRequest struct {
@@ -94,14 +142,12 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	ctx := withBucket(r.Context(), bucket)
 	f := facts{name: name, bucket: bucket, addr: addr}
 
-	// the CAPTCHA, when one is configured and needed (piece 5): an unsolved one is the same answer for every name
-	if c := s.o.Captcha; c != nil && c.Required(bucket, name) {
-		if err := c.Verify(ctx, in.Attempt, in.Captcha, addr); err != nil {
-			f.reason = "captcha"
-			s.record(f)
-			fail(w, http.StatusUnauthorized, "captcha_required", "Please confirm you are a person.")
-			return
-		}
+	// the CAPTCHA, when it is on (8.1, step 1): the attempt is opened and a solve verified before the name is looked up or anything is
+	// hashed, and an unsolved one is the same answer for every name
+	ctx, ans := s.captchaGate(ctx, set, kindLogin, bucket, name, addr, in.Attempt, in.Captcha)
+	if ans != nil {
+		s.answerCaptcha(w, f, ans)
+		return
 	}
 	// a passkey assertion is verified before any hash: nobody can guess with it, so a verified one goes past the
 	// throttle and the locks (8.2, 8.3)
@@ -115,7 +161,10 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 
 	// 2. the throttle and the locks of scope ip, ip_account and account (memory), checked and counted in one step: this attempt
 	// is counted as a failure before any work is done, and given back if it turns out to be a success
-	tk, chk := s.tables.Begin(bucket, name, set.ThrottleMax, set.ThrottleWindow, lockOf(set), !passkeyOK)
+	lk := lockOf(set)
+	capOn := s.captchaConfig(set, kindLogin).on
+	lk.CaptchaInstead = capOn && solvedOf(ctx) // an attempt that carries a verified CAPTCHA goes past the throttle: the CAPTCHA stands in for the refusal (8.2)
+	tk, chk := s.tables.Begin(bucket, name, set.ThrottleMax, set.ThrottleWindow, lk, !passkeyOK)
 	var res *resv
 	finished := false
 	defer func() {
@@ -125,7 +174,11 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	switch {
-	case !passkeyOK && chk.Throttled:
+	case !passkeyOK && chk.Throttled && !lk.CaptchaInstead:
+		if capOn { // the network reached the limit while this attempt was on its way: it needs a CAPTCHA now
+			s.answerCaptcha(w, f, quiet())
+			return
+		}
 		s.refuseEarly(w, f, "throttled")
 		return
 	case !passkeyOK && chk.Locked:
