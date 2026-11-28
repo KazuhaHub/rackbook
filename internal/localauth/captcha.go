@@ -106,6 +106,9 @@ type capAnswer struct {
 	event, reason string
 	detail        []string
 	retry         bool
+	// junk says the solve itself was wrong, junk or refused by the provider (a guess): only that counts toward the throttle. A token
+	// refused because it does not belong to this attempt or network (binding) is not a guess and counts for nothing.
+	junk bool
 	// local says no provider was asked: the answer is given after the fixed delay of 8.1
 	local bool
 }
@@ -115,6 +118,13 @@ const (
 	msgCaptchaOut     = "The CAPTCHA service cannot be reached. Try again shortly."
 	codeCaptchaNeeded = "captcha_required"
 )
+
+// junkSolve is a refusal of a solve that was a wrong or junk guess.
+func junkSolve(reason string, detail ...string) *capAnswer {
+	a := needed(reason, detail...)
+	a.junk = true
+	return a
+}
 
 func needed(reason string, detail ...string) *capAnswer {
 	return &capAnswer{status: http.StatusUnauthorized, code: codeCaptchaNeeded, msg: msgCaptcha, event: "captcha_failed", reason: reason, detail: detail, local: true}
@@ -189,7 +199,7 @@ func (s *Service) gateImage(ctx context.Context, bucket, name string, t ceremony
 		return ctx, &capAnswer{status: http.StatusUnauthorized, code: codeCaptchaNeeded, msg: msgCaptcha, event: "login_refused", reason: "quota", local: true}
 	}
 	if !captcha.NewImageGenerator(&sealedStore{id: nonceHex(t.Nonce), answer: t.Img}).Verify(nonceHex(t.Nonce), solve) {
-		return ctx, needed("wrong_answer")
+		return ctx, junkSolve("wrong_answer")
 	}
 	// the answer was right: the reservation becomes a solve, in the solved partitions (the nonce is spent either way)
 	if s.spent.Promote(t.Nonce, s.goodBucket(bucket, name)) != useOK {
@@ -207,6 +217,11 @@ func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, a
 		s.log.Error("the CAPTCHA provider needs a secret and none is set: sign-ins that need a CAPTCHA are refused", "provider", c.provider)
 		return ctx, &capAnswer{status: http.StatusServiceUnavailable, code: "captcha_unavailable", msg: msgCaptchaOut, event: "captcha_failed", reason: "unavailable", detail: []string{"no_secret"}, retry: true}
 	}
+	// and at most maxVerifyPerMinute calls a minute for one network, so junk tokens cannot be sent to the provider for free: past it the
+	// attempt is refused without asking the provider, with the same busy answer
+	if !s.vrate.take(bucket, s.now()) {
+		return ctx, &capAnswer{status: http.StatusServiceUnavailable, code: "busy", msg: msgBusy, event: "login_refused", reason: "busy", retry: true}
+	}
 	// at most maxSiteverifyInFlight calls at once for the server and maxVerifyPerBucket for one network, so that one actor cannot hold
 	// every slot and make everyone else's CAPTCHA busy
 	if !s.takeVerifySlot(bucket) {
@@ -223,14 +238,14 @@ func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, a
 	}
 	switch {
 	case res.HostnameMismatch:
-		return ctx, needed("hostname_mismatch")
+		return ctx, junkSolve("hostname_mismatch")
 	case res.ActionMismatch || res.CDataMismatch:
-		return ctx, needed("binding")
+		return ctx, junkSolve("binding") // a real solve of another widget: not a network change, a wrong one
 	case !res.Success:
-		return ctx, needed("rejected", cleanCodes(res.ErrorCodes)...)
+		return ctx, junkSolve("rejected", cleanCodes(res.ErrorCodes)...)
 	case res.Hostname == "":
 		// authcore skips the host pin when the provider reports no hostname; a successful result with none is refused here (8.5)
-		return ctx, needed("hostname_missing")
+		return ctx, junkSolve("hostname_missing")
 	}
 	switch s.spent.Spend(t.Nonce, bucket, s.goodBucket(bucket, name), exp, owner) {
 	case useDup:
@@ -241,8 +256,49 @@ func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, a
 	return withSolved(withOwner(ctx, owner)), nil
 }
 
-// maxVerifyPerBucket is how many siteverify calls one network may have in flight.
-const maxVerifyPerBucket = 2
+// maxVerifyPerBucket is how many siteverify calls one network may have in flight, and maxVerifyPerMinute how many it may make in a minute
+// (separate limits: the first keeps one network from holding the slots, the second from using the provider as its own oracle).
+const (
+	maxVerifyPerBucket = 2
+	maxVerifyPerMinute = 20
+)
+
+type verifyRate struct {
+	mu  sync.Mutex
+	per map[string]*minuteCount
+}
+
+func (v *verifyRate) take(bucket string, now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	min := now.Unix() / 60
+	if v.per == nil {
+		v.per = map[string]*minuteCount{}
+	}
+	c := v.per[bucket]
+	if c == nil {
+		if len(v.per) >= maxRenderBucketRows {
+			for k, x := range v.per {
+				if x.minute != min {
+					delete(v.per, k)
+				}
+			}
+			if len(v.per) >= maxRenderBucketRows {
+				return false
+			}
+		}
+		c = &minuteCount{minute: min}
+		v.per[bucket] = c
+	}
+	if c.minute != min {
+		c.minute, c.n = min, 0
+	}
+	if c.n >= maxVerifyPerMinute {
+		return false
+	}
+	c.n++
+	return true
+}
 
 type verifySlots struct {
 	mu  sync.Mutex
@@ -302,8 +358,7 @@ func (s *Service) answerCaptcha(w http.ResponseWriter, f facts, a *capAnswer) {
 		s.sleep(refusalDelay)
 	}
 	if a.event == "captcha_failed" {
-		switch a.reason {
-		case "wrong_answer", "rejected", "hostname_mismatch", "hostname_missing", "binding":
+		if a.junk {
 			s.tables.FailBucket(f.bucket, s.settings().ThrottleWindow) // a wrong or junk solve is a guess: it counts toward the throttle
 		}
 		s.recordCaptcha(f, a)

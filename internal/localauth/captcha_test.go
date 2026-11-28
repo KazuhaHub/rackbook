@@ -1804,3 +1804,79 @@ func TestImageAnswerIsComparedInConstantTimeOnANormalisedForm(t *testing.T) {
 		t.Fatal("case is folded")
 	}
 }
+
+// A network may make maxVerifyPerMinute siteverify calls a minute, whatever the solves: past that the attempt is refused without asking
+// the provider, so junk tokens cannot be sent to it for free.
+func TestSiteverifyCallsAreRateLimitedPerNetwork(t *testing.T) {
+	fp := newFakeProvider(t) // answers success: false to every token
+	e := newCapEnv(t, "  captcha: {enabled: true, provider: recaptcha, site_key: k-1, trigger: always}\n  throttle: {max: 1000, window: 15m}\n", fp)
+	alice := e.addAccount("alice")
+	b := e.browser(addrA)
+	busy := 0
+	for i := 0; i < 40; i++ {
+		tok, _, _ := b.attempt("login")
+		r := b.post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": "000000", "attempt": tok, "captcha": "junk"})
+		if r.code() == "busy" {
+			busy++
+		} else if r.code() != "captcha_required" {
+			t.Fatalf("%d %s", r.Status, r.Body)
+		}
+	}
+	if got := len(fp.calls()); got != maxVerifyPerMinute || busy != 40-maxVerifyPerMinute {
+		t.Fatalf("40 junk solves from one network made %d siteverify calls (%d refused unasked), the limit is %d", got, busy, maxVerifyPerMinute)
+	}
+	// another network is not affected, and the next minute is a new allowance
+	other := e.browser(addrB)
+	tok, _, _ := other.attempt("login")
+	other.post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": "000000", "attempt": tok, "captcha": "junk"})
+	if len(fp.calls()) != maxVerifyPerMinute+1 {
+		t.Fatal("the allowance is per network")
+	}
+	e.clk.Advance(time.Minute)
+	tok, _, _ = b.attempt("login")
+	b.post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": "000000", "attempt": tok, "captcha": "junk"})
+	if len(fp.calls()) != maxVerifyPerMinute+2 {
+		t.Fatal("a new minute")
+	}
+	_ = alice
+}
+
+// A token refused only because it was minted for another network (binding) is not a guess and counts for nothing; a wrong solve counts
+// toward the throttle, and never toward a lock of scope ip.
+func TestOnlyGenuineJunkCountsAndNeverLocksANetwork(t *testing.T) {
+	fp := newFakeProvider(t)
+	e := newCapEnv(t, "  captcha: {enabled: true, provider: recaptcha, site_key: k-1, trigger: always}\n  throttle: {max: 3, window: 15m}\n  lock: {enabled: true, duration: 30m, scope: ip}\n", fp)
+	alice := e.addAccount("alice")
+	a, b := e.browser(addrA), e.browser(addrB)
+	// an attempt of A's network used from B's, and garbage: binding, not guesses
+	tok, _, _ := a.attempt("login")
+	for _, bad := range []string{tok, "AAAA", flip(tok)} {
+		if r := b.post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": "000000", "attempt": bad, "captcha": "junk"}); r.code() != "captcha_required" {
+			t.Fatalf("%d %s", r.Status, r.Body)
+		}
+	}
+	if row := e.svc.tables.buck[addrB]; row != nil && row.fails != 0 {
+		t.Fatalf("a binding refusal is not a failure: %d", row.fails)
+	}
+	// real junk from A: counted for the throttle (so the CAPTCHA stays required), but never a lock, however many
+	for i := 0; i < 10; i++ {
+		tok, _, _ := a.attempt("login")
+		if r := e.signInWith(a, alice, goodPassword, tok, "junk"); r.code() != "captcha_required" {
+			t.Fatalf("%d %s", r.Status, r.Body)
+		}
+	}
+	row := e.svc.tables.buck[addrA]
+	if row == nil || row.fails != 10 || row.junk != 10 {
+		t.Fatalf("ten junk solves count ten: %+v", row)
+	}
+	fp.setRespond(func(string) (int, any) { return 200, map[string]any{"success": true, "hostname": "rackbook.test"} })
+	e.clk.Advance(time.Minute) // a new allowance of siteverify calls; the failures stay in their window
+	tok, _, _ = a.attempt("login")
+	// a wrong password now is the network's first real failure: junk did not lock it, and one real failure is far from the lock's max
+	if r := e.signInWith(a, alice, "wrong password!!", tok, "s"); r.code() != "sign_in_failed" {
+		t.Fatalf("junk solves must not lock the network: %d %s", r.Status, r.Body)
+	}
+	if e.svc.tables.buck[addrA].locked(e.clk.Now()) {
+		t.Fatal("locked")
+	}
+}

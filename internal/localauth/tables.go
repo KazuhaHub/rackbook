@@ -28,6 +28,7 @@ const (
 // row is a failure count in a window, and a lock.
 type row struct {
 	fails     int
+	junk      int       // of fails, the wrong or junk CAPTCHA solves of a network (FailBucket): they count toward the throttle, never toward a lock
 	start     time.Time // when the window of fails began
 	lockUntil time.Time
 	last      time.Time
@@ -35,7 +36,7 @@ type row struct {
 
 func (r *row) live(now time.Time, window time.Duration) {
 	if now.Sub(r.start) >= window || r.start.IsZero() {
-		r.fails, r.start = 0, now
+		r.fails, r.junk, r.start = 0, 0, now
 	}
 }
 
@@ -245,7 +246,7 @@ func (t *tables) Begin(bucket, name string, max int, window time.Duration, lock 
 	b.fails++
 	b.last = now
 	tk.bStart = b.start
-	if lock.Enabled && lock.Scope == "ip" && b.fails >= max && !b.locked(now) {
+	if lock.Enabled && lock.Scope == "ip" && b.fails-b.junk >= max && !b.locked(now) { // junk solves do not lock a network (8.3)
 		b.lockUntil, tk.lockedIP = now.Add(lock.Duration), true
 	}
 
@@ -329,7 +330,8 @@ func (t *tables) Refund(tk ticket) {
 
 // FailBucket counts a failure against the network only: a CAPTCHA that was answered wrongly or with junk. It is a guess like any other
 // toward the throttle, and with the CAPTCHA on the throttle makes the CAPTCHA required, so junk tokens cannot be sent for free. No name
-// is touched, so it can neither fill the name tables nor count against an account.
+// is touched, so it can neither fill the name tables nor count against an account, and it never sets a lock of scope ip: a lock follows
+// failed sign-ins (8.3), and a solve that was wrong is not one.
 func (t *tables) FailBucket(bucket string, window time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -347,6 +349,7 @@ func (t *tables) FailBucket(bucket string, window time.Duration) {
 	}
 	b.live(now, window)
 	b.fails++
+	b.junk++
 	b.last = now
 }
 
