@@ -13,7 +13,14 @@ github.com/golang/freetype (v0.0.0-20170609003504-e2365dfdc4a0)
 
 github.com/mojocn/base64Captcha (v1.3.8)
   Copyright 2019 Eric (neochau@gmail.com). Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-  The module embeds fonts (fonts/*.ttf and fonts/wqy-microhei.ttc); see the module for their terms.
+  The module embeds fonts (fonts/*.ttf and fonts/wqy-microhei.ttc, 5.6 MB) into every Rackbook binary. Nine of the TrueType fonts
+  (3Dumb, ApothecaryFont, Comismsh, DENNEthree-dee, DeborahFancyDress, Flim-Flam, RitaSmith, actionj, chromohv) come with no licence
+  or notice in the module, and this file does not state terms for them: none are known. WenQuanYi Micro Hei (wqy-microhei.ttc) is
+  distributed by its authors under the Apache License 2.0 or the GNU GPL version 3 with a font exception; this file does not rely on
+  either. The image CAPTCHA draws digits and uses none of these fonts, but the files are in the binary all the same.
+
+  OPEN ITEM FOR THE OWNER: whether Rackbook may ship these fonts, or must avoid embedding them (which needs a change in authcore), is
+  undecided, and nothing in this file settles it.
 
 golang.org/x/image (v0.45.0)
   Copyright 2009 The Go Authors. BSD 3-Clause licence: https://go.googlesource.com/image/+/refs/heads/master/LICENSE

@@ -635,9 +635,18 @@ accepted.
 minute per bucket**, in both CAPTCHA modes, so the buckets that spend the budget are the ones that run out of it.
 Past either limit, an unknown or non-active name is answered after **sleeping** instead of hashing. The sleeper
 joins the slot queue like a real check and, when its turn comes, releases the slot at once, so it waits the queue
-time **of this moment**; then it sleeps a duration drawn from the **hash-only** sample (the time real argon2id runs
-took inside their slot). Its total therefore has a real check's queue wait plus a real hash's median and jitter. It
-never answers `busy`, and real accounts keep hashing in their slots.
+time **of this moment**; then it sleeps until the rest of a real check's time, drawn from the **service-time ring**
+(below): what a real wrong-password check took from the start of its handler to its answer, less its own wait for a slot,
+so it includes the lookups, the reservations, the hash, the comparison and the bookkeeping and not only the hash. Its
+total therefore has its own queue wait plus a real check's whole service time, median and jitter. It never answers
+`busy`, and real accounts keep hashing in their slots.
+
+**The service-time ring** is a second ring of 256 durations, with the same per-source bound as the hash-only sample,
+fed by every real failed password or code check at the point where the answer is sent. Until it holds 16 durations the
+sleeper draws from the hash-only sample instead, as in the first version. A sleeper takes off the time it has already
+spent outside the queue, and a running estimate of the **median** lateness of a timer on this machine now (a median,
+because the lateness has a long tail and its mean would make most answers early), so that its median answer comes when it
+was drawn to.
 
 **The hash-only sample** is a ring of 256 durations:
 
@@ -658,15 +667,17 @@ the server enters the fail-closed state of section 10, and it is the **next** at
 goroutine, bounded by the flood ceiling and the throttle, and the answer is the same as before the budget ran out.
 
 **What this guarantees, and what it does not.** An unknown or non-active name past the budget is answered after the queue wait of this
-moment plus a duration drawn from the hash-only sample, then the same answer as a wrong password. So its response time has the distribution
-of a real check's queue wait plus a real argon2id run's time, **to within a fixed offset** of the request's own bookkeeping (a lookup and a
-few counters, microseconds against a hash of tens of milliseconds) and **to within how well the sample follows the machine**: the sample
-follows a change in CPU speed (thermal throttling, a noisy neighbour) only as fast as real checks arrive, while the queue part is always
-current. It does not make the two indistinguishable to an observer who can take thousands of samples with a better clock than the noise;
+moment plus a service time drawn from the ring of real checks, then the same answer as a wrong password. So its response time has the
+distribution of a real check's queue wait plus a real check's service time (the hash and the work around it), **to within how well the
+ring follows the machine**: the ring follows a change in CPU speed (thermal throttling, a noisy neighbour) only as fast as real checks
+arrive, while the queue part is always current, and **to within the timer's lateness**, whose median is taken off. Timing only the hash, as
+the first version did, left out the work around it. It does not make the two indistinguishable to an observer who can take thousands of samples with a better clock than the noise;
 the bound is "the variance of one argon2id run" (8.8), and the test asserts exactly that: against a baseline of real checks measured
 against each other under the same conditions (interleaved in random order, more workers than hashing slots so that the queue wait is in
-every sample, 400 samples each), the sleepers may differ no more than the real checks differ among themselves, plus a margin. (The design
-asked for 500 samples with the real parameters; the test uses cheap ones.) Under `sso_only` the same holds for a refusal against an
+every sample, 1 500 samples each, the real checks spread over accounts so that none is restricted and none becomes a sleeper itself), the
+sleepers' **median** (not shifted) must be within 3% or 0.5 ms of the real checks', whichever is larger, and their **shape**, with the
+location taken out, may differ no more than the real checks differ among themselves, plus a margin. One run, no retry. (The design asked
+for 500 samples with the real parameters; the test uses cheap ones.) Under `sso_only` the same holds for a refusal against an
 administrator's success: it waits for a time drawn around the running estimate of the write the success makes (5.6), and nobody who is
 not an administrator reaches a second-factor check, whether the password was right or wrong.
 
