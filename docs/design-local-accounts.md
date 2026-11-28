@@ -1001,7 +1001,7 @@ Each ships with a demo in three languages before merge.
 5. **CAPTCHA:** authcore's `TokenVerifier` and `ImageGenerator` as RP uses them, with the sealing `Store`; attempt
    tokens, the replay and solved sets, budgets, the hostname rule, concurrency, the outage probe. authcore/captcha
    brings `github.com/mojocn/base64Captcha` and its image libraries into `go.sum` for the first time; this PR reviews
-   them.
+   them. **Built (2026-11-28): see "As built, piece 5".**
 6. **The Sign-in & security page:** the Security and SSO tabs, `yamledit` commits with diff preview, secrets with
    `has_*` and *Change*/*Clear*, the environment override, the OIDC test sign-in, `settings_changed`.
 7. **My account, re-authentication and Users administration**, with revocation and `pending_revocations`.
@@ -1331,6 +1331,97 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **`piece4SignInBuilt` is true, and the full list is still missing.** The full common-password list (at least 10 000 entries) is not in
   the repository yet (about 270 entries are). The guard test of piece 2 is active and now asserts that the run-time gate (above) agrees
   with the list instead of failing on its size: local sign-in is closed while the list is short, and opens when it is installed.
+
+### As built, piece 5 (2026-11-28): the CAPTCHA
+
+**Built.**
+
+- **`internal/localauth/captcha.go`** is the CAPTCHA, in the order of 8.1: after the flood ceiling and before the name is looked up,
+  anything is hashed, or the throttle and locks are asked. `localauth.Captcha` (the hook of piece 4) is gone; `captchaGate` opens the
+  attempt (its network, its kind, its time), says whether a CAPTCHA is required (`always`; `after_failures` through
+  `tables.CaptchaOver`, which reads only the memory tables; links always; and whenever the free part of the replay set has no room for
+  the network), checks that the nonce is unused, verifies the solve, and only then records the nonce. Refusals are the one answer
+  `401 captcha_required` after the fixed 250 ms; a provider that cannot be asked is `503 captcha_unavailable` with `Retry-After` and
+  does not spend the attempt.
+- **The image provider** is authcore's `ImageGenerator` (default driver, 240x80, five digits) with `sealedStore`, a `captcha.Store` whose
+  `Set` keeps the answer of the image being drawn so that it is sealed into the attempt, and whose `Verify` checks the answer carried
+  by the request's attempt. The nonce goes into the **image set** (20 000, 10 a network) before the answer is looked at.
+- **The token providers** (Turnstile, reCAPTCHA v2, hCaptcha) are authcore's `TokenVerifier` through `VerifyExpect`, pinned to the host
+  of `--base-url`; a success with no hostname is refused here (`hostname_missing`), since authcore skips the pin when none is
+  reported. For Turnstile `Expect{Action: "login"|"link", CData: <nonce hex>}`; the other two get an empty `Expect`. At most 32
+  siteverify calls at once (`503 busy`, `login_refused` reason `busy`), `remoteIP` is `clientip.Addr`. The attempt's nonce goes into
+  the **solved set** (300 000; 30 a network; good 50 000, headroom 30 000 for networks holding fewer than three, general 220 000)
+  after the provider accepted; a full partition refuses the spend (`429`, `login_refused` reason `quota`) and nothing is evicted.
+  Image rendering has the budget of 8.7 (50 a second, 10 a network a minute: `429`).
+- **Sets** are `nonceSet`s that drop their entries by the minute their token expires (no scan of the whole set to make room). The free
+  partition is the replay set of piece 4 (20 000, 20 a network), which the passkey ceremonies already used.
+- **Settings.** `auth.captcha` (`enabled`, `provider`, `site_key`, `login`, `links`, `trigger`, `threshold`) in `config.SignInSettings`, bounds
+  checked at load; a `secret` key there is a config error. A token provider enabled without a `site_key` is a config error too.
+- **The secret** lives in `secrets.enc` (opened at start, with its own start sequence, in `serve`) or in `RACKBOOK_CAPTCHA_SECRET`
+  (which wins). `rackbook accounts captcha-secret set|clear` goes through the admin channel (`captcha-secret-set`, `captcha-secret-clear`,
+  with the `Secret` type that never prints itself) or, with the server stopped, through `Offline.OpenSecrets`; `set` reads standard input
+  or `--secret-file` (0600) and refuses a terminal; each is an audited change (`settings_secret_set`/`_cleared`, the name only).
+- **Outage probe** (`probeLoop`/`probeOnce`): a siteverify call with a dummy token every 30 seconds with the secret, separate from the 32
+  slots; it counts its own network errors, timeouts and 5xx answers (the status is read by a recording transport, since authcore's error
+  carries it only as text); five in a row over two minutes write `captcha_outage` (`code: start`), the next good answer `end`.
+  `Service.CaptchaOutage()` is for the banner of piece 6.
+- **CSP per path.** `securityHeaders` asks `localauth.Service.CSPSources(path)`, per request: only `/auth/login` (when `login`) and
+  `/auth/local/setup` (when `links`), only while a token provider is on, only its origins (8.5; the table is in `captchaSources`), and
+  only into `script-src`, `frame-src`, `style-src` and `connect-src`.
+- **The console:** `Captcha.tsx` (the image and a box, or the provider's widget loaded from its origin), the attempt handled in
+  `LocalSignInForm` and `LocalSetup`, in zh-CN, zh-TW and en-US; a stand-in for each widget in the mock (`MOCK_CAPTCHA=image|turnstile|recaptcha|hcaptcha`,
+  `MOCK_CAPTCHA_TRIGGER`), which loads no script and uses no key. The published test keys the stand-ins carry are Cloudflare's
+  `1x00000000000000000000AA`, Google's `6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI` and hCaptcha's `10000000-ffff-ffff-ffff-000000000001`.
+- **Tests** use a fake siteverify server on 127.0.0.1 (`Options.CaptchaEndpoint`, `Options.CaptchaHTTP`, nil in production); none talks to a
+  provider.
+
+**Where it differs from the text above:**
+
+- **One token.** The attempt is the passkey ceremony's sealed token (XChaCha20-Poly1305, as in piece 4) with two more fields, its kind
+  (`login` or `link`, which is also the Turnstile action) and the image answer; bucket, expiry and nonce were there. A passkey assertion
+  and a CAPTCHA solve therefore use the same attempt, and the CAPTCHA, which records the nonce first, marks the request so that the
+  ceremony's own use of the replay set does not record it a second time (a verified solve must not lose its passkey to a full free set).
+- **An attempt is needed whenever the CAPTCHA is on for the page,** also when none is required: a sign-in without a valid one is `401
+  captcha_required`, and the page then asks for one (with the name typed, which can make the CAPTCHA required). This is what makes
+  every use single and counts the *free* uses of 8.7.
+- **`POST /auth/local/attempt`** takes an optional body, `{"context": "login"|"link"|…, "username"}`; any other context mints only a
+  ceremony (a passkey proof, re-authentication). With the CAPTCHA off the answer is the one of piece 4 (`"captcha": false`, no
+  `challenge`). `GET /auth/config` has `captcha: {login, links}` only while it is on.
+- **The throttle and the CAPTCHA.** With the CAPTCHA on for the sign-in, an attempt that carries a verified solve goes past the
+  throttle's refusal (8.2); one that does not, at a network that reached the limit meanwhile, is answered `captcha_required` (never `429`).
+  The attempt is still counted, and locks still refuse.
+- **Audit.** `captcha_failed` is aggregated like `login_refused` (the first per account and network each minute in full, the rest in
+  one summary). The ordinary request for a CAPTCHA (no attempt yet, no solve yet) writes nothing. The identity of the event, and the
+  *good* partition of a spend, look the typed name up in memory *after* the refusal is decided, never before an answer is chosen.
+- **A token provider with no secret** (not set, or cleared) fails closed: a sign-in that needs a CAPTCHA is `503 captcha_unavailable`,
+  nothing is sent to the provider, and the start logs a warning. No `settings_problem` code was added for it; the banner is piece 6.
+- **Not built here:** the outage banner (the probe, the event and `CaptchaOutage()` are), the console warning about the image provider
+  and the settings page that writes `auth.captcha` (piece 6), and any audio alternative.
+- **The sources of the CSP** are the ones the providers publish for a content-security policy; they have not been run against a live
+  widget, because no real key was used. Check them once, with the real Turnstile key, before relying on them.
+- **`golang.org/x/image` is required at v0.45.0, above the v0.23.0 that base64Captcha asks for,** because v0.23.0 carries nine published
+  advisories (GO-2026-4815, -4961, -4962, -5031, -5032, -5061, -5062, -5066, -6222); the code never reaches them (the digit driver
+  draws with its own bitmaps), but a module that is required and affected is a finding of its own.
+
+**PR notes: what the dependency brought in.** authcore moves to `v0.6.3-0.20261123100511-727a978ab139` (commit 727a978, authcore#40:
+`VerifyExpect`, `Result.Action/CData/ActionMismatch/CDataMismatch`; Apache-2.0). New to `go.sum` and the build:
+
+| Module | Version | Licence | Role |
+|---|---|---|---|
+| `github.com/mojocn/base64Captcha` | v1.3.8 | Apache-2.0 | the image drivers behind authcore's `ImageGenerator` |
+| `github.com/golang/freetype` | v0.0.0-20170609003504-e2365dfdc4a0 | FreeType License (FTL) **or** GPL-2.0-or-later, at the user's choice; FTL is the one that applies here | TrueType rendering for base64Captcha (an old, unmaintained pseudo-version) |
+| `golang.org/x/image` | v0.45.0 | BSD-3-Clause | fonts and image types for base64Captcha (raised from its v0.23.0, above) |
+
+The FreeType License is BSD-like and asks that documentation of a distribution credit the FreeType Project; it is the licence under which
+this repository uses freetype. `go.sum` also gained `/go.mod` hashes of older versions of `golang.org/x/{crypto,mod,net,sync,sys,
+telemetry,term,text,tools,xerrors}`, `github.com/google/go-cmp` and `github.com/yuin/goldmark` (module-graph entries only: no code of
+them is built). **Two things for the review:** (1) `import "github.com/mojocn/base64Captcha"` embeds the library's fonts (`go:embed
+fonts/*.ttf` and `*.ttc`, 5.6 MB: nine small decorative TrueType fonts of no stated licence and WenQuanYi Micro Hei, which is
+Apache-2.0 or GPL-3.0 with a font exception) into every binary although the digit driver uses none of them; a `rackbook` built without
+the console grew from 21.9 MB to 31.8 MB. Avoiding that needs a change in authcore (its `ImageGenerator` taking a driver that does not
+pull them in); it was not done here. (2) `govulncheck` (`go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`, as CI runs it): no
+vulnerability is reachable. The one module-level advisory left, GO-2026-5932 in `golang.org/x/crypto@v0.57.0`, was there before this
+piece; its fix is not in a release yet.
 
 ---
 
