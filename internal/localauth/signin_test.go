@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -558,18 +559,25 @@ func sortF(x []float64) {
 	}
 }
 
-// Past the dummy-hash budget an unknown name sleeps instead of hashing. What is guaranteed (design 8.6) is that the answer's time is a real
-// check's queue wait plus a duration drawn from the sample of real runs: the same distribution within the variance of one argon2id run, up
-// to a fixed offset of the request's own bookkeeping. The test measures that against a baseline: three populations, two of real
-// wrong-password checks and one of sleepers, interleaved in random order and run by more workers than there are hashing slots (so the
-// queue wait is in every sample), n = 400 each. The sleepers must differ from the real checks by no more than the real checks
-// differ from each other, plus a margin. (The design asks for 500 samples with the real parameters; this uses cheap ones.)
+// Past the dummy-hash budget an unknown name sleeps instead of hashing. What is guaranteed (design 8.6) is that the answer's time is a
+// drawn real check's end-to-end time (the lookups, the reservations, the queue, the hash, the comparison and the bookkeeping: measured
+// from the start of the handler to the answer), so its distribution is a real check's, to within how well the ring of recent real
+// checks follows the machine. The test measures that against a baseline: three populations, two of real wrong-password checks and one
+// of sleepers, interleaved in random order and run by more workers than there are hashing slots (so the queue wait is in every
+// sample), n = 1500 each (800 under the race detector). Two things are checked, in one run and with no retry: the LOCATION (the medians of the sleepers and of the real
+// checks, not shifted, differ by at most 3% or 0.5 ms, whichever is larger), and the SHAPE (the sleepers' distribution against the real
+// checks', after the location is taken out, differs no more than the real checks differ from each other, plus a margin).
 func TestPastTheBudgetTimingFollowsARealCheck(t *testing.T) {
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) {
 		o.Sleep = time.Sleep
 		o.Hasher = accounts.NewHasherCost(accounts.NewSlots(3, 30*time.Second), 4096, 2, 1)
 	}})
-	alice := e.addAccount("alice")
+	// the real checks are spread over accounts: one account that fails a hundred times is restricted (8.4) and is then answered like a
+	// name that is none, which would make the "real" population sleepers too
+	var accts []*person
+	for i := 0; i < 60; i++ {
+		accts = append(accts, e.addAccount(fmt.Sprintf("acct%d", i)))
+	}
 	e.svc.sample = &sample{}
 	for i := 0; i < 64; i++ { // the hash-only sample, from real runs of this hasher
 		d, err := e.svc.hasher.DummyTimed(t.Context(), accounts.ClassNormal, "x")
@@ -581,25 +589,29 @@ func TestPastTheBudgetTimingFollowsARealCheck(t *testing.T) {
 	for i := 0; i < dummyPerMinute; i++ { // the budget of this minute is spent for the whole server
 		e.svc.budget.Take(fmt.Sprintf("x%d", i))
 	}
-	const n = 400
+	n := timingSamples
 	const workers = 6 // twice the hashing slots: requests queue, as they do under load
-	// What the check is for: the sleepers must not differ from real checks by more than real checks differ among themselves. The machine
-	// is shared, and a burst of other work in the middle of a run moves both populations unevenly (the samples are not independent: they
-	// queue behind one another), so a run that exceeds the margin is measured again, up to three times, with a new interleaving. A
-	// difference in the code shows in every run; a burst of load does not. All the runs are logged.
-	var last string
-	for attempt := 0; attempt < 3; attempt++ {
-		if last = pastTheBudgetRun(t, e, alice, n, workers, uint64(7+attempt)); last == "" {
-			return
+	run := func(kind, i int) float64 {
+		b := e.browser(fmt.Sprintf("10.%d.%d.%d", kind+1, i/200, i%200+1)) // a network of its own for each request: the throttle and the quotas are not in play
+		who := accts[(i+kind)%len(accts)]
+		if kind == 2 {
+			who = &person{name: "ghost"}
 		}
-		t.Logf("attempt %d: %s", attempt+1, last)
+		return float64(e.login1(b, who, "wrong wrong wrong", "").Elapsed)
 	}
-	t.Fatalf("in every one of three runs: %s", last)
-}
-
-// pastTheBudgetRun is one measurement of the test above: it returns what was wrong with it, or "" when the sleepers follow a real check.
-func pastTheBudgetRun(t *testing.T, e *env, alice *person, n, workers int, seed uint64) string {
-	t.Helper()
+	// the ring of real checks a sleeper draws from is filled as it would be on a server that has been up for a while, under the same
+	// concurrency as the measurement
+	var warm sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		warm.Add(1)
+		go func() {
+			defer warm.Done()
+			for i := 0; i < 24; i++ {
+				run(0, 900+w*24+i)
+			}
+		}()
+	}
+	warm.Wait()
 	type job struct{ kind, i int }
 	var jobs []job
 	for k := 0; k < 3; k++ { // 0 and 1: real checks, 2: sleepers
@@ -607,7 +619,7 @@ func pastTheBudgetRun(t *testing.T, e *env, alice *person, n, workers int, seed 
 			jobs = append(jobs, job{k, i})
 		}
 	}
-	rand.New(rand.NewPCG(seed, 11)).Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
+	rand.New(rand.NewPCG(7, 11)).Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
 	var mu sync.Mutex
 	var got [3][]float64
 	next := 0
@@ -625,12 +637,7 @@ func pastTheBudgetRun(t *testing.T, e *env, alice *person, n, workers int, seed 
 				j := jobs[next]
 				next++
 				mu.Unlock()
-				b := e.browser(fmt.Sprintf("10.%d.%d.%d", j.kind+1, j.i/200, j.i%200+1))
-				who := alice
-				if j.kind == 2 {
-					who = &person{name: "ghost"}
-				}
-				d := float64(e.login1(b, who, "wrong wrong wrong", "").Elapsed)
+				d := run(j.kind, j.i)
 				mu.Lock()
 				got[j.kind] = append(got[j.kind], d)
 				mu.Unlock()
@@ -641,8 +648,11 @@ func pastTheBudgetRun(t *testing.T, e *env, alice *person, n, workers int, seed 
 	realA, realB, ghost := got[0], got[1], got[2]
 	pooled := append(append([]float64(nil), realA...), realB...)
 	mr, mg := median(pooled), median(ghost)
-	if diff := mr - mg; diff > 0.15*mr || -diff > 0.15*mr {
-		return fmt.Sprintf("the medians differ: %.2fms for real checks and %.2fms for sleepers", mr/1e6, mg/1e6)
+	// the location, not shifted: 3% of the real median or 0.5 ms, whichever is larger
+	bound := math.Max(0.03*mr, 0.5e6)
+	t.Logf("medians: real checks %.3fms (%.3f and %.3f), sleepers %.3fms, difference %+.3fms (%+.1f%%), bound %.3fms", mr/1e6, median(realA)/1e6, median(realB)/1e6, mg/1e6, (mg-mr)/1e6, (mg-mr)/mr*100, bound/1e6)
+	if math.Abs(mr-mg) > bound {
+		t.Fatalf("the sleepers' median is %.3fms from a real check's %.3fms: more than %.3fms", math.Abs(mr-mg)/1e6, mr/1e6, bound/1e6)
 	}
 	shift := func(x []float64, by float64) []float64 {
 		out := make([]float64, len(x))
@@ -653,11 +663,10 @@ func pastTheBudgetRun(t *testing.T, e *env, alice *person, n, workers int, seed 
 	}
 	dRealReal := ks(shift(realA, median(realA)), shift(realB, median(realB)))
 	dGhostReal := ks(shift(ghost, mg), shift(pooled, mr))
-	t.Logf("real vs real D = %.3f, sleepers vs real D = %.3f, medians %.2fms and %.2fms", dRealReal, dGhostReal, mr/1e6, mg/1e6)
+	t.Logf("shape: real vs real D = %.3f, sleepers vs real D = %.3f", dRealReal, dGhostReal)
 	if dGhostReal > dRealReal+0.12 || dGhostReal > 0.35 {
-		return fmt.Sprintf("the sleepers' times differ from a real check's more than a real check's differ from each other: D = %.3f against a baseline of %.3f", dGhostReal, dRealReal)
+		t.Fatalf("the sleepers' times differ in shape from a real check's more than a real check's differ from each other: D = %.3f against a baseline of %.3f", dGhostReal, dRealReal)
 	}
-	return ""
 }
 
 func TestFloodCeiling(t *testing.T) {

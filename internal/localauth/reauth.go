@@ -3,6 +3,7 @@ package localauth
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/audit"
@@ -87,7 +88,7 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason != "" {
 		// a re-authentication that cannot be tried (a restricted account, a spent limit) is a failure like any other, after a hash
-		if err := s.deadEnd(ctx, bucket, accounts.ClassPriority); err != nil {
+		if err := s.deadEnd(ctx, bucket, accounts.ClassPriority, time.Time{}); err != nil {
 			s.busy(w, f, err)
 			return
 		}

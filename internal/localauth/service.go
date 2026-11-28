@@ -81,19 +81,22 @@ type Service struct {
 	hasher *accounts.Hasher
 	store  *accounts.Store
 
-	tables  *tables
-	budget  *budget
-	sample  *sample
-	refused *aggregator
-	sealer  *sealer
-	spent   *spentSet
-	pk      *passkeyKit
+	tables    *tables
+	budget    *budget
+	sample    *sample
+	sleepOver atomic.Int64 // how late a sleep ends on this machine, in ns (sleepFor)
+	e2e       *sample      // the end-to-end times of recent real sign-in checks, which the sleepers draw from (deadEnd)
+	refused   *aggregator
+	sealer    *sealer
+	spent     *spentSet
+	pk        *passkeyKit
 
 	// the CAPTCHA (captcha.go): the image and solved sets of 8.7, the rendering budget, the siteverify slots, the aggregated
 	// captcha_failed events and the outage probe
 	imgBudget       *imageBudget
 	siteverifySlots chan struct{}
 	vslots          verifySlots
+	vrate           verifyRate
 	capFailed       *aggregator
 	probe           probe
 
@@ -140,7 +143,7 @@ func New(o Options) (*Service, error) {
 	if s.hasher == nil {
 		s.hasher = accounts.NewHasher()
 	}
-	s.tables, s.budget, s.sample = newTables(s.now), newBudget(s.now), &sample{}
+	s.tables, s.budget, s.sample, s.e2e = newTables(s.now), newBudget(s.now), &sample{}, &sample{}
 	s.refused = newAggregator("login_refused", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.sealer = newSealer(o.Key)
 	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
