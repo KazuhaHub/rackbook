@@ -43,10 +43,10 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
   const [generation, setGeneration] = useState(0)
   const latest = useRef(0)
 
-  // mints an attempt (for the typed name, which can make the CAPTCHA required) and keeps it for the next submit
-  const mint = async (name: string): Promise<Attempt | null> => {
+  // mints an attempt and keeps it for the next submit; force asks for a CAPTCHA (after the server answered captcha_required)
+  const mint = async (force = false): Promise<Attempt | null> => {
     const n = ++latest.current
-    const r = await mintAttempt(kind === 'login' ? 'login' : 'reauth', name)
+    const r = await mintAttempt(kind === 'login' ? 'login' : 'reauth', force)
     if (n !== latest.current) return r.attempt ?? null // a newer one was asked for meanwhile; this one is still good to use
     setSolve('')
     setGeneration((g) => g + 1)
@@ -87,7 +87,7 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
       if (capOn || withPasskey) {
         att = capOn && !stale(attempt) ? attempt : null
         if (!att) {
-          att = await mint(username)
+          att = await mint()
           if (!att) {
             setError(L.errors.internal)
             return
@@ -119,7 +119,7 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
       // the attempt is spent, whatever the answer was: a new one, which says whether a CAPTCHA is needed now
       if (capOn) {
         setAttempt(null)
-        void mint(username)
+        void mint(res.data.error === 'captcha_required')
       }
       if (res.status === 401 && res.data.error === 'login_required' && kind === 'reauth') {
         window.location.assign('/auth/login?return=' + encodeURIComponent(ret))

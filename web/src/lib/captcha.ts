@@ -25,11 +25,14 @@ export const ATTEMPT_MAX_AGE = 4 * 60 * 1000
 
 export type Kind = 'login' | 'link' | 'reauth' | 'proof'
 
-/** Mints an attempt. name is the username typed so far, which can make the CAPTCHA required (after failures). */
-export async function mintAttempt(kind: Kind, name = ''): Promise<{ attempt?: Attempt; error?: string }> {
+/**
+ * Mints an attempt. The server decides from the network alone whether it carries a CAPTCHA; challenge asks for one anyway, which the
+ * page does after a sign-in was answered captcha_required (a typed name can need one, and that is decided at the sign-in, not here).
+ */
+export async function mintAttempt(kind: Kind, challenge = false): Promise<{ attempt?: Attempt; error?: string }> {
   const r = await postJSON<{ attempt?: string; captcha?: boolean; challenge?: Challenge; passkey?: unknown; error?: string }>('/auth/local/attempt', {
     context: kind,
-    ...(name ? { username: name } : {}),
+    ...(challenge ? { challenge: true } : {}),
   })
   if (!r.ok || !r.data.attempt) return { error: String(r.data.error ?? 'internal') }
   return {

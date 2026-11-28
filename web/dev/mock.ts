@@ -1174,7 +1174,7 @@ function localAuthDemo(p: string, body: Record<string, any>, res: ServerResponse
       const kind = typeof body.context === 'string' && body.context ? body.context : 'login'
       if (!mockCaptcha || (kind !== 'login' && kind !== 'link')) return send(res, 200, { attempt: 'demo-attempt', captcha: false, passkey })
       const id = (++mockAttemptSeq).toString(16).padStart(32, '0')
-      const need = kind === 'link' || (process.env.MOCK_CAPTCHA_TRIGGER ?? 'always') === 'always' || mockFailures >= 3
+      const need = body.challenge === true || kind === 'link' || (process.env.MOCK_CAPTCHA_TRIGGER ?? 'always') === 'always' || mockFailures >= 3
       mockAttempts.set('demo-attempt-' + id, { challenge: need, kind })
       return send(res, 200, { attempt: 'demo-attempt-' + id, captcha: need, passkey, ...(need ? { challenge: mockChallenge(kind, id) } : {}) })
     }
