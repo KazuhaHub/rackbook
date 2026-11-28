@@ -1196,7 +1196,7 @@ passkey ceremony is rate limited per client (the first `CF-Connecting-IP` /
 
 Local accounts (a username, a password and a mandatory second factor) sign in **beside** single sign-on, not instead of
 it: `--auth login` offers whichever of SSO and local accounts are configured. The design is
-[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 5 are built. The sign-in settings below are
+[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 5 are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
 read from `rackbook.yml` and flags; the Sign-in & security console page (piece 6) and My account and Users administration
 (piece 7) are not built yet.
 
@@ -1285,9 +1285,12 @@ and opening an invite or reset link (there is no self-registration and no forgot
   throttle window, so whether a CAPTCHA appears never says whether a name exists. Links always need it while it is on. Reaching the
   throttle's `max` makes it required for that network instead of refusing it: a shared office gets a CAPTCHA, not a `429`.
 - **Attempts.** With the CAPTCHA on, the page first calls `POST /auth/local/attempt`, which returns a sealed token (bound to the
-  network, valid five minutes, used once) and says whether a CAPTCHA is needed now, with what to show. The sign-in carries the
-  token and the solve and is refused before any hash is run (`401 captcha_required`, the same for every name). Single use is kept
-  in memory sets with fixed sizes and per-network quotas, and nothing is evicted to make room.
+  network, valid five minutes, used once) and says whether a CAPTCHA is needed now for the network, with what to show. The attempt
+  knows no username: whether a typed name needs a CAPTCHA is decided at the sign-in, which answers `401 captcha_required` (the same
+  for every name, before any hash) and the page then asks for an attempt with a challenge. Single use is one fact in one registry:
+  a nonce is used once, whatever took it (a sign-in without a CAPTCHA, an image reservation, a verified solve, a passkey ceremony
+  of a re-authentication or a reset proof), so an attempt that was used cannot be used again on another path. The registry has fixed
+  sizes and per-network quotas, and nothing is evicted to make room. A wrong or junk solve counts as a failed guess toward the throttle.
 - **The secret of a token provider** is never in `rackbook.yml` (a `secret` key there is refused) and never on a command line. It is
   stored encrypted in `secrets.enc`, or given in `RACKBOOK_CAPTCHA_SECRET`, which wins and makes the command below refuse. Until the
   console page exists, set it from the server's machine:
@@ -1301,17 +1304,21 @@ and opening an invite or reset link (there is no self-registration and no forgot
   server running it goes over the admin channel and applies at once; stopped, it works on `secrets.enc`. The audit events
   `settings_secret_set` and `settings_secret_cleared` name the secret and never hold it, and it is in no log, no audit event and no
   API answer (`rackbook accounts list` says only `has_captcha_secret`). A token provider that is enabled with no secret refuses every
-  sign-in that needs a CAPTCHA (fail closed) and the start logs a warning.
+  sign-in that needs a CAPTCHA (fail closed) and the start logs a warning. `RACKBOOK_CAPTCHA_SECRET` is read once, when `serve`
+  starts, and removed from the process's environment; git and anything else the server runs never inherit it. If `secrets.enc` cannot
+  be read (a damaged file, a wrong key, a restore from a backup) the server does not start, and the error says what to do: restore the
+  file, or stop the server and run `rackbook accounts discard-store` (files no key opens) or `accept-restore` (older than the audit
+  log), then set the secret again with `captcha-secret set`.
 - **Verification.** The result must come from the host of `--base-url` (authcore's host pin); a success that names no host is refused.
   For Turnstile the widget is given `action: "login"` (or `"link"`) and `cdata` set to the attempt's id, and the server requires
   both back (`captcha_failed`, reason `binding`), beside the sealed attempt that binds a solve to one attempt. Errors of the provider
   (network, status, undecodable answer, timeout) fail closed with `503 captcha_unavailable` and a retry; there is no fallback to
-  another provider. At most 32 siteverify calls run at once (`503 busy` beyond). A probe asks the provider every 30 seconds with a dummy
+  another provider. At most 32 siteverify calls run at once, and two for one network (`503 busy` beyond). A probe asks the provider every 30 seconds with a dummy
   token and counts only its own network errors, timeouts and 5xx answers: five in a row over two minutes write `captcha_outage`
   (`code: start`, then `end`). Nothing switches automatically.
 - **Content-Security-Policy.** The sign-in page (and the link page) allow the origins of the configured token provider and nothing else,
   only while it is on: Turnstile `https://challenges.cloudflare.com` (scripts, frames); reCAPTCHA `https://www.google.com` and
-  `https://www.gstatic.com` (scripts), `https://www.google.com` (frames); hCaptcha `https://hcaptcha.com` and `https://*.hcaptcha.com`
+  `https://www.gstatic.com` (scripts, both scoped to `/recaptcha/`), `https://www.google.com/recaptcha/` and `https://recaptcha.google.com/recaptcha/` (frames); hCaptcha `https://hcaptcha.com` and `https://*.hcaptcha.com`
   (scripts, frames, styles, connections). The image provider needs none. The re-authentication page and the console get none.
 - **Audit.** `captcha_failed` (reason `wrong_answer`, `rejected`, `hostname_mismatch`, `hostname_missing`, `binding`, `expired` or
   `unavailable`; the provider's own short error codes in `detail`), aggregated per network and minute like `login_refused`;

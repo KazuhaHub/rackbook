@@ -1349,14 +1349,24 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **The token providers** (Turnstile, reCAPTCHA v2, hCaptcha) are authcore's `TokenVerifier` through `VerifyExpect`, pinned to the host
   of `--base-url`; a success with no hostname is refused here (`hostname_missing`), since authcore skips the pin when none is
   reported. For Turnstile `Expect{Action: "login"|"link", CData: <nonce hex>}`; the other two get an empty `Expect`. At most 32
-  siteverify calls at once (`503 busy`, `login_refused` reason `busy`), `remoteIP` is `clientip.Addr`. The attempt's nonce goes into
+  siteverify calls at once, and two for one network (`503 busy`, `login_refused` reason `busy`), `remoteIP` is `clientip.Addr`. The attempt's nonce goes into
   the **solved set** (300 000; 30 a network; good 50 000, headroom 30 000 for networks holding fewer than three, general 220 000)
   after the provider accepted; a full partition refuses the spend (`429`, `login_refused` reason `quota`) and nothing is evicted.
-  Image rendering has the budget of 8.7 (50 a second, 10 a network a minute: `429`).
-- **Sets** are `nonceSet`s that drop their entries by the minute their token expires (no scan of the whole set to make room). The free
-  partition is the replay set of piece 4 (20 000, 20 a network), which the passkey ceremonies already used.
+  Image rendering has the budget of 8.7 (50 a second, 10 a network a minute: `429`). A solve that was wrong, junk or refused by the
+  provider counts toward the network's throttle (`tables.FailBucket`: the network only, no name), so with the CAPTCHA on it makes the
+  CAPTCHA required for that network.
+- **One registry of used attempts** (`spentSet`) replaces the replay set of piece 4 and holds the free, image and solved sets of 8.7 as
+  partitions of one map: a nonce is in it or it is not, whatever took it (a sign-in without a CAPTCHA, an image reservation, a verified
+  solve, the passkey ceremony of a re-authentication or of a reset proof), so single use cannot be got round by changing path. The
+  partitions are accounting only (sizes and per-network quotas of 8.7: free 20 000 and 20, image 20 000 and 10, solved 300 000 and 30).
+  A passkey ceremony is consumed through `Claim`: a nonce nobody used is recorded; one the CAPTCHA of the *same request* recorded may have
+  its ceremony claimed once by that request; anything else is a replay. Entries are dropped by the minute their token expires (no scan
+  of the whole set to make room).
 - **Settings.** `auth.captcha` (`enabled`, `provider`, `site_key`, `login`, `links`, `trigger`, `threshold`) in `config.SignInSettings`, bounds
   checked at load; a `secret` key there is a config error. A token provider enabled without a `site_key` is a config error too.
+- **`RACKBOOK_CAPTCHA_SECRET`** is read first thing in `serve` and unset, and `scrubbedEnv` drops it from every git command.
+  A `secrets.enc` that cannot be opened stops the start with the offline command that applies (`discard-store`, `accept-restore`, or a
+  restore from backup).
 - **The secret** lives in `secrets.enc` (opened at start, with its own start sequence, in `serve`) or in `RACKBOOK_CAPTCHA_SECRET`
   (which wins). `rackbook accounts captcha-secret set|clear` goes through the admin channel (`captcha-secret-set`, `captcha-secret-clear`,
   with the `Secret` type that never prints itself) or, with the server stopped, through `Offline.OpenSecrets`; `set` reads standard input
@@ -1367,7 +1377,9 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   `Service.CaptchaOutage()` is for the banner of piece 6.
 - **CSP per path.** `securityHeaders` asks `localauth.Service.CSPSources(path)`, per request: only `/auth/login` (when `login`) and
   `/auth/local/setup` (when `links`), only while a token provider is on, only its origins (8.5; the table is in `captchaSources`), and
-  only into `script-src`, `frame-src`, `style-src` and `connect-src`.
+  only into `script-src`, `frame-src`, `style-src` and `connect-src`. Google's are scoped to the paths it publishes
+  (`https://www.google.com/recaptcha/`, `https://www.gstatic.com/recaptcha/`, and `https://recaptcha.google.com/recaptcha/` for frames);
+  reCAPTCHA v2 needs no `connect-src` or `style-src` entry.
 - **The console:** `Captcha.tsx` (the image and a box, or the provider's widget loaded from its origin), the attempt handled in
   `LocalSignInForm` and `LocalSetup`, in zh-CN, zh-TW and en-US; a stand-in for each widget in the mock (`MOCK_CAPTCHA=image|turnstile|recaptcha|hcaptcha`,
   `MOCK_CAPTCHA_TRIGGER`), which loads no script and uses no key. The published test keys the stand-ins carry are Cloudflare's
@@ -1384,9 +1396,11 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **An attempt is needed whenever the CAPTCHA is on for the page,** also when none is required: a sign-in without a valid one is `401
   captcha_required`, and the page then asks for one (with the name typed, which can make the CAPTCHA required). This is what makes
   every use single and counts the *free* uses of 8.7.
-- **`POST /auth/local/attempt`** takes an optional body, `{"context": "login"|"link"|…, "username"}`; any other context mints only a
-  ceremony (a passkey proof, re-authentication). With the CAPTCHA off the answer is the one of piece 4 (`"captcha": false`, no
-  `challenge`). `GET /auth/config` has `captcha: {login, links}` only while it is on.
+- **`POST /auth/local/attempt`** takes an optional body, `{"context": "login"|"link"|…, "challenge"}`; any other context mints only a
+  ceremony (a passkey proof, re-authentication). It takes no username: whether a typed name needs a CAPTCHA (`after_failures`, the name
+  table) is decided at the sign-in, where the name is supplied, which answers `captcha_required`; the page then asks for an attempt
+  with `challenge: true`. The answer of the attempt depends on the network only. With the CAPTCHA off the answer is the one of piece 4
+  (`"captcha": false`, no `challenge`). `GET /auth/config` has `captcha: {login, links}` only while it is on.
 - **The throttle and the CAPTCHA.** With the CAPTCHA on for the sign-in, an attempt that carries a verified solve goes past the
   throttle's refusal (8.2); one that does not, at a network that reached the limit meanwhile, is answered `captcha_required` (never `429`).
   The attempt is still counted, and locks still refuse.
@@ -1402,6 +1416,8 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **`golang.org/x/image` is required at v0.45.0, above the v0.23.0 that base64Captcha asks for,** because v0.23.0 carries nine published
   advisories (GO-2026-4815, -4961, -4962, -5031, -5032, -5061, -5062, -5066, -6222); the code never reaches them (the digit driver
   draws with its own bitmaps), but a module that is required and affected is a finding of its own.
+
+**Third-party notices** (FreeType License attribution for `golang/freetype`, and the others) are in `THIRD_PARTY_NOTICES`.
 
 **PR notes: what the dependency brought in.** authcore moves to `v0.6.3-0.20261123100511-727a978ab139` (commit 727a978, authcore#40:
 `VerifyExpect`, `Result.Action/CData/ActionMismatch/CDataMismatch`; Apache-2.0). New to `go.sum` and the build:

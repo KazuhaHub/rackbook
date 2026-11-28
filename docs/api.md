@@ -400,18 +400,20 @@ Public endpoints (no session):
   enabled with a token provider, the policy of **`/auth/login`** (when `auth.captcha.login`) and of **`/auth/local/setup`** (when
   `auth.captcha.links`) adds that provider's origins, read on every request and for no other path: Turnstile
   `https://challenges.cloudflare.com` to `script-src` and `frame-src`; reCAPTCHA `https://www.google.com` and
-  `https://www.gstatic.com` to `script-src`, `https://www.google.com` to `frame-src`; hCaptcha `https://hcaptcha.com` and
+  `https://www.gstatic.com` to `script-src` (both scoped to their `/recaptcha/` path), `https://www.google.com/recaptcha/` and `https://recaptcha.google.com/recaptcha/` to `frame-src`; hCaptcha `https://hcaptcha.com` and
   `https://*.hcaptcha.com` to `script-src`, `frame-src`, `style-src` and `connect-src`. The image provider adds nothing. The rest of the
   console keeps its own policy.
   - `GET /auth/local/setup`, `GET /auth/local/reauth` — the console's pages for an invite or reset link and for
     re-authentication. The link's token is in the URL fragment, which never reaches the server.
-  - `POST /auth/local/attempt` `{"context"?: "login"|"link"|…, "username"?}` (the body may be empty) → `200 {"attempt": <sealed
+  - `POST /auth/local/attempt` `{"context"?: "login"|"link"|…, "challenge"?: bool}` (the body may be empty) → `200 {"attempt": <sealed
     token>, "captcha": bool, "passkey": {"publicKey": …}, "challenge"?: …}`. The token carries the passkey challenge and, with the
     CAPTCHA, what it was minted for and the answer of the image drawn for it (nothing is kept on the server); it is bound to the
     client network, expires in 5 minutes and is used once. `captcha` is false while `auth.captcha` is off (and then there is no
     `challenge` and nothing else changes). With it on, `context` is `login` (the default) or `link`; any other context (a passkey
-    proof, re-authentication) mints a ceremony with no CAPTCHA. `username` is what is typed so far: a name that has failed
-    `threshold` times makes `captcha` true, which never depends on whether the name is an account. When `captcha` is true,
+    proof, re-authentication) mints a ceremony with no CAPTCHA. The answer depends on the client network only, never on a name (a
+    `username` in the body is ignored): `captcha` is true when the network has reached the trigger, and `challenge: true` in the
+    request asks for a CAPTCHA anyway, which the page sets after a sign-in was answered `captcha_required` (a typed name that has
+    failed `threshold` times needs one, and that is decided at the sign-in). When `captcha` is true,
     `challenge` is `{"provider": "image", "image": "data:image/png;base64,…"}`, or `{"provider": "turnstile", "site_key", "action":
     "login"|"link", "cdata": <the attempt's id, 32 hex>}` (the widget is rendered with both), or `{"provider": "recaptcha"|"hcaptcha",
     "site_key"}`. `429 too_many_attempts` when the rendering budget (50 a second, 10 a minute per network) or the flood ceiling is out.
@@ -425,7 +427,7 @@ Public endpoints (no session):
     administrator; `429 too_many_attempts` for the flood ceiling (600 requests a minute per network), the throttle and the locks,
     after a fixed 250 ms and without a hash, the same for every name (with the CAPTCHA on, reaching the throttle makes the CAPTCHA
     required instead, and an attempt that carries a verified solve goes past the throttle; the locks still refuse); `401
-    captcha_required` while the CAPTCHA is on and the attempt is missing, used, expired, minted for another network or kind, not
+    captcha_required` while the CAPTCHA is on and the attempt is missing, used (by any path: a sign-in, a re-authentication or a reset proof), expired, minted for another network or kind, not
     solved, wrongly solved or refused by the provider (one answer for every name, after the fixed 250 ms, before any hash; with
     the CAPTCHA on a sign-in needs an attempt even when no CAPTCHA is required); `503 captcha_unavailable` (with `Retry-After`)
     when the provider cannot be asked or no secret is set for a token provider, which refuses the attempt without spending it;
