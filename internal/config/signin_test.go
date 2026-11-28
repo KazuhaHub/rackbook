@@ -70,16 +70,52 @@ func TestSignInBoundsAreEnforced(t *testing.T) {
 	}
 }
 
-func TestCaptchaSettingIsReportedAsIgnored(t *testing.T) {
+func TestCaptchaSettings(t *testing.T) {
 	c, err := parse(t, "  captcha: {enabled: true}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, w := range c.Warnings {
-		found = found || strings.Contains(w, "auth.captcha")
+	set := c.Auth.SignInSettings()
+	if !set.CaptchaEnabled || set.CaptchaProvider != CaptchaImage || !set.CaptchaLogin || !set.CaptchaLinks || set.CaptchaTrigger != CaptchaAfterFailures || set.CaptchaThreshold != 3 {
+		t.Fatalf("defaults: %+v", set)
 	}
-	if !found {
-		t.Fatalf("warnings: %v", c.Warnings)
+	for _, w := range c.Warnings {
+		if strings.Contains(w, "auth.captcha") {
+			t.Fatalf("the CAPTCHA is built, nothing says it is ignored: %v", c.Warnings)
+		}
+	}
+	if off := (Auth{}).SignInSettings(); off.CaptchaEnabled {
+		t.Fatal("the CAPTCHA is off until enabled")
+	}
+	c, err = parse(t, "  captcha: {enabled: true, provider: turnstile, site_key: 0x4AAAAAAAxyz-_, login: false, trigger: always, threshold: 100}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	set = c.Auth.SignInSettings()
+	if set.CaptchaProvider != CaptchaTurnstile || set.CaptchaSiteKey != "0x4AAAAAAAxyz-_" || set.CaptchaLogin || !set.CaptchaLinks || set.CaptchaTrigger != CaptchaAlways || set.CaptchaThreshold != 100 {
+		t.Fatalf("%+v", set)
+	}
+	for name, tc := range map[string]struct{ auth, msg string }{
+		"provider":      {"  captcha: {provider: friendly}\n", "auth.captcha.provider"},
+		"trigger":       {"  captcha: {trigger: sometimes}\n", "auth.captcha.trigger"},
+		"threshold low": {"  captcha: {threshold: -1}\n", "auth.captcha.threshold"},
+		"threshold":     {"  captcha: {threshold: 101}\n", "auth.captcha.threshold"},
+		"site key":      {"  captcha: {site_key: \"a b\"}\n", "auth.captcha.site_key"},
+		"site key long": {"  captcha: {site_key: " + strings.Repeat("a", 129) + "}\n", "auth.captcha.site_key"},
+		"no site key":   {"  captcha: {enabled: true, provider: hcaptcha}\n", "needs auth.captcha.site_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parse(t, tc.auth); err == nil || !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("err = %v, want %q", err, tc.msg)
+			}
+		})
+	}
+	// a token provider that is not enabled needs no key yet
+	if _, err := parse(t, "  captcha: {provider: recaptcha}\n"); err != nil {
+		t.Fatal(err)
+	}
+	// the secret is never a setting: rackbook.yml has no key for it
+	if _, err := parse(t, "  captcha: {enabled: true, provider: image, secret: x}\n"); err == nil {
+		t.Fatal("a secret in rackbook.yml must be refused")
 	}
 }
