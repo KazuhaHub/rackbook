@@ -5,7 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthShell } from '@/components/AuthShell'
+import { Captcha } from '@/components/Captcha'
 import { t } from '@/i18n'
+import { mintAttempt, stale, type Attempt } from '@/lib/captcha'
 import { formatDateTime } from '@/i18n/format'
 import { errorText, postJSON, safeReturn, useAuthConfig } from '@/lib/localAuth'
 import { createCredential, getCredential, isCancelled, passkeysSupported } from '@/lib/webauthn'
@@ -56,11 +58,55 @@ export default function LocalSetup() {
   }, [])
 
   const S = t.auth.local.setup
+  // opening a link needs a CAPTCHA while auth.captcha is on for links (8.5): an attempt for it is minted when the page is ready
+  const capOn = !!cfg?.captcha?.links
+  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [solve, setSolve] = useState('')
+  const [generation, setGeneration] = useState(0)
+  const [problem, setProblem] = useState('')
+  const mint = async () => {
+    const r = await mintAttempt('link')
+    setSolve('')
+    setGeneration((g) => g + 1)
+    setAttempt(r.attempt ?? null)
+    if (r.error) setProblem(errorText(r.error))
+    return r.attempt ?? null
+  }
+  useEffect(() => {
+    if (!capOn || !token) return
+    let gone = false
+    void mintAttempt('link').then((r) => {
+      if (gone) return
+      setAttempt(r.attempt ?? null)
+      setGeneration((g) => g + 1)
+      if (r.error) setProblem(errorText(r.error))
+    })
+    return () => {
+      gone = true
+    }
+  }, [capOn, token])
   const open = async () => {
+    setProblem('')
+    const body: Record<string, unknown> = { token }
+    if (capOn) {
+      const att = !stale(attempt) ? attempt : await mint()
+      if (!att) return
+      if (att.challenge && !solve) {
+        setProblem(t.auth.local.captcha.solveFirst)
+        return
+      }
+      body.attempt = att.token
+      if (att.challenge) body.captcha = solve
+    }
     setPhase({ name: 'opening' })
-    const r = await postJSON<Info & { error?: string }>('/auth/local/setup/open', { token })
+    const r = await postJSON<Info & { error?: string }>('/auth/local/setup/open', body)
     if (r.ok) setPhase({ name: 'form', info: r.data })
-    else setPhase({ name: 'error', code: String(r.data.error ?? 'internal') })
+    else if (r.data.error === 'captcha_required' || r.data.error === 'captcha_unavailable' || r.data.error === 'busy' || r.data.error === 'too_many_attempts') {
+      // not a fault of the link: the attempt is spent, a new one is made and the person tries again
+      setPhase({ name: 'ready' })
+      setProblem(errorText(r.data.error))
+      void mint()
+    } else setPhase({ name: 'error', code: String(r.data.error ?? 'internal') })
   }
 
   return (
@@ -75,6 +121,12 @@ export default function LocalSetup() {
       {(phase.name === 'ready' || phase.name === 'opening') && (
         <>
           <p className="text-sm text-muted-foreground">{S.linkBody}</p>
+          {capOn && attempt?.challenge && <Captcha key={generation} challenge={attempt.challenge} value={solve} onChange={setSolve} disabled={phase.name === 'opening'} />}
+          {problem && (
+            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {problem}
+            </p>
+          )}
           <Button size="lg" className="h-10 w-full" onClick={open} disabled={phase.name === 'opening'} aria-busy={phase.name === 'opening'}>
             <KeyRound />
             {phase.name === 'opening' ? S.opening : S.continue}
@@ -211,7 +263,7 @@ function SetupForm({ info, token, onDone, onLinkError }: { info: Info; token: st
     try {
       if (info.proveFactor) {
         if (proofPasskey) {
-          const begin = await postJSON('/auth/local/attempt', {})
+          const begin = await postJSON('/auth/local/attempt', { context: 'proof' })
           if (!begin.ok) return setError(errorText(begin.data.error))
           try {
             body.proof = { attempt: begin.data.attempt, passkey: await getCredential(begin.data.passkey) }

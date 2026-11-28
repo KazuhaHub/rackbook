@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Fingerprint, LogIn } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Captcha } from '@/components/Captcha'
 import { t } from '@/i18n'
-import { errorText, postJSON, safeReturn } from '@/lib/localAuth'
+import { mintAttempt, stale, type Attempt } from '@/lib/captcha'
+import { errorText, postJSON, safeReturn, useAuthConfig } from '@/lib/localAuth'
 import { getCredential, isCancelled, passkeysSupported } from '@/lib/webauthn'
 
 type Props = {
@@ -19,6 +21,10 @@ type Props = {
 /**
  * The one-step form: username, password and the second factor in one request, one answer for every failure
  * ("Username, password or code is wrong"): it never says which part was wrong.
+ *
+ * With the CAPTCHA on (auth.captcha) a sign-in carries an attempt, minted by the server when the page loads and again after
+ * every answer (an attempt is used once). When the attempt says a CAPTCHA is needed the page shows it and holds the sign-in
+ * until it is solved.
  */
 export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
   const [username, setUsername] = useState('')
@@ -29,6 +35,38 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
   const [error, setError] = useState('')
   const url = kind === 'login' ? '/auth/local/login' : '/auth/local/reauth'
   const L = t.auth.local
+  const { data: cfg } = useAuthConfig()
+  // the CAPTCHA belongs to the sign-in; a person who is signed in and confirms again is not asked
+  const capOn = kind === 'login' && !!cfg?.captcha?.login
+  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [solve, setSolve] = useState('')
+  const [generation, setGeneration] = useState(0)
+  const latest = useRef(0)
+
+  // mints an attempt (for the typed name, which can make the CAPTCHA required) and keeps it for the next submit
+  const mint = async (name: string): Promise<Attempt | null> => {
+    const n = ++latest.current
+    const r = await mintAttempt(kind === 'login' ? 'login' : 'reauth', name)
+    if (n !== latest.current) return r.attempt ?? null // a newer one was asked for meanwhile; this one is still good to use
+    setSolve('')
+    setGeneration((g) => g + 1)
+    setAttempt(r.attempt ?? null)
+    if (r.error) setError(errorText(r.error))
+    return r.attempt ?? null
+  }
+  useEffect(() => {
+    if (!capOn) return
+    let gone = false
+    void mintAttempt('login').then((r) => {
+      if (gone) return
+      setAttempt(r.attempt ?? null)
+      setGeneration((g) => g + 1)
+      if (r.error) setError(errorText(r.error))
+    })
+    return () => {
+      gone = true
+    }
+  }, [capOn])
 
   const finish = (to: unknown) => {
     const dest = safeReturn(to)
@@ -44,15 +82,28 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
     try {
       const body: Record<string, unknown> = { password, return: ret }
       if (kind === 'login') body.username = username
-      if (withPasskey) {
-        const begin = await postJSON('/auth/local/attempt', {})
-        if (!begin.ok) {
-          setError(errorText(begin.data.error))
+      // the attempt: always with the CAPTCHA on, and for a passkey (its challenge is in the attempt)
+      let att: Attempt | null = null
+      if (capOn || withPasskey) {
+        att = capOn && !stale(attempt) ? attempt : null
+        if (!att) {
+          att = await mint(username)
+          if (!att) {
+            setError(L.errors.internal)
+            return
+          }
+        }
+        if (att.challenge && !solve) {
+          setAttempt(att)
+          setError(L.captcha.solveFirst)
           return
         }
-        body.attempt = begin.data.attempt
+        body.attempt = att.token
+        if (att.challenge) body.captcha = solve
+      }
+      if (withPasskey && att) {
         try {
-          body.passkey = await getCredential(begin.data.passkey)
+          body.passkey = await getCredential(att.passkey as Parameters<typeof getCredential>[0])
         } catch (err) {
           setError(isCancelled(err) ? L.passkeyCancelled : L.passkeyFailed)
           return
@@ -64,6 +115,11 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
       if (res.ok) {
         finish(res.data.return)
         return
+      }
+      // the attempt is spent, whatever the answer was: a new one, which says whether a CAPTCHA is needed now
+      if (capOn) {
+        setAttempt(null)
+        void mint(username)
       }
       if (res.status === 401 && res.data.error === 'login_required' && kind === 'reauth') {
         window.location.assign('/auth/login?return=' + encodeURIComponent(ret))
@@ -121,6 +177,7 @@ export function LocalSignInForm({ kind, ret, autoFocus, onDone }: Props) {
       ) : (
         <p className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">{busy ? L.passkeyWorking : L.passkeyHint}</p>
       )}
+      {capOn && attempt?.challenge && <Captcha key={generation} challenge={attempt.challenge} value={solve} onChange={setSolve} disabled={busy} />}
       {error && (
         <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
