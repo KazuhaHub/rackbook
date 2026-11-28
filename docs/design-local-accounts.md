@@ -532,6 +532,11 @@ sign-ins per bucket in `window`, default **10 per 15 minutes**, bounds 1–1000 
 
 - **CAPTCHA enabled:** reaching the limit makes the CAPTCHA required for that bucket instead of refusing. A shared
   office NAT gets a CAPTCHA, not a `429`.
+- **Siteverify rate (token providers):** a network may also make at most **20 siteverify calls a minute** (and have 2 in flight), so
+  junk tokens cannot be sent to the provider for free; past it the attempt is answered `503 busy` without asking the provider. The
+  trade-off is the throttle's own: everyone behind one shared address shares the 20 (an office NAT with many people signing in at the
+  same minute can use them up, and then gets `busy` for the rest of that minute), and a wrong or junk solve also counts toward the
+  throttle. A shared network that needs more must be given its own addresses; the numbers are constants, not settings.
 - **CAPTCHA disabled:** reaching the limit refuses the bucket until the window ends. Help text: "Everyone behind the
   same address shares this limit. Turn on the CAPTCHA so that a shared network gets a CAPTCHA instead of a refusal."
 
@@ -548,6 +553,11 @@ after a verified passkey. Scopes, with the help text the console shows:
 | `account` | the account | "Locks the account everywhere. **Anyone who knows the username can keep the owner locked out**, a denial of service. The owner can still sign in with a passkey; an admin can unlock." |
 
 Locks are never permanent (the bound), a verified passkey goes past them, and *Unlock* clears them.
+
+**A wrong or junk CAPTCHA solve never locks.** With the CAPTCHA on it counts toward the throttle (so it keeps the CAPTCHA required for
+that network), but it is not a failed sign-in: the lock of scope `ip` is set from the failed sign-ins only (`failures minus junk solves`
+reaching `max`), and the other scopes count names, which a junk solve never touches. Otherwise anyone could lock a shared network by
+sending junk solves.
 
 ### 8.4 The NIST cap and the 2FA limits
 
@@ -641,12 +651,20 @@ so it includes the lookups, the reservations, the hash, the comparison and the b
 total therefore has its own queue wait plus a real check's whole service time, median and jitter. It never answers
 `busy`, and real accounts keep hashing in their slots.
 
-**The service-time ring** is a second ring of 256 durations, with the same per-source bound as the hash-only sample,
-fed by every real failed password or code check at the point where the answer is sent. Until it holds 16 durations the
-sleeper draws from the hash-only sample instead, as in the first version. A sleeper takes off the time it has already
+**The service-time ring** is a second ring of 256 entries, each a service time with the queue wait that went with it, fed by
+every real failed password or code check at the point where the answer is sent. What it records is **server-side work only**:
+the clock starts **when the request body has been read**, for real checks and sleepers alike, so a client that sends its body slowly
+is in no sample. An entry is **clamped to 3 times the median of the hash-only sample**, and **one network holds at most 4 entries**
+(its older ones go first), so neither a stalled check nor one network can steer it. A sleeper draws the service time of one of the 16
+entries whose queue wait is closest to its own: waiting and service time grow together under load, and drawing them independently
+made the sleepers' times less spread than the real checks'. The ring is **filled before local sign-in opens**: at start the service
+runs the real sign-in path 16 times on names that are no account (one network each, nothing counted, audited or kept) and the
+endpoints under `/auth/local/` answer `503 busy` with `Retry-After: 1` until it is done; the fallback to the hash-only sample remains
+only as a guard. A sleeper takes off the time it has already
 spent outside the queue, and a running estimate of the **median** lateness of a timer on this machine now (a median,
 because the lateness has a long tail and its mean would make most answers early), so that its median answer comes when it
-was drawn to.
+was drawn to. The correction is capped at 2 ms and at half of the sleep, so nobody who loads the machine can make the sleepers
+answer early.
 
 **The hash-only sample** is a ring of 256 durations:
 
@@ -676,7 +694,11 @@ the bound is "the variance of one argon2id run" (8.8), and the test asserts exac
 against each other under the same conditions (interleaved in random order, more workers than hashing slots so that the queue wait is in
 every sample, 1 500 samples each, the real checks spread over accounts so that none is restricted and none becomes a sleeper itself), the
 sleepers' **median** (not shifted) must be within 3% or 0.5 ms of the real checks', whichever is larger, and their **shape**, with the
-location taken out, may differ no more than the real checks differ among themselves, plus a margin. One run, no retry. (The design asked
+location taken out, may differ no more than the real checks differ among themselves plus 0.05. One run, no retry. Measured: medians within
+1.5% (0.17 ms) of the real checks', and KS D of 0.013 to 0.024 for the sleepers against 0.022 to 0.041 for the real checks among themselves.
+The strict test cannot run under the race detector, which slows the populations unevenly: `make test-timing` runs it, in its own CI step
+on every change to Go code; the `-race` run has a light version (200 per population) that checks only that the sleepers draw from the ring.
+A second test sends real checks with bodies that take 150 ms from 40 networks and asserts the sleepers stay as fast as before. (The design asked
 for 500 samples with the real parameters; the test uses cheap ones.) Under `sso_only` the same holds for a refusal against an
 administrator's success: it waits for a time drawn around the running estimate of the write the success makes (5.6), and nobody who is
 not an administrator reaches a second-factor check, whether the password was right or wrong.

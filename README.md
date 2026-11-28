@@ -1291,6 +1291,11 @@ and opening an invite or reset link (there is no self-registration and no forgot
   a nonce is used once, whatever took it (a sign-in without a CAPTCHA, an image reservation, a verified solve, a passkey ceremony
   of a re-authentication or a reset proof), so an attempt that was used cannot be used again on another path. The registry has fixed
   sizes and per-network quotas, and nothing is evicted to make room. A wrong or junk solve counts as a failed guess toward the throttle.
+- **Junk solves never lock.** A wrong, junk or provider-refused solve counts toward the throttle (it keeps the CAPTCHA required for that
+  network) but not toward a lock of scope `ip`: locks follow failed sign-ins only, so nobody can lock a shared network by sending junk.
+  A token refused only because it was minted for another network or is garbage counts for nothing. A network may make 20 siteverify
+  calls a minute and have 2 in flight (a shared address shares them, like the throttle; past them the answer is `503 busy` with no
+  call to the provider).
 - **The secret of a token provider** is never in `rackbook.yml` (a `secret` key there is refused) and never on a command line. It is
   stored encrypted in `secrets.enc`, or given in `RACKBOOK_CAPTCHA_SECRET`, which wins and makes the command below refuse. Until the
   console page exists, set it from the server's machine:
