@@ -615,15 +615,21 @@ func (s *Service) publicConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer depends on the browser's language, so no cache may reuse it.
 	w.Header().Add("Vary", "Accept-Language")
-	// "provider" stays for older consoles; it no longer names the IdP.
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"oidc": s.sso, "provider": "oidc", "passkeys": s.pk != nil,
 		// the sign-in page is shaped by the mode (sso_only is the endpoint's business, not the page's);
 		// local says the local sign-in is offered at all (a state key and a state directory)
 		"mode": mode, "local": s.o.Local != nil && !s.o.LocalHidden,
 		"label": label, "name": name, "logo": logo,
 		"locale": locale.Match(r.Header.Get("Accept-Language"), def), "defaultLocale": def,
-	})
+	}
+	// the CAPTCHA (design-local-accounts.md, 8.5): only while it is on, and only which pages carry it. The provider and its site
+	// key are given with an attempt, when a CAPTCHA is needed.
+	if set := s.signIn(); s.o.Local != nil && !s.o.LocalHidden && set.CaptchaEnabled && (set.CaptchaLogin || set.CaptchaLinks) {
+		out["captcha"] = map[string]bool{"login": set.CaptchaLogin, "links": set.CaptchaLinks}
+	}
+	// "provider" stays for older consoles; it no longer names the IdP.
+	writeJSON(w, http.StatusOK, out)
 }
 
 // record writes an event of this request to the audit log; addr is the client
