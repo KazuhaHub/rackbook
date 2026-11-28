@@ -34,7 +34,7 @@ import (
 func newAccounts() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accounts",
-		Short: "Commands for local accounts: invite, reset, unlock, disable, enable, remove, end-sessions, recover; and the offline repairs of the store",
+		Short: "Commands for local accounts: invite, reset, unlock, disable, enable, remove, end-sessions, recover, captcha-secret; and the offline repairs of the store",
 		Long: `Local accounts sign in at /auth/login beside single sign-on. These commands manage them from the server's own
 machine, with the state key.
 
@@ -175,6 +175,7 @@ everyone again under new usernames and enter the provider secrets again in the c
 
 	cmd.AddCommand(list, rekey, restore, discard)
 	cmd.AddCommand(newAdminCommands()...)
+	cmd.AddCommand(newCaptchaSecretCommand())
 	return cmd
 }
 
