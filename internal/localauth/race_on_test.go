@@ -2,5 +2,5 @@
 
 package localauth
 
-// under the race detector everything is several times slower: fewer samples per population keep the run to a minute
-const timingSamples = 800
+// raceDetector says the tests run under the race detector, which slows every population unevenly.
+const raceDetector = true

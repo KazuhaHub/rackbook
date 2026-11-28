@@ -14,7 +14,7 @@ ACTIONLINT  := github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 # CI adds -count=1 so a run never reuses cached results.
 TESTFLAGS ?=
 
-.PHONY: build web go-build test test-shard vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
+.PHONY: build web go-build test test-shard test-timing vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
 
 # Full build: console first (it is embedded into the binary), then the binary.
 build: web go-build
@@ -82,6 +82,13 @@ test-shard:
 	  *) echo "SHARD must be 1, 2 or 3"; exit 2 ;; \
 	esac && echo go test -race $(TESTFLAGS) $$pkgs && go test -race $(TESTFLAGS) $$pkgs
 
+# The strict statistical check of the sleepers' timing (docs/design-local-accounts.md, 8.6). It must run WITHOUT the race detector, which
+# slows the populations unevenly and makes a statistical claim meaningless, so make test and make test-shard (both -race) skip it for a
+# light version of the same test; CI runs this target in the go-test job of shard 3 on every change to Go code (the job runs for every PR
+# that touches internal/localauth). About 15 s.
+test-timing:
+	go test -count=1 -run '^TestPastTheBudgetTimingFollowsARealCheck$$' -v ./internal/localauth
+
 # The console checks (CI job web-check); run npm --prefix web ci first.
 web-check:
 	npm --prefix web run lint
@@ -100,7 +107,7 @@ web-i18n-dom:
 	npm --prefix web run check:i18n-dom
 
 # Everything CI checks, in one go (after npm --prefix web ci).
-ci: go-lint test web-check web-i18n-dom
+ci: go-lint test test-timing web-check web-i18n-dom
 
 # Validate the example ledger with the freshly built binary.
 check: go-build

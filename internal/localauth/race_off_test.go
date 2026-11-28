@@ -2,4 +2,4 @@
 
 package localauth
 
-const timingSamples = 1500
+const raceDetector = false
