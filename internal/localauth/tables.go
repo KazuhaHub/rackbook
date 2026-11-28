@@ -327,6 +327,29 @@ func (t *tables) Refund(tk ticket) {
 	}
 }
 
+// FailBucket counts a failure against the network only: a CAPTCHA that was answered wrongly or with junk. It is a guess like any other
+// toward the throttle, and with the CAPTCHA on the throttle makes the CAPTCHA required, so junk tokens cannot be sent for free. No name
+// is touched, so it can neither fill the name tables nor count against an account.
+func (t *tables) FailBucket(bucket string, window time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	b := t.buck[bucket]
+	if b == nil {
+		if len(t.buck) >= maxBucketRows {
+			evict(t.buck, now, window, func(r *row) bool { return r.locked(now) })
+		}
+		if len(t.buck) >= maxBucketRows {
+			return
+		}
+		b = &row{}
+		t.buck[bucket] = b
+	}
+	b.live(now, window)
+	b.fails++
+	b.last = now
+}
+
 // Fail counts a failure that had no reservation (a link that is not valid): the same counting, no check.
 func (t *tables) Fail(bucket, name string, max int, window time.Duration, lock lockSetting) {
 	t.Begin(bucket, name, max, window, lock, false)

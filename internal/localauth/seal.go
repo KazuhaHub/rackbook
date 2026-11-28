@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -69,73 +68,6 @@ func (s *sealer) open(purpose, token string, v any) error {
 	return nil
 }
 
-// ---- the replay set (8.7): each sealed ceremony is used once. Entries are kept until their token expires.
-
-const (
-	replayCapacity  = 20_000
-	replayPerBucket = 20
-)
-
-type replaySet struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	used   map[string]time.Time // nonce -> expiry
-	perBkt map[string]int
-	owner  map[string]string
-}
-
-func newReplaySet(now func() time.Time) *replaySet {
-	return &replaySet{now: now, used: map[string]time.Time{}, perBkt: map[string]int{}, owner: map[string]string{}}
-}
-
-// Use records the nonce. It returns false when the nonce was used before, or when the set has no room for this
-// bucket (nothing is evicted: a full bucket must not push out another's entries).
-func (r *replaySet) Use(nonce, bucket string, expires time.Time) bool {
-	return r.Record(nonce, bucket, expires) == useOK
-}
-
-// Record is Use with the reason: a nonce that was used before (a replay) or no room.
-func (r *replaySet) Record(nonce, bucket string, expires time.Time) useResult {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := r.now()
-	if len(r.used) >= replayCapacity || r.perBkt[bucket] >= replayPerBucket {
-		r.purge(now)
-	}
-	if _, dup := r.used[nonce]; dup {
-		return useDup
-	}
-	if len(r.used) >= replayCapacity || r.perBkt[bucket] >= replayPerBucket {
-		return useFull
-	}
-	r.used[nonce], r.owner[nonce] = expires, bucket
-	r.perBkt[bucket]++
-	return useOK
-}
-
-// Room says a use for the bucket would be recorded now. While the set has no room the CAPTCHA is required (8.5).
-func (r *replaySet) Room(bucket string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.used) >= replayCapacity || r.perBkt[bucket] >= replayPerBucket {
-		r.purge(r.now())
-	}
-	return len(r.used) < replayCapacity && r.perBkt[bucket] < replayPerBucket
-}
-
-func (r *replaySet) purge(now time.Time) {
-	for n, exp := range r.used {
-		if !exp.After(now) {
-			b := r.owner[n]
-			delete(r.used, n)
-			delete(r.owner, n)
-			if r.perBkt[b]--; r.perBkt[b] <= 0 {
-				delete(r.perBkt, b)
-			}
-		}
-	}
-}
-
 // ---- a passkey.SessionStore that keeps nothing: the ceremony's session data is the token
 
 type ctxKey int
@@ -167,7 +99,7 @@ type sealedSessions struct {
 	s       *sealer
 	purpose string
 	now     func() time.Time
-	replay  *replaySet
+	spent   *spentSet
 }
 
 func (ss *sealedSessions) Put(ctx context.Context, data *webauthn.SessionData) (string, error) {
@@ -193,9 +125,9 @@ func (ss *sealedSessions) Take(ctx context.Context, id string) (*webauthn.Sessio
 	if t.Bucket != bucketOf(ctx) || !now.Before(time.Unix(t.Expires, 0)) || t.Extra != extraOf(ctx) {
 		return nil, false
 	}
-	// an attempt whose nonce the CAPTCHA has already recorded in this request (in the free set, the image set or the solved set) is
-	// not recorded a second time: it is single use all the same, and a verified solve must not lose its passkey to a full set
-	if spentOf(ctx) != t.Nonce && !ss.replay.Use(t.Nonce, t.Bucket, time.Unix(t.Expires, 0)) {
+	// the ceremony's challenge is consumed once, whatever path took it: in the one registry of used attempts, where a CAPTCHA that
+	// recorded this attempt in the same request lets the request claim the ceremony once and nobody else
+	if ss.spent.Claim(t.Nonce, t.Bucket, time.Unix(t.Expires, 0), ownerOf(ctx)) != useOK {
 		return nil, false
 	}
 	return t.Data, true
@@ -209,7 +141,7 @@ type attemptMeta struct {
 }
 
 const ctxMeta ctxKey = 3
-const ctxSpent ctxKey = 4
+const ctxOwner ctxKey = 4
 const ctxSolved ctxKey = 5
 
 // withSolved says the attempt carried a CAPTCHA that verified (as opposed to one for which none was needed).
@@ -221,11 +153,12 @@ func withMeta(ctx context.Context, m *attemptMeta) context.Context {
 }
 func metaOf(ctx context.Context) *attemptMeta { m, _ := ctx.Value(ctxMeta).(*attemptMeta); return m }
 
-// withSpent says the CAPTCHA has recorded this nonce (as the token carries it) in this request.
-func withSpent(ctx context.Context, nonce string) context.Context {
-	return context.WithValue(ctx, ctxSpent, nonce)
+// withOwner names the request that has recorded its attempt in the spent set (the CAPTCHA does); only it may claim the passkey ceremony
+// of that attempt, and only once.
+func withOwner(ctx context.Context, o *byte) context.Context {
+	return context.WithValue(ctx, ctxOwner, o)
 }
-func spentOf(ctx context.Context) string { s, _ := ctx.Value(ctxSpent).(string); return s }
+func ownerOf(ctx context.Context) *byte { o, _ := ctx.Value(ctxOwner).(*byte); return o }
 
 // nonceHex is the nonce as hex, which is what the page puts into the Turnstile widget as cdata.
 func nonceHex(nonce string) string {

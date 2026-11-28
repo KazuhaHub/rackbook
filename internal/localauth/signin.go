@@ -20,10 +20,12 @@ import (
 // the same request and a failure never says which was wrong.
 
 // attemptRequest is the optional body of POST /auth/local/attempt: what the attempt is for ("login", the default, or "link"; any
-// other context, such as a passkey proof, mints a ceremony without a CAPTCHA) and, for the CAPTCHA trigger, the name typed so far.
+// other context, such as a passkey proof, mints a ceremony without a CAPTCHA) and Challenge, which asks for a CAPTCHA to be drawn
+// whatever the network's own state is (the page sets it after a sign-in was answered captcha_required). The name is not here: whether
+// a typed name needs a CAPTCHA is decided at the sign-in, where it is supplied, and the attempt never depends on per-name state.
 type attemptRequest struct {
-	Context  string `json:"context"`
-	Username string `json:"username"`
+	Context   string `json:"context"`
+	Challenge bool   `json:"challenge"`
 }
 
 // attempt mints an attempt: a sealed token that carries a passkey challenge and, with the CAPTCHA, what it is for, whether a
@@ -50,7 +52,7 @@ func (s *Service) attempt(w http.ResponseWriter, r *http.Request) {
 	need, image := false, ""
 	if c.on {
 		meta.Kind = kind
-		if need = s.captchaRequired(c, set, kind, bucket, normalise(in.Username)); need && !config.TokenProvider(c.provider) {
+		if need = in.Challenge || s.captchaRequired(c, set, kind, bucket, ""); need && !config.TokenProvider(c.provider) {
 			var err error
 			if image, meta.Img, err = s.drawImage(bucket); err != nil {
 				if errors.Is(err, errImageBudget) {

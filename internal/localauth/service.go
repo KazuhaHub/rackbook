@@ -86,15 +86,14 @@ type Service struct {
 	sample  *sample
 	refused *aggregator
 	sealer  *sealer
-	replay  *replaySet
+	spent   *spentSet
 	pk      *passkeyKit
 
 	// the CAPTCHA (captcha.go): the image and solved sets of 8.7, the rendering budget, the siteverify slots, the aggregated
 	// captcha_failed events and the outage probe
-	imageSet        *nonceSet
-	solved          *solvedSet
 	imgBudget       *imageBudget
 	siteverifySlots chan struct{}
+	vslots          verifySlots
 	capFailed       *aggregator
 	probe           probe
 
@@ -144,13 +143,12 @@ func New(o Options) (*Service, error) {
 	s.tables, s.budget, s.sample = newTables(s.now), newBudget(s.now), &sample{}
 	s.refused = newAggregator("login_refused", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.sealer = newSealer(o.Key)
-	s.replay = newReplaySet(s.now)
-	s.imageSet, s.solved, s.imgBudget = newNonceSet(s.now, imageSetPerBucket, imageSetCapacity), newSolvedSet(s.now), newImageBudget(s.now)
+	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
 	s.siteverifySlots = make(chan struct{}, maxSiteverifyInFlight)
 	s.capFailed = newAggregator("captcha_failed", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.guard = newAcctGuard()
 	s.writeEst, s.sleepers = 2*time.Millisecond, make(chan struct{}, maxSSOSleepers)
-	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.replay); err != nil {
+	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.spent); err != nil {
 		return nil, err
 	}
 	if !o.SkipCalibration {

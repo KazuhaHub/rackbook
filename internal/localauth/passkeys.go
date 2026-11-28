@@ -37,7 +37,7 @@ type passkeyKit struct {
 	store        *accounts.Store
 }
 
-func newPasskeyKit(base *url.URL, st *accounts.Store, k *statekey.Key, s *sealer, now func() time.Time, replay *replaySet) (*passkeyKit, error) {
+func newPasskeyKit(base *url.URL, st *accounts.Store, k *statekey.Key, s *sealer, now func() time.Time, spent *spentSet) (*passkeyKit, error) {
 	mk := func(purpose string) (*passkey.Service, error) {
 		return passkey.New(passkey.Config{
 			RPID: base.Hostname(), RPDisplayName: "Rackbook", RPOrigins: []string{base.String()},
@@ -47,7 +47,7 @@ func newPasskeyKit(base *url.URL, st *accounts.Store, k *statekey.Key, s *sealer
 			},
 			UserVerification: protocol.VerificationPreferred,
 			Credentials:      &credStore{store: st},
-			Sessions:         &sealedSessions{s: s, purpose: purpose, now: now, replay: replay},
+			Sessions:         &sealedSessions{s: s, purpose: purpose, now: now, spent: spent},
 			Now:              now,
 		})
 	}

@@ -2,6 +2,7 @@ package localauth
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strings"
@@ -90,7 +91,7 @@ func (s *Service) captchaRequired(c capCfg, set config.SignInSettings, kind, buc
 		return false
 	case c.always, kind == kindLink:
 		return true
-	case !s.replay.Room(bucket):
+	case !s.spent.Room(bucket):
 		return true
 	}
 	return s.tables.CaptchaOver(bucket, name, c.threshold, set.ThrottleMax, set.ThrottleWindow)
@@ -152,15 +153,16 @@ func (s *Service) captchaGate(ctx context.Context, set config.SignInSettings, ki
 		return ctx, ans
 	}
 	exp := time.Unix(t.Expires, 0)
+	owner := new(byte) // this request: it may claim the passkey ceremony of its own attempt, once (seal.go)
 	if !s.captchaRequired(c, set, kind, bucket, name) {
-		// no CAPTCHA now, but the attempt is still used once: the free part of the replay set
-		switch s.replay.Record(t.Nonce, bucket, exp) {
+		// no CAPTCHA now, but the attempt is still used once, in the one registry of used attempts: the free partition
+		switch s.spent.Add(t.Nonce, bucket, exp, owner, partFree) {
 		case useDup:
 			return ctx, needed("binding")
 		case useFull:
 			return ctx, &capAnswer{status: http.StatusUnauthorized, code: codeCaptchaNeeded, msg: msgCaptcha, event: "login_refused", reason: "quota", local: true}
 		}
-		return withSpent(ctx, t.Nonce), nil
+		return withOwner(ctx, owner), nil
 	}
 	if solve == "" {
 		return ctx, quiet()
@@ -169,18 +171,18 @@ func (s *Service) captchaGate(ctx context.Context, set config.SignInSettings, ki
 		return ctx, needed("rejected")
 	}
 	if config.TokenProvider(c.provider) {
-		return s.gateToken(ctx, c, kind, bucket, name, addr, t, exp, solve)
+		return s.gateToken(ctx, c, kind, bucket, name, addr, t, exp, solve, owner)
 	}
-	return s.gateImage(ctx, bucket, name, t, exp, solve)
+	return s.gateImage(ctx, bucket, name, t, exp, solve, owner)
 }
 
 // gateImage checks the answer of the image sealed into the attempt. The nonce is recorded in the image set before the answer is
 // looked at, so a failed image is always recorded and one image yields one guess; with no room the token is refused unchecked.
-func (s *Service) gateImage(ctx context.Context, bucket, name string, t ceremonyToken, exp time.Time, solve string) (context.Context, *capAnswer) {
+func (s *Service) gateImage(ctx context.Context, bucket, name string, t ceremonyToken, exp time.Time, solve string, owner *byte) (context.Context, *capAnswer) {
 	if t.Img == "" {
 		return ctx, quiet() // minted when no CAPTCHA was needed (the typed name has failed since): the page asks for a new attempt
 	}
-	switch s.imageSet.Add(t.Nonce, bucket, exp, 0) {
+	switch s.spent.Add(t.Nonce, bucket, exp, owner, partImage) {
 	case useDup:
 		return ctx, needed("binding")
 	case useFull:
@@ -189,24 +191,28 @@ func (s *Service) gateImage(ctx context.Context, bucket, name string, t ceremony
 	if !captcha.NewImageGenerator(&sealedStore{id: nonceHex(t.Nonce), answer: t.Img}).Verify(nonceHex(t.Nonce), solve) {
 		return ctx, needed("wrong_answer")
 	}
-	return s.spend(ctx, bucket, name, t, exp)
+	// the answer was right: the reservation becomes a solve, in the solved partitions (the nonce is spent either way)
+	if s.spent.Promote(t.Nonce, s.goodBucket(bucket, name)) != useOK {
+		return ctx, quotaAnswer()
+	}
+	return withSolved(withOwner(ctx, owner)), nil
 }
 
 // gateToken checks a token provider's solve at its siteverify endpoint.
-func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, addr string, t ceremonyToken, exp time.Time, solve string) (context.Context, *capAnswer) {
-	if s.solved.Has(t.Nonce) {
+func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, addr string, t ceremonyToken, exp time.Time, solve string, owner *byte) (context.Context, *capAnswer) {
+	if s.spent.Has(t.Nonce) {
 		return ctx, needed("binding") // opened, and found used: before anything is asked of the provider
 	}
 	if !c.hasSecret {
 		s.log.Error("the CAPTCHA provider needs a secret and none is set: sign-ins that need a CAPTCHA are refused", "provider", c.provider)
 		return ctx, &capAnswer{status: http.StatusServiceUnavailable, code: "captcha_unavailable", msg: msgCaptchaOut, event: "captcha_failed", reason: "unavailable", detail: []string{"no_secret"}, retry: true}
 	}
-	select {
-	case s.siteverifySlots <- struct{}{}:
-		defer func() { <-s.siteverifySlots }()
-	default:
+	// at most maxSiteverifyInFlight calls at once for the server and maxVerifyPerBucket for one network, so that one actor cannot hold
+	// every slot and make everyone else's CAPTCHA busy
+	if !s.takeVerifySlot(bucket) {
 		return ctx, &capAnswer{status: http.StatusServiceUnavailable, code: "busy", msg: msgBusy, event: "login_refused", reason: "busy", retry: true}
 	}
+	defer s.giveVerifySlot(bucket)
 	want := captcha.Expect{}
 	if c.provider == config.CaptchaTurnstile {
 		want = captcha.Expect{Action: kind, CData: nonceHex(t.Nonce)}
@@ -226,25 +232,67 @@ func (s *Service) gateToken(ctx context.Context, c capCfg, kind, bucket, name, a
 		// authcore skips the host pin when the provider reports no hostname; a successful result with none is refused here (8.5)
 		return ctx, needed("hostname_missing")
 	}
-	return s.spend(ctx, bucket, name, t, exp)
-}
-
-// spend records the nonce of an attempt whose CAPTCHA verified in the solved set (8.7).
-func (s *Service) spend(ctx context.Context, bucket, name string, t ceremonyToken, exp time.Time) (context.Context, *capAnswer) {
-	good := false
-	if name != "" {
-		if a := s.store.Lookup(name); a != nil && inGoodBuckets(a, bucket, s.now()) {
-			good = true
-		}
-	}
-	switch s.solved.Spend(t.Nonce, bucket, good, exp) {
+	switch s.spent.Spend(t.Nonce, bucket, s.goodBucket(bucket, name), exp, owner) {
 	case useDup:
 		return ctx, needed("binding")
 	case useFull:
-		// a verified solve with no room for it: the attempt is refused, as 8.9 says, and nothing is evicted
-		return ctx, &capAnswer{status: http.StatusTooManyRequests, code: "too_many_attempts", msg: msgTooMany, event: "login_refused", reason: "quota", local: true}
+		return ctx, quotaAnswer() // a verified solve with no room for it: refused, as 8.9 says, and nothing is evicted
 	}
-	return withSolved(withSpent(ctx, t.Nonce)), nil
+	return withSolved(withOwner(ctx, owner)), nil
+}
+
+// maxVerifyPerBucket is how many siteverify calls one network may have in flight.
+const maxVerifyPerBucket = 2
+
+type verifySlots struct {
+	mu  sync.Mutex
+	per map[string]int
+}
+
+func (s *Service) takeVerifySlot(bucket string) bool {
+	s.vslots.mu.Lock()
+	if s.vslots.per == nil {
+		s.vslots.per = map[string]int{}
+	}
+	if s.vslots.per[bucket] >= maxVerifyPerBucket {
+		s.vslots.mu.Unlock()
+		return false
+	}
+	s.vslots.per[bucket]++
+	s.vslots.mu.Unlock()
+	select {
+	case s.siteverifySlots <- struct{}{}:
+		return true
+	default:
+		s.giveBucketSlot(bucket)
+		return false
+	}
+}
+
+func (s *Service) giveBucketSlot(bucket string) {
+	s.vslots.mu.Lock()
+	if s.vslots.per[bucket]--; s.vslots.per[bucket] <= 0 {
+		delete(s.vslots.per, bucket)
+	}
+	s.vslots.mu.Unlock()
+}
+
+func (s *Service) giveVerifySlot(bucket string) {
+	<-s.siteverifySlots
+	s.giveBucketSlot(bucket)
+}
+
+// goodBucket says the network is one of the named account's good_buckets (the good partition of the solved set).
+func (s *Service) goodBucket(bucket, name string) bool {
+	if name == "" {
+		return false
+	}
+	a := s.store.Lookup(name)
+	return a != nil && inGoodBuckets(a, bucket, s.now())
+}
+
+func quotaAnswer() *capAnswer {
+	return &capAnswer{status: http.StatusTooManyRequests, code: "too_many_attempts", msg: msgTooMany, event: "login_refused", reason: "quota", local: true}
 }
 
 // answerCaptcha writes the refusal: its audit line (aggregated as login_refused is), and the answer, after the fixed delay when
@@ -254,6 +302,10 @@ func (s *Service) answerCaptcha(w http.ResponseWriter, f facts, a *capAnswer) {
 		s.sleep(refusalDelay)
 	}
 	if a.event == "captcha_failed" {
+		switch a.reason {
+		case "wrong_answer", "rejected", "hostname_mismatch", "hostname_missing", "binding":
+			s.tables.FailBucket(f.bucket, s.settings().ThrottleWindow) // a wrong or junk solve is a guess: it counts toward the throttle
+		}
 		s.recordCaptcha(f, a)
 	} else if a.event != "" {
 		f.reason = a.reason
@@ -306,7 +358,9 @@ func (s *sealedStore) Verify(id, answer string, _ bool) bool {
 	if id == "" || answer == "" || id != s.id || s.answer == "" {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(s.answer), strings.TrimSpace(answer))
+	// both sides are folded to one form first, then compared in constant time: the answer of an image is a secret until it is used
+	want, got := []byte(strings.ToLower(strings.TrimSpace(s.answer))), []byte(strings.ToLower(strings.TrimSpace(answer)))
+	return subtle.ConstantTimeCompare(want, got) == 1
 }
 
 // drawImage draws an image for an attempt about to be minted: the image as a data URI and its answer, which goes into the
@@ -494,9 +548,11 @@ var captchaSources = map[string]map[string][]string{
 		"script-src": {"https://challenges.cloudflare.com"},
 		"frame-src":  {"https://challenges.cloudflare.com"},
 	},
+	// Google publishes paths for reCAPTCHA, and the policy is scoped to them: the rest of google.com is not allowed. v2 makes no
+	// connection of its own from the page, so connect-src and style-src stay as they are.
 	config.CaptchaRecaptcha: {
-		"script-src": {"https://www.google.com", "https://www.gstatic.com"},
-		"frame-src":  {"https://www.google.com"},
+		"script-src": {"https://www.google.com/recaptcha/", "https://www.gstatic.com/recaptcha/"},
+		"frame-src":  {"https://www.google.com/recaptcha/", "https://recaptcha.google.com/recaptcha/"},
 	},
 	config.CaptchaHCaptcha: {
 		"script-src":  {"https://hcaptcha.com", "https://*.hcaptcha.com"},
