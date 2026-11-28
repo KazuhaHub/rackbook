@@ -92,6 +92,20 @@ func TestServeMountsLocalSignInAndTheAdminChannel(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	// the endpoints open once the service has filled its timing ring (a second or so after the start): until then they answer 503 busy
+	for ready := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		resp, err := http.Post("http://"+addr+"/auth/local/login", "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			break
+		}
+		if time.Now().After(ready) {
+			t.Fatal("the sign-in endpoints did not open")
+		}
+	}
 	// the command line talks to the running server
 	out, err := run(t, fx.args("accounts", "invite", "zed", "--operator", "ops")...)
 	if err != nil || strings.Contains(out, "working on the files") {

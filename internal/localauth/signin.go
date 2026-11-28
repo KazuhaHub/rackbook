@@ -124,7 +124,6 @@ type facts struct {
 }
 
 func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
-	start := time.Now() // what a sleeper (past the dummy-hash budget) is timed from: the end-to-end time of a real check, see deadEnd
 	set := s.settings()
 	bucket, addr := s.where(r)
 	if !s.available() {
@@ -140,6 +139,9 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	// what a sleeper (past the dummy-hash budget) is timed from, and what a real check is recorded from: the server-side work, which
+	// begins when the body has been read. The time a client takes to send its body is the client's and is in no sample (see deadEnd).
+	start := time.Now()
 	name := normalise(in.Username)
 	now := s.now()
 	ctx := withBucket(r.Context(), bucket)
@@ -202,6 +204,16 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		passkeyOK = false
 	}
 	f.reason = reason
+	if reason != "" && calibrating(r.Context()) {
+		// the service calibrating its own ring: the dummy check, timed as a real one, and nothing else (no counter, no audit line)
+		vt0 := time.Now()
+		d, err := s.hasher.DummyTimed(ctx, accounts.ClassNormal, "rackbook calibration")
+		if err == nil {
+			s.sample.Add(d, bucket, "")
+			s.recordService(time.Since(start)-max(time.Since(vt0)-d, 0), max(time.Since(vt0)-d, 0), bucket, name)
+		}
+		return
+	}
 	if reason != "" {
 		if err := s.deadEnd(ctx, bucket, s.classFor(acct, bucket), start); err != nil {
 			s.busy(w, f, err)
@@ -274,7 +286,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ssoOnly && (f.passwordWrong || f.codeWrong) {
 			// a real check's time, taken where the sleeper is timed: from the start of the handler to the answer, less the wait for a slot
-			s.e2e.Add(max(time.Since(start)-queued, 0), bucket, name)
+			s.recordService(time.Since(start)-queued, queued, bucket, name)
 		}
 		s.answerFailed(w, ssoOnly)
 		finished = true
@@ -411,13 +423,31 @@ func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Cla
 	}
 	if !start.IsZero() && s.e2e.Ready() {
 		queued := time.Since(q0)
-		if rest := s.e2e.Draw() - (time.Since(start) - queued); rest > 0 {
+		if rest := s.e2e.DrawNear(queued) - (time.Since(start) - queued); rest > 0 {
+			s.fromRing.Add(1)
 			s.sleepFor(rest)
 		}
 		return nil
 	}
 	s.sleep(s.sample.Draw())
 	return nil
+}
+
+// serviceCap is how many times the median of the hash-only sample one recorded service time may be: a real check that took far longer
+// than a hash (a stalled disk, a client that was slow) is clamped, so that nothing recorded can make every sleeper wait that long.
+const serviceCap = 3
+
+// maxLateCorrection caps what sleepFor takes off a sleep for the lateness of the timer.
+const maxLateCorrection = 2 * time.Millisecond
+
+// recordService puts the service time of a real check, and the queue wait that went with it, into the ring the sleepers draw from. The
+// time is clamped to serviceCap times the median of the hash-only sample, and one network holds at most four entries of the ring.
+func (s *Service) recordService(d, queued time.Duration, bucket, account string) {
+	d = max(d, 0)
+	if m := s.sample.Median(); m > 0 {
+		d = min(d, serviceCap*m)
+	}
+	s.e2e.AddPair(d, max(queued, 0), bucket, account)
 }
 
 // sleepFor sleeps for d and keeps a running estimate of the MEDIAN of how much longer than asked a sleep takes on this machine now (a
@@ -427,8 +457,10 @@ func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Cla
 // machine that is slow now, such as one running under the race detector, within a few dozen sleeps, and settles on the median), and
 // is never negative.
 func (s *Service) sleepFor(d time.Duration) {
-	over := time.Duration(s.sleepOver.Load())
-	ask := d - over
+	// the correction is capped, in size and in share of the sleep, so that nobody who loads the machine can make the sleepers answer early:
+	// at most maxLateCorrection, and never more than half of what was drawn
+	over := min(time.Duration(s.sleepOver.Load()), maxLateCorrection)
+	ask := max(d-over, d/2)
 	if ask <= 0 {
 		return
 	}

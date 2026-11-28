@@ -176,3 +176,11 @@ func withExtra(ctx context.Context, extra string) context.Context {
 }
 
 func extraOf(ctx context.Context) string { s, _ := ctx.Value(ctxExtra).(string); return s }
+
+const ctxCalibration ctxKey = 6
+
+// withCalibration marks a request the service makes of itself to fill the service-time ring.
+func withCalibration(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ctxCalibration, true)
+}
+func calibrating(ctx context.Context) bool { b, _ := ctx.Value(ctxCalibration).(bool); return b }
