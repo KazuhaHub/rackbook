@@ -206,7 +206,7 @@ func scrubbedEnv(name string) bool {
 		return true
 	}
 	switch name {
-	case "RACKBOOK_STATE_KEY", "RACKBOOK_SESSION_KEY", "RACKBOOK_OIDC_CLIENT_SECRET":
+	case "RACKBOOK_STATE_KEY", "RACKBOOK_SESSION_KEY", "RACKBOOK_OIDC_CLIENT_SECRET", "RACKBOOK_CAPTCHA_SECRET":
 		return true // Rackbook's own secrets are no business of git or of anything it runs
 	case "GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
 		"GIT_ASKPASS", "SSH_ASKPASS":

@@ -293,3 +293,32 @@ func mustKey(t *testing.T) *statekey.Key {
 	}
 	return k
 }
+
+// RACKBOOK_CAPTCHA_SECRET is read once, first, and taken out of the environment, so that nothing the server starts inherits it.
+func TestServeTakesTheCaptchaSecretOutOfTheEnvironment(t *testing.T) {
+	t.Setenv("RACKBOOK_CAPTCHA_SECRET", "env-provider-secret-5555")
+	if _, err := run(t, "serve", "--config", filepath.Join(t.TempDir(), "missing.yml")); err == nil {
+		t.Fatal("serve with no config must fail")
+	}
+	if v := os.Getenv("RACKBOOK_CAPTCHA_SECRET"); v != "" {
+		t.Fatal("the secret is still in the environment of the process")
+	}
+}
+
+// A secrets.enc that cannot be read stops the start with what to do about it, naming the offline command.
+func TestServeRefusesACorruptSecretsFileWithWhatToDo(t *testing.T) {
+	fx := newAccountsFixture(t)
+	if err := os.WriteFile(accounts.SecretsPath(fx.state), []byte("this is not an encrypted state file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := writeKey(t, mustKey(t))
+	_, err := run(t, serveArgs(t, fx.state, "--state-key-file", fx.keyFile, "--session-key-file", sessionFile)...)
+	if err == nil {
+		t.Fatal("a corrupt secrets.enc must stop the start")
+	}
+	for _, want := range []string{"secrets.enc", "discard-store", "captcha-secret set", "backup"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say %q: %v", want, err)
+		}
+	}
+}

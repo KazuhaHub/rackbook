@@ -115,6 +115,10 @@ RACKBOOK_GITHUB_TOKEN.`,
 
 func runServe(cmd *cobra.Command, _ []string) error {
 	f := cmd.Flags()
+	// the CAPTCHA secret of the deployment is read once, first, and taken out of the environment, so that nothing the server starts
+	// (git, a helper) inherits it
+	envCaptchaSecret := accounts.Secret(os.Getenv("RACKBOOK_CAPTCHA_SECRET"))
+	os.Unsetenv("RACKBOOK_CAPTCHA_SECRET")
 	repo, _ := f.GetString("repo")
 	path, err := configPath(cmd, repo)
 	if err != nil {
@@ -315,7 +319,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 				Store: localStore, Key: stateKey, Audit: auditLog, Login: loginSvc, Config: store.Config, BaseURL: baseURL, Trusted: proxies,
 				SSO: ssoConfigured(cfg), StateDir: stateDir, Logger: logger, GrantAdmin: grantAdmin(store, localStore), CommonList: testCommonList,
 				// RACKBOOK_CAPTCHA_SECRET wins over the secret stored with `rackbook accounts captcha-secret set` (9.3)
-				Secrets: secretsStore, EnvCaptchaSecret: accounts.Secret(os.Getenv("RACKBOOK_CAPTCHA_SECRET")),
+				Secrets: secretsStore, EnvCaptchaSecret: envCaptchaSecret,
 				IsAdmin: func(username string) bool {
 					return authn.Evaluate(&auth.Identity{ID: roles.LocalPrefix + username, Method: auth.MethodLocal}).EffectiveRole() == roles.Admin
 				},
@@ -570,12 +574,15 @@ func openSecrets(stateDir string, key *statekey.Key, log *audit.Log, pin *accoun
 	if !errors.As(err, &se) {
 		return nil, fmt.Errorf("secrets.enc did not open: %w", err)
 	}
-	hint := "see docs/design-local-accounts.md, section 4.3 and 4.4"
+	hint := "see docs/design-local-accounts.md, sections 4.3 and 4.4"
+	const lost = "if the key is lost or the file is damaged, restore <state-dir>/secrets.enc from a backup, or run `rackbook accounts discard-store` with the server stopped: it moves aside the files that no key opens, and the CAPTCHA secret is then set again with `rackbook accounts captcha-secret set` (or RACKBOOK_CAPTCHA_SECRET)"
 	switch se.Code {
 	case accounts.CodeWrongKey:
-		hint = "start with the state key the files were encrypted under (RACKBOOK_STATE_KEY or --state-key-file)"
+		hint = "start with the state key secrets.enc was encrypted under (RACKBOOK_STATE_KEY or --state-key-file); " + lost
+	case accounts.CodeCorrupt, accounts.CodeMissing:
+		hint = "secrets.enc is damaged or gone: " + lost
 	case accounts.CodeGap, accounts.CodeAuditTruncated, accounts.CodeMonthPruned:
-		hint = "the store and the audit log disagree: stop the server and run `rackbook accounts accept-restore` (see docs/design-local-accounts.md, section 4.4)"
+		hint = "secrets.enc is older than the audit log (restored from a backup, or the log was rolled back): stop the server and run `rackbook accounts accept-restore`, which clears the provider secrets it cannot trust; then set the CAPTCHA secret again with `rackbook accounts captcha-secret set` (docs/design-local-accounts.md, section 4.4)"
 	}
 	return nil, fmt.Errorf("secrets.enc refused to start (%s): %s\n%s", se.Code, se.Msg, hint)
 }
