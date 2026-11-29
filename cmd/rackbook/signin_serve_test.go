@@ -368,7 +368,7 @@ func TestSignInSecretsEndToEnd(t *testing.T) {
 		}
 		return true
 	})
-	if strings.Join(names, " ") != "name:captcha_secret name:oidc_client_secret" || strings.Join(areas, " ") != "captcha captcha" {
+	if strings.Join(names, " ") != "name:captcha_secret:turnstile name:oidc_client_secret" || strings.Join(areas, " ") != "captcha captcha" {
 		t.Fatalf("%v %v", names, areas)
 	}
 }
@@ -446,7 +446,11 @@ func TestSignInClearAndTheBindingIsKept(t *testing.T) {
 	if code, m, _ := s.save(nil, map[string]any{"clear": []string{"oidc_client_secret"}}); code != 422 || m["error"] != "oidc_secret_required" {
 		t.Fatalf("%d %v", code, m)
 	}
-	if code, _, raw := s.save(nil, map[string]any{"set": map[string]string{"captcha_secret": capSecret}}); code != 200 {
+	turnstile := func(set map[string]any) {
+		c := sect(set, "captcha")
+		c["provider"], c["site_key"] = "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
+	}
+	if code, _, raw := s.save(turnstile, map[string]any{"set": map[string]string{"captcha_secret": capSecret}}); code != 200 {
 		t.Fatalf("%d %s", code, raw)
 	}
 	if !s.local.HasCaptchaSecret() {
@@ -467,7 +471,7 @@ func TestSignInClearAndTheBindingIsKept(t *testing.T) {
 	})
 	want := []string{
 		"settings_secret_set  name:oidc_client_secret", "settings_secret_set  name:oidc_client_secret", "settings_problem oidc_secret_binding ",
-		"settings_secret_set  name:captcha_secret", "settings_secret_cleared  name:captcha_secret",
+		"settings_secret_set  name:captcha_secret:turnstile", "settings_secret_cleared  name:captcha_secret:turnstile",
 	}
 	if strings.Join(events, "|") != strings.Join(want, "|") {
 		t.Fatalf("%q", events)
@@ -768,5 +772,70 @@ func TestServeUsesTheClientSecretOfTheConsole(t *testing.T) {
 	err := runServeUntil(t, x.args(), func(string, *bytes.Buffer) { t.Error("it started") })
 	if err == nil || !strings.Contains(err.Error(), "must be the values the deployment pins") || strings.Contains(err.Error(), "env-oidc-secret") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// Entering the secret of a provider that is not in force yet must not break the one that is: each provider has its own, and the
+// server uses one only while its provider is live. A push that fails leaves the provider in force with its secret.
+func TestSignInCaptchaSecretIsOfOneProviderAndAFailedPushBreaksNothing(t *testing.T) {
+	s := newStack(t, stackOpts{})
+	const second = "turnstile-secret-9c41d07e2b66a5f3"
+	// recaptcha is live with its secret
+	if code, _, raw := s.save(func(set map[string]any) {
+		c := sect(set, "captcha")
+		c["enabled"], c["provider"], c["site_key"] = true, "recaptcha", "recaptcha-site-key"
+	}, map[string]any{"set": map[string]string{"captcha_secret": capSecret}}); code != 200 {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if v, ok := s.secrets.CaptchaSecretFor("recaptcha"); !ok || v != capSecret {
+		t.Fatal("not stored for recaptcha")
+	}
+	if _, ok := s.secrets.CaptchaSecretFor("turnstile"); ok {
+		t.Fatal("a secret entered for recaptcha is offered to turnstile")
+	}
+	// the switch to turnstile without its own secret is refused, although recaptcha has one
+	switchTo := func(set map[string]any) {
+		c := sect(set, "captcha")
+		c["provider"], c["site_key"] = "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
+	}
+	if code, m, _ := s.save(switchTo, nil); code != 422 || m["error"] != "captcha_secret_required" {
+		t.Fatalf("%d %v", code, m)
+	}
+	// the push fails (the directory of rackbook.yml cannot be written): the secret of turnstile is stored, harmlessly, and recaptcha keeps working
+	dir := filepath.Dir(s.cfgPath)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Skip(err)
+	}
+	code, _, _ := s.save(switchTo, map[string]any{"set": map[string]string{"captcha_secret": second}})
+	os.Chmod(dir, 0o700)
+	if code < 400 {
+		t.Fatalf("the save went through with an unwritable file: %d", code)
+	}
+	if v, ok := s.secrets.CaptchaSecretFor("recaptcha"); !ok || v != capSecret {
+		t.Fatal("the secret of the provider in force was lost")
+	}
+	if !s.local.HasCaptchaSecret() {
+		t.Fatal("the live provider has no secret")
+	}
+	if v, ok := s.secrets.CaptchaSecretFor("turnstile"); !ok || v != second {
+		t.Fatal("the secret of the next provider was not kept")
+	}
+	if sect(s.view(), "settings")["captcha"].(map[string]any)["provider"] != "recaptcha" {
+		t.Fatal("the provider changed")
+	}
+	// once it is live (the save goes through now), turnstile uses its own and recaptcha's is kept for a way back
+	if code, _, raw := s.save(switchTo, nil); code != 200 {
+		t.Fatalf("%d %s", code, raw)
+	}
+	if v, _ := s.secrets.CaptchaSecretFor("recaptcha"); v != capSecret {
+		t.Fatal("recaptcha's secret is gone")
+	}
+	s.log.Close()
+	for place, text := range s.everywhere() {
+		for _, sec := range []string{capSecret, second} {
+			if strings.Contains(text, sec) {
+				t.Errorf("a secret is in %s", place)
+			}
+		}
 	}
 }

@@ -40,10 +40,22 @@ func TrustedIssuers(cfg *config.Config) []string {
 }
 
 // Poll compares the settings in force with the last ones seen and records what changed. It reads memory only, apart from
-// the audit line, and is meant to be called every few seconds.
-func (w *Watcher) Poll() {
+// the audit line, and is meant to be called every few seconds. The functions given run afterwards under the same lock, so that
+// they cannot see the middle of a save of the console (a commit that landed and whose secret is not stored yet).
+func (w *Watcher) Poll(also ...func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.pollLocked(nil)
+	for _, f := range also {
+		f()
+	}
+}
+
+// pollLocked records what changed since the last look, except the changes in own (the console's own save, whose event it wrote).
+func (w *Watcher) pollLocked(own []Change) {
+	if w.Config == nil {
+		return
+	}
 	cfg := w.Config()
 	if cfg == nil {
 		return
@@ -53,7 +65,12 @@ func (w *Watcher) Poll() {
 		w.last, w.lastTI = &now, nowTI
 		return
 	}
-	changes := Diff(*w.last, now)
+	var changes []Change
+	for _, c := range Diff(*w.last, now) {
+		if !slices.ContainsFunc(own, func(o Change) bool { return o.Path == c.Path && o.To == c.To }) {
+			changes = append(changes, c)
+		}
+	}
 	added, removed := diffLines(w.lastTI, nowTI)
 	w.last, w.lastTI = &now, nowTI
 	if len(changes) == 0 && len(added)+len(removed) == 0 {
@@ -94,19 +111,18 @@ func diffLines(before, after []string) (added, removed []string) {
 	return added, removed
 }
 
-// Do runs f, which writes the settings, and takes the settings in force afterwards as seen. Poll waits while it runs.
-func (w *Watcher) Do(f func()) {
+// Do runs f, which writes the settings, and returns the changes the console itself made (and wrote the event of). Poll waits
+// while it runs. What else differs afterwards, a change somebody pushed that the write took in on its way, is recorded
+// with cause config, not taken as seen.
+func (w *Watcher) Do(f func() []Change) {
 	if w == nil {
 		f()
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	f()
-	if cfg := w.Config(); cfg != nil {
-		s := FromConfig(cfg)
-		w.last, w.lastTI = &s, TrustedIssuers(cfg)
-	}
+	own := f()
+	w.pollLocked(own)
 }
 
 // maxDetail bounds the keys one event lists.

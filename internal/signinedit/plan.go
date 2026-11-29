@@ -19,6 +19,10 @@ import (
 // KindSignIn is the edit.Result kind of a change of the sign-in settings.
 const KindSignIn edit.Kind = "signin"
 
+// SecretCaptchaFor is the name of the CAPTCHA secret of one provider ("captcha_secret:turnstile"): each token provider has its own,
+// used only while it is the live provider. The page's "captcha_secret" means the secret of the provider the save leaves live.
+func SecretCaptchaFor(provider string) string { return SecretCaptcha + ":" + provider }
+
 // Names of the two secrets the page can set or clear (docs/design-local-accounts.md, 9.3).
 const (
 	SecretCaptcha    = "captcha_secret"
@@ -91,8 +95,10 @@ type Facts struct {
 	// environment.
 	SecretsAvailable bool
 	// CaptchaSecretSet says a CAPTCHA secret is in use (stored or from the environment); CaptchaSecretEnv says it is the
-	// environment's, which the console cannot change.
+	// environment's, which the console cannot change. CaptchaSecretFor says one would be in use if the given provider were the live
+	// one: a stored secret belongs to the provider it was entered for.
 	CaptchaSecretSet, CaptchaSecretEnv bool
+	CaptchaSecretFor                   func(provider string) bool
 	// OIDCSecretEnv says the client secret is the environment's. OIDCSecretBound says a client secret is stored and is
 	// bound to the issuer and client id now in force.
 	OIDCSecretEnv, OIDCSecretBound bool
@@ -100,9 +106,9 @@ type Facts struct {
 	PinIssuer, PinClientID string
 	// PR says a save becomes a pull request (write.mode pr or a deployment that forces it).
 	PR bool
-	// TrialPassed says the person saving has signed in successfully, as an administrator, under settings with this
-	// fingerprint (config.OIDC.Fingerprint).
-	TrialPassed func(fingerprint string) bool
+	// TrialPassed says the person saving has signed in successfully, as an administrator, under these SSO settings and with the
+	// client secret that will be in force after the save.
+	TrialPassed func(oc config.OIDC) bool
 }
 
 // Request is a change: the complete new settings, built from the version that was read.
@@ -172,6 +178,9 @@ func Build(cfg *config.Config, req Request) (*Plan, error) {
 		return nil, &VersionError{Current: cur, Version: ver, Provider: cfg.Auth.Login.OIDC}
 	}
 	next := req.Settings.Normalized()
+	// whether a save is a pull request is decided here, against the config of the tip the plan is made for (the write path plans
+	// again under its lock), not by what the caller saw earlier
+	req.Facts.PR = cfg.Write.Mode == "pr"
 	p := &Plan{Version: req.Version, Before: cur, After: next, File: relConfig(cfg)}
 	p.Changes = Diff(cur, next)
 	p.Areas = Areas(p.Changes)
@@ -292,9 +301,16 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 	if next.OIDC.Issuer == "" && next.OIDC.ClientID == "" && Has(p.Changes, "oidc.scopes", "oidc.identity_claim", "oidc.identity", "oidc.name_claim", "oidc.label", "oidc.allowed_tenants") {
 		return &Refusal{Code: CodeInvalid, Message: "set the issuer and the client id first: the other SSO fields belong to a provider", Field: "oidc.issuer"}
 	}
+	// a CAPTCHA secret belongs to a token provider
+	if sec.sets(SecretCaptcha) && !config.TokenProvider(next.Captcha.Provider) {
+		return &Refusal{Code: CodeInvalid, Message: "a CAPTCHA secret belongs to a token provider (Turnstile, reCAPTCHA or hCaptcha): choose one in the same save", Field: SecretCaptcha}
+	}
 	// the CAPTCHA secret: a token provider cannot be enabled without one
 	if next.Captcha.Enabled && config.TokenProvider(next.Captcha.Provider) {
 		have := f.CaptchaSecretSet
+		if f.CaptchaSecretFor != nil {
+			have = f.CaptchaSecretFor(next.Captcha.Provider)
+		}
 		if sec.clears(SecretCaptcha) {
 			have = false
 		}
@@ -339,8 +355,9 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 		return &Refusal{Code: CodeNoLocalAdmin, Message: "single sign-on cannot be removed while there is no local administrator: nobody could sign in", Field: "oidc.issuer"}
 	}
 	// lockout: a change of who may sign in through single sign-on needs a local way back, or a test that passed
-	if oidcNow && oidcNext && cur.OIDCConfig().Fingerprint() != next.OIDCConfig().Fingerprint() && !f.LocalAdminExists {
-		if f.TrialPassed == nil || !f.TrialPassed(next.OIDCConfig().Fingerprint()) {
+	// (a new client secret counts as a change: the settings are vouched for with the secret they are tried with)
+	if oidcNow && oidcNext && (cur.OIDCConfig().Fingerprint() != next.OIDCConfig().Fingerprint() || sec.sets(SecretOIDCClient)) && !f.LocalAdminExists {
+		if f.TrialPassed == nil || !f.TrialPassed(next.OIDCConfig()) {
 			return &Refusal{Code: CodeSSOTest, Message: "there is no local administrator to come back with, so these single sign-on settings must be tested first: use Test sign-in with the settings as they are now, and sign in as an administrator", Field: "oidc.issuer"}
 		}
 	}
@@ -371,9 +388,9 @@ func notes(cur, next Settings, req Request, p *Plan) []Note {
 	var out []Note
 	if p.Repoints && cur.OIDC.Issuer != "" {
 		out = append(out, Note{Code: NoteSessionsEnd, Message: "everyone signed in through SSO will be signed out; roles matched by SSO entries will follow the new provider"})
-		if !req.Facts.LocalAdminExists && (req.Facts.TrialPassed == nil || !req.Facts.TrialPassed(next.OIDCConfig().Fingerprint())) {
+		if !req.Facts.LocalAdminExists && (req.Facts.TrialPassed == nil || !req.Facts.TrialPassed(next.OIDCConfig())) {
 			out = append(out, Note{Code: NoteSSOUntested, Message: "these settings have not been tested: use Test sign-in first"})
-		} else if req.Facts.LocalAdminExists && (req.Facts.TrialPassed == nil || !req.Facts.TrialPassed(next.OIDCConfig().Fingerprint())) {
+		} else if req.Facts.LocalAdminExists && (req.Facts.TrialPassed == nil || !req.Facts.TrialPassed(next.OIDCConfig())) {
 			out = append(out, Note{Code: NoteSSOUntested, Message: "these settings have not been tested: use Test sign-in first (a local administrator remains the way back)"})
 		}
 	}

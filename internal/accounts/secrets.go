@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/statekey"
@@ -15,6 +16,23 @@ const (
 	SecretCaptcha    = "captcha_secret"
 	SecretOIDCClient = "oidc_client_secret"
 )
+
+// SecretCaptchaPrefix starts the name of a CAPTCHA secret that belongs to one provider ("captcha_secret:turnstile"): the console
+// stores the secret of each token provider apart, and the server uses one only while that provider is the live one, so entering
+// the secret of a provider that is not in force yet (a change waiting in a pull request, a push that failed) cannot break the one that is.
+// SecretCaptcha alone is the secret the command line sets, which belongs to no provider.
+const SecretCaptchaPrefix = SecretCaptcha + ":"
+
+// captchaProviders are the providers that have a secret.
+var captchaProviders = []string{"turnstile", "recaptcha", "hcaptcha"}
+
+func isCaptchaName(n string) bool {
+	if n == SecretCaptcha {
+		return true
+	}
+	p, ok := strings.CutPrefix(n, SecretCaptchaPrefix)
+	return ok && slices.Contains(captchaProviders, p)
+}
 
 // MaxSecretLen bounds one stored secret.
 const MaxSecretLen = 4096
@@ -115,7 +133,36 @@ func newSecrets(o Options) (*Secrets, error) {
 // Status says which secrets are set. It is what the API shows.
 func (s *Secrets) Status() SecretsStatus {
 	d := s.eng.snapshot()
-	return SecretsStatus{HasCaptchaSecret: d.Secrets[SecretCaptcha] != nil, HasOIDCClientSecret: d.Secrets[SecretOIDCClient] != nil}
+	return SecretsStatus{HasCaptchaSecret: HasCaptchaSecret(d.Secrets), HasOIDCClientSecret: d.Secrets[SecretOIDCClient] != nil}
+}
+
+// HasCaptchaSecret says some CAPTCHA secret, of any provider, is stored.
+func HasCaptchaSecret(m map[string]*SecretEntry) bool {
+	for n, e := range m {
+		if e != nil && isCaptchaName(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptchaSecretFor is the stored CAPTCHA secret to use while provider is the live provider: the one entered for it, else the one
+// the command line set (which belongs to no provider). The secret of another provider is never returned.
+func (s *Secrets) CaptchaSecretFor(provider string) (string, bool) {
+	d := s.eng.snapshot().Secrets
+	if e := d[SecretCaptchaPrefix+provider]; e != nil {
+		return string(e.Value), true
+	}
+	if e := d[SecretCaptcha]; e != nil {
+		return string(e.Value), true
+	}
+	return "", false
+}
+
+// HasCaptchaSecretFor says CaptchaSecretFor finds one.
+func (s *Secrets) HasCaptchaSecretFor(provider string) bool {
+	_, ok := s.CaptchaSecretFor(provider)
+	return ok
 }
 
 // CaptchaSecret is the stored CAPTCHA secret, for the server's own use only.
@@ -161,7 +208,7 @@ type Update struct {
 func (s *Secrets) Apply(u Update, actor audit.Event) error {
 	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
-	known := func(n string) bool { return n == SecretCaptcha || n == SecretOIDCClient }
+	known := func(n string) bool { return isCaptchaName(n) || n == SecretOIDCClient }
 	for n, v := range u.Set {
 		switch {
 		case !known(n):

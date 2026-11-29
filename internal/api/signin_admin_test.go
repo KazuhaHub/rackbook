@@ -43,25 +43,27 @@ auth:
 
 // fakeBackend stands in for the account store, secrets.enc and the login service.
 type fakeBackend struct {
-	mu       sync.Mutex
-	log      *audit.Log
-	local    bool
-	admin    bool
-	secrets  bool
-	captcha  api.SecretState
-	oidc     api.SecretState
-	pinI     string
-	pinC     string
-	problems []string
-	outage   bool
-	applied  []api.SecretUpdate
-	values   map[string]string // what was stored: the tests look for these
-	passed   map[string]bool
-	trial    api.Trial
+	mu         sync.Mutex
+	log        *audit.Log
+	local      bool
+	admin      bool
+	secrets    bool
+	captcha    api.SecretState
+	oidc       api.SecretState
+	pinI       string
+	pinC       string
+	problems   []string
+	outage     bool
+	applied    []api.SecretUpdate
+	values     map[string]string // what was stored: the tests look for these
+	passed     map[string]bool
+	trial      api.Trial
+	captchaFor map[string]bool // the providers that have a stored secret
+	failOIDC   bool            // ApplySecrets of the client secret fails
 }
 
 func newFakeBackend(log *audit.Log) *fakeBackend {
-	return &fakeBackend{log: log, local: true, admin: true, secrets: true, oidc: api.SecretState{Has: true, Bound: true}, values: map[string]string{}, passed: map[string]bool{}}
+	return &fakeBackend{log: log, local: true, admin: true, secrets: true, oidc: api.SecretState{Has: true, Bound: true}, values: map[string]string{}, passed: map[string]bool{}, captchaFor: map[string]bool{}}
 }
 
 func (f *fakeBackend) LocalAvailable() bool   { return f.local }
@@ -82,22 +84,35 @@ func (f *fakeBackend) SSO() api.SSOStatus {
 func (f *fakeBackend) TrialResult(id string, by *auth.Identity) (api.Trial, bool) {
 	return f.trial, f.trial.ID == id
 }
-func (f *fakeBackend) TrialPassed(fp string, by *auth.Identity) bool {
+func (f *fakeBackend) TrialFingerprint(oc config.OIDC, typed string) string {
+	return oc.Fingerprint() + "|" + typed
+}
+func (f *fakeBackend) TrialPassed(oc config.OIDC, typed string, by *auth.Identity) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.passed[fp]
+	return f.passed[f.TrialFingerprint(oc, typed)]
+}
+func (f *fakeBackend) CaptchaSecretFor(provider string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.captcha.Env || f.captchaFor[provider]
 }
 func (f *fakeBackend) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (api.Trial, error) {
 	if secret == "" && !f.oidc.Has {
 		return api.Trial{}, errors.New("no client secret is available for these settings")
 	}
-	f.trial = api.Trial{ID: "t1", State: "pending", Fingerprint: oc.Fingerprint(), Expires: time.Now().Add(time.Minute)}
+	f.trial = api.Trial{ID: "t1", State: "pending", Fingerprint: f.TrialFingerprint(oc, secret), Expires: time.Now().Add(time.Minute)}
 	return f.trial, nil
 }
 
 func (f *fakeBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failOIDC {
+		if _, ok := u.Set[signinedit.SecretOIDCClient]; ok {
+			return errors.New("the secret store is down")
+		}
+	}
 	f.applied = append(f.applied, api.SecretUpdate{Set: map[string]string{}, Clear: u.Clear, Issuer: u.Issuer, ClientID: u.ClientID})
 	for n, v := range u.Set {
 		f.values[n] = v
@@ -105,6 +120,8 @@ func (f *fakeBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) error 
 		st := &f.captcha
 		if n == signinedit.SecretOIDCClient {
 			st = &f.oidc
+		} else {
+			f.captchaFor[strings.TrimPrefix(n, "captcha_secret:")] = true
 		}
 		st.Has, st.Bound = true, true
 		e := audit.Event{Event: "settings_secret_set", Identity: actor.Identity, Method: actor.Method, Detail: []string{"name:" + n}}
@@ -115,6 +132,8 @@ func (f *fakeBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) error 
 		st := &f.captcha
 		if n == signinedit.SecretOIDCClient {
 			st = &f.oidc
+		} else {
+			delete(f.captchaFor, strings.TrimPrefix(n, "captcha_secret:"))
 		}
 		st.Has, st.Bound = false, false
 		f.log.Record(audit.Event{Event: "settings_secret_cleared", Identity: actor.Identity, Method: actor.Method, Detail: []string{"name:" + n}})
@@ -469,7 +488,7 @@ func TestSignInTestedProviderChangeIsAllowedWithoutALocalAdmin(t *testing.T) {
 	if code, r, _ := e.do(t, "POST", "/api/admin/signin", body, as(adminU)); code != 422 || r["error"] != "sso_test_required" {
 		t.Fatalf("%d %v", code, r)
 	}
-	fb.passed[tr["fingerprint"].(string)] = true
+	fb.passed[tr["fingerprint"].(string)] = true // the fingerprint of these settings with the secret in use
 	if code, r, _ := e.do(t, "POST", "/api/admin/signin", body, as(adminU)); code != 200 || r["changed"] != true {
 		t.Fatalf("%d %v", code, r)
 	}
@@ -491,7 +510,7 @@ func TestSignInSecretsAreWriteOnlyAndNeverLeak(t *testing.T) {
 	if code != 200 || s["changed"] != true {
 		t.Fatalf("%d %v", code, s)
 	}
-	if fb.values["captcha_secret"] != captchaSecret || fb.values["oidc_client_secret"] != oidcSecret {
+	if fb.values["captcha_secret:turnstile"] != captchaSecret || fb.values["oidc_client_secret"] != oidcSecret {
 		t.Fatalf("the secrets were not stored: %v", fb.applied)
 	}
 	// the client secret was bound to the issuer and client id the file now holds
@@ -535,7 +554,7 @@ func TestSignInSecretsAreWriteOnlyAndNeverLeak(t *testing.T) {
 		return true
 	})
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"settings_secret_set name:captcha_secret", "settings_secret_set name:oidc_client_secret"}) {
+	if !slices.Equal(names, []string{"settings_secret_set name:captcha_secret:turnstile", "settings_secret_set name:oidc_client_secret"}) {
 		t.Fatalf("%v", names)
 	}
 	// a blank secret keeps what is stored; Clear removes it
@@ -653,5 +672,102 @@ func TestSignInWatcherRecordsATrustedIssuerChange(t *testing.T) {
 	ti := m["trustedIssuers"].([]any)
 	if len(ti) != 1 || ti[0].(map[string]any)["issuer"] != "https://hub.example.com" {
 		t.Fatalf("%v", ti)
+	}
+}
+
+// A secret that cannot be stored after the file was committed: the commit landed, its event is written, the answer says so, and
+// the watcher does not swallow it or write it twice.
+func TestSignInSecretFailureAfterTheCommitStillRecordsTheChange(t *testing.T) {
+	t.Parallel()
+	w := &signinedit.Watcher{}
+	e, fb := newSignInEnv(t, rolesOpts{watch: w})
+	w.Config, w.Record = e.store.Config, e.log.Record
+	w.Poll()
+	fb.failOIDC = true
+	m := e.signinRead(t)
+	set := settingsOf(m)
+	set["oidc"].(map[string]any)["client_id"] = "client-2"
+	code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"oidc_client_secret": "generated-secret-value"}}), as(adminU))
+	if code != 500 || r["error"] != "secret_failed" || r["committed"] != true || r["commit"] == nil {
+		t.Fatalf("%d %v", code, r)
+	}
+	if !strings.Contains(e.serverFile(t), "client_id: client-2") {
+		t.Fatal("the commit did not land")
+	}
+	count := func() (n int, last audit.Event) {
+		e.log.EachEvent("", func(ev audit.Event, _ string) bool {
+			if ev.Event == "settings_changed" {
+				n++
+				last = ev
+			}
+			return true
+		})
+		return
+	}
+	n, ev := count()
+	if n != 1 || ev.Area != "sso" || ev.Identity != adminU || ev.Cause != "" {
+		t.Fatalf("%d %+v", n, ev)
+	}
+	w.Poll()
+	if n2, _ := count(); n2 != 1 {
+		t.Fatalf("the poll wrote it again: %d", n2)
+	}
+}
+
+// What a write takes in on its way (a push of somebody else that it fetched first) is recorded as a change by config, not taken as seen.
+func TestSignInWatcherDoesNotSwallowAChangeTheWriteTookIn(t *testing.T) {
+	t.Parallel()
+	w := &signinedit.Watcher{}
+	e, _ := newSignInEnv(t, rolesOpts{watch: w})
+	w.Config, w.Record = e.store.Config, e.log.Record
+	w.Poll()
+	m := e.signinRead(t)
+	// somebody pushes a trusted issuer; the server has not pulled it yet
+	sh(t, e.laptop, "pull", "--quiet")
+	p := filepath.Join(e.laptop, "rackbook.yml")
+	b, _ := os.ReadFile(p)
+	b = []byte(strings.Replace(string(b), "  auditors: [audie@example.com]", "  auditors: [audie@example.com]\n  mcp:\n    resource: https://ledger.example.com/mcp\n    trusted_issuers:\n      - {issuer: 'https://hub.example.com', kind: mcphub}", 1))
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.laptop, "commit", "-qam", "issuer")
+	sh(t, e.laptop, "push", "--quiet", "origin", "main")
+	set := settingsOf(m)
+	set["throttle"].(map[string]any)["max"] = 6
+	if code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set), as(adminU)); code != 200 {
+		t.Fatalf("%d %v", code, r)
+	}
+	w.Poll()
+	var got []string
+	e.log.EachEvent("", func(ev audit.Event, _ string) bool {
+		if ev.Event == "settings_changed" {
+			got = append(got, ev.Area+"/"+ev.Cause)
+		}
+		return true
+	})
+	if strings.Join(got, ",") != "trusted_issuers/config,security/" && strings.Join(got, ",") != "security/,trusted_issuers/config" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// The CAPTCHA secret is stored for the provider the save leaves live, never over the one in force: while a pull request waits, the
+// provider in force keeps its own.
+func TestSignInPullRequestKeepsTheSecretOfTheProviderInForce(t *testing.T) {
+	t.Parallel()
+	e, fb := newSignInEnv(t, rolesOpts{pr: true})
+	fb.captchaFor["image"] = false
+	m := e.signinRead(t)
+	set := settingsOf(m)
+	c := set["captcha"].(map[string]any)
+	c["enabled"], c["provider"], c["site_key"] = true, "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
+	code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"captcha_secret": "generated-secret-value"}}), as(adminU))
+	if code != 200 || r["pullRequest"] != true {
+		t.Fatalf("%d %v", code, r)
+	}
+	if _, ok := fb.values["captcha_secret:turnstile"]; !ok || len(fb.values) != 1 {
+		t.Fatalf("stored under %v", fb.values)
+	}
+	if strings.Contains(e.serverFile(t), "turnstile") {
+		t.Fatal("a pull request changed the file in force")
 	}
 }

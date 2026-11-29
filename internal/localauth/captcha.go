@@ -70,7 +70,7 @@ func (s *Service) captchaSecret() (accounts.Secret, bool) {
 		return accounts.Secret(v), true
 	}
 	if s.o.Secrets != nil {
-		if v, ok := s.o.Secrets.CaptchaSecret(); ok && strings.TrimSpace(v) != "" {
+		if v, ok := s.o.Secrets.CaptchaSecretFor(s.settings().CaptchaProvider); ok && strings.TrimSpace(v) != "" {
 			return accounts.Secret(strings.TrimSpace(v)), true
 		}
 	}
@@ -81,6 +81,14 @@ func (s *Service) captchaSecret() (accounts.Secret, bool) {
 func (s *Service) HasCaptchaSecret() bool {
 	_, ok := s.captchaSecret()
 	return ok
+}
+
+// HasCaptchaSecretFor says a secret is in use if provider were the live provider: the environment's, or the one stored for it.
+func (s *Service) HasCaptchaSecretFor(provider string) bool {
+	if strings.TrimSpace(string(s.o.EnvCaptchaSecret)) != "" {
+		return true
+	}
+	return s.o.Secrets != nil && s.o.Secrets.HasCaptchaSecretFor(provider)
 }
 
 // CaptchaEnvSecretSet says RACKBOOK_CAPTCHA_SECRET is set: the console and the command line then cannot change the secret.

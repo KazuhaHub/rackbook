@@ -853,9 +853,10 @@ func runSignInWatch(ctx context.Context, w *signinedit.Watcher, lg *login.Servic
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			w.Poll()
 			if lg != nil {
-				lg.PollSSO()
+				w.Poll(lg.PollSSO) // under the watcher's lock: never between a commit of the console and its secret
+			} else {
+				w.Poll()
 			}
 		}
 	}

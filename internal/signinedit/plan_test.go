@@ -146,7 +146,6 @@ func TestRefusals(t *testing.T) {
 		"an environment secret":                             {func(*Settings) {}, Facts{LocalAdminExists: true, SecretsAvailable: true, CaptchaSecretEnv: true, CaptchaSecretSet: true}, SecretIntent{Set: []string{SecretCaptcha}}, CodeSecretEnv},
 		"an environment SSO secret":                         {func(*Settings) {}, Facts{LocalAdminExists: true, SecretsAvailable: true, OIDCSecretEnv: true}, SecretIntent{Set: []string{SecretOIDCClient}}, CodeSecretEnv},
 		"no state key":                                      {func(*Settings) {}, Facts{LocalAdminExists: true, OIDCSecretBound: true}, SecretIntent{Set: []string{SecretCaptcha}}, CodeSecretsOff},
-		"a provider change by pull request":                 {func(s *Settings) { s.OIDC.ClientID = "client-2" }, Facts{LocalAdminExists: true, SecretsAvailable: true, PR: true}, SecretIntent{Set: []string{SecretOIDCClient}}, CodePRRepoint},
 		"an untested provider change without a local admin": {func(s *Settings) { s.OIDC.IdentityClaim = "email" }, noAdmin, SecretIntent{}, CodeSSOTest},
 		"a bad bound":                                       {func(s *Settings) { s.Throttle.Max = 5000 }, facts(), SecretIntent{}, CodeInvalid},
 		"a bad duration":                                    {func(s *Settings) { s.Local.ResetTTL = "soon" }, facts(), SecretIntent{}, CodeInvalid},
@@ -166,7 +165,7 @@ func TestAllowedChanges(t *testing.T) {
 	noAdmin := facts()
 	noAdmin.LocalAdminExists = false
 	pass := facts()
-	pass.TrialPassed = func(string) bool { return true }
+	pass.TrialPassed = func(config.OIDC) bool { return true }
 	for name, c := range map[string]struct {
 		mod func(*Settings)
 		f   Facts
@@ -177,7 +176,7 @@ func TestAllowedChanges(t *testing.T) {
 		}, facts(), SecretIntent{Set: []string{SecretCaptcha}}},
 		"a new issuer with a new secret":                               {func(s *Settings) { s.OIDC.Issuer = "https://other.example.com/" }, facts(), SecretIntent{Set: []string{SecretOIDCClient}}},
 		"sso_only with a local admin":                                  {func(s *Settings) { s.Login.SSOOnly = true }, facts(), SecretIntent{}},
-		"a tested provider change without a local admin":               {func(s *Settings) { s.OIDC.IdentityClaim = "email" }, Facts{SecretsAvailable: true, OIDCSecretBound: true, TrialPassed: func(string) bool { return true }}, SecretIntent{}},
+		"a tested provider change without a local admin":               {func(s *Settings) { s.OIDC.IdentityClaim = "email" }, Facts{SecretsAvailable: true, OIDCSecretBound: true, TrialPassed: func(config.OIDC) bool { return true }}, SecretIntent{}},
 		"the label alone needs no test":                                {func(s *Settings) { s.OIDC.Label = "Sign in with Acme" }, noAdmin, SecretIntent{}},
 		"an unrelated change when SSO has no secret (a pushed config)": {func(s *Settings) { s.Throttle.Max = 3 }, Facts{LocalAdminExists: true}, SecretIntent{}},
 	} {
@@ -294,6 +293,64 @@ func TestSSORemovalNeedsALocalAdmin(t *testing.T) {
 	noAdmin := facts()
 	noAdmin.LocalAdminExists = false
 	if r := refusal(t, cfg, func(s *Settings) { s.OIDC.Issuer, s.OIDC.ClientID = "", "" }, noAdmin, SecretIntent{}); r == nil || r.Code != CodeNoLocalAdmin {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestASecretOnlyChangeWithoutALocalAdminNeedsATrialWithThatSecret(t *testing.T) {
+	cfg := load(t, baseBlock)
+	noAdmin := facts()
+	noAdmin.LocalAdminExists = false
+	r := refusal(t, cfg, func(*Settings) {}, noAdmin, SecretIntent{Set: []string{SecretOIDCClient}})
+	if r == nil || r.Code != CodeSSOTest {
+		t.Fatalf("%+v", r)
+	}
+	noAdmin.TrialPassed = func(config.OIDC) bool { return true }
+	if r := refusal(t, cfg, func(*Settings) {}, noAdmin, SecretIntent{Set: []string{SecretOIDCClient}}); r != nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestPullRequestModeIsDecidedAgainstTheConfigOfThePlan(t *testing.T) {
+	cfg := load(t, baseBlock)
+	b, _ := os.ReadFile(cfg.Path)
+	if err := os.WriteFile(cfg.Path, []byte(strings.Replace(string(b), "mode: push", "mode: pr", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfg.Path)
+	if err != nil || cfg.Write.Mode != "pr" {
+		t.Fatalf("%v %q", err, cfg.Write.Mode)
+	}
+	// the caller thought it was a push (it read the mode earlier): the plan still refuses
+	f := facts()
+	f.PR = false
+	r := refusal(t, cfg, func(s *Settings) { s.OIDC.ClientID = "client-2" }, f, SecretIntent{Set: []string{SecretOIDCClient}})
+	if r == nil || r.Code != CodePRRepoint {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestACaptchaSecretBelongsToAProvider(t *testing.T) {
+	cfg := load(t, baseBlock)
+	// a secret with the image provider has no place
+	if r := refusal(t, cfg, func(*Settings) {}, facts(), SecretIntent{Set: []string{SecretCaptcha}}); r == nil || r.Code != CodeInvalid {
+		t.Fatalf("%+v", r)
+	}
+	// switching to a token provider that has no secret of its own is refused although another provider has one
+	f := facts()
+	f.CaptchaSecretSet = true
+	f.CaptchaSecretFor = func(p string) bool { return p == "recaptcha" }
+	turn := func(s *Settings) {
+		s.Captcha.Enabled, s.Captcha.Provider, s.Captcha.SiteKey = true, "turnstile", "site-key"
+	}
+	if r := refusal(t, cfg, turn, f, SecretIntent{}); r == nil || r.Code != CodeCaptchaSecret {
+		t.Fatalf("%+v", r)
+	}
+	if r := refusal(t, cfg, turn, f, SecretIntent{Set: []string{SecretCaptcha}}); r != nil {
+		t.Fatalf("%+v", r)
+	}
+	f.CaptchaSecretFor = func(p string) bool { return p == "turnstile" }
+	if r := refusal(t, cfg, turn, f, SecretIntent{}); r != nil {
 		t.Fatalf("%+v", r)
 	}
 }
