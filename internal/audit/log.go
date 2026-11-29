@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
@@ -26,6 +27,10 @@ type Options struct {
 	InfraPath string
 	// Pin, when set, names months retention must keep (design-local-accounts.md, 4.6).
 	Pin RetentionPin
+
+	// Meter, when set, is told of every write operation of the log: audit.lock (the mutex taken to write), audit.append (one call that
+	// writes lines), audit.line (one line), audit.fsync (the fsync of the data) and audit.head (the head file). Tests only.
+	Meter func(op string)
 
 	migrateStop func(copied int) bool // test seam: true stops the copy as a crash would
 }
@@ -49,6 +54,9 @@ type Log struct {
 	opts Options
 	log  *slog.Logger
 
+	// down says the log is in its failed state. It is kept beside failed so that Writable never takes mu, which a RecordSync holds across
+	// its fsync: the sign-in asks before every attempt, and must not wait for another attempt's audit line.
+	down      atomic.Bool
 	mu        sync.Mutex
 	seq       int64
 	hash      string // "sha256:<hex>" of the last line, "" before the first
@@ -157,6 +165,7 @@ func (l *Log) check() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.failed = failed
+	l.down.Store(failed != "")
 	l.setState(s)
 	fresh := s.report.fresh()
 	var serious []Problem
@@ -358,31 +367,52 @@ func (l *Log) Record(e Event) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.meter("audit.lock")
 	if err := l.append(e); err != nil {
 		l.log.Error("audit log: could not record an event", "event", e.Event, "err", err)
 	}
 }
 
-func (l *Log) append(e Event) error {
+func (l *Log) append(e Event) error { return l.appendAll([]Event{e}) }
+
+// appendAll appends the events as consecutive lines of the chain in one write, one fsync and one head.json: a batch is a single append
+// (the tick of the sign-in writes all of an interval's records this way).
+func (l *Log) appendAll(es []Event) error {
 	if l.failed != "" {
 		return errors.New("the log is in a failed state: " + l.failed)
 	}
-	if e.Time.IsZero() {
-		e.Time = l.opts.Now()
+	if len(es) == 0 {
+		return nil
 	}
-	e.Time = e.Time.UTC()
-	e.Addr = applyAddr(e.Addr, l.opts.Addr)
-	e.Seq = l.seq + 1
-	if l.hash != "" {
-		e.Prev = l.hash
-	} else {
-		e.Prev = ""
+	l.meter("audit.append")
+	var buf []byte
+	prevHash, seq := l.hash, l.seq
+	firstPrev := prevHash
+	var firstTime time.Time
+	for i := range es {
+		e := es[i]
+		if e.Time.IsZero() {
+			e.Time = l.opts.Now()
+		}
+		e.Time = e.Time.UTC()
+		if i == 0 {
+			firstTime = e.Time
+		} else {
+			e.Time = firstTime // one file for the batch: the month of its first line
+		}
+		e.Addr = applyAddr(e.Addr, l.opts.Addr)
+		seq++
+		e.Seq = seq
+		e.Prev = prevHash
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		buf = append(append(buf, raw...), '\n')
+		prevHash = hashOf(raw)
+		l.meter("audit.line")
 	}
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	month := e.Time.Format("2006-01")
+	month := firstTime.Format("2006-01")
 	name := monthFile(month)
 	if name < l.curFile {
 		name = l.curFile // a late event goes into the newest file: the chain is read in file order
@@ -399,21 +429,23 @@ func (l *Log) append(e Event) error {
 		return err // the size is unknown: write nothing, never truncate blindly
 	}
 	size := st.Size()
-	_, werr := f.Write(append(raw, '\n'))
+	_, werr := f.Write(buf)
 	if werr == nil {
+		l.meter("audit.fsync")
 		werr = l.syncFile(f)
 	}
 	if werr != nil && f.Truncate(size) != nil {
 		// a partial line may be left: never glue another one onto it
 		l.failed = "a write failed and the partial line could not be removed: " + werr.Error()
+		l.down.Store(true)
 		l.status = Status{Problem: l.failed, FirstBrokenSeq: l.seq + 1}
 	}
 	cerr := l.closeFile(f)
 	if werr != nil {
 		return werr
 	}
-	// The line is written and fsynced from here on, so its seq is taken whatever happens next: a
-	// failed close or a failed fsync of the directory (a new month file) only means that it may not
+	// The lines are written and fsynced from here on, so their seqs are taken whatever happens next: a
+	// failed close or a failed fsync of the directory (a new month file) only means that they may not
 	// be durable. The state advances, so the next append never reuses the seq, and the caller hears
 	// ErrNotDurable.
 	var notDurable error
@@ -426,10 +458,11 @@ func (l *Log) append(e Event) error {
 			notDurable = errors.Join(notDurable, err)
 		}
 	}
-	l.seq, l.hash, l.curFile = e.Seq, hashOf(raw), name
+	l.seq, l.hash, l.curFile = seq, prevHash, name
 	if l.firstFile == "" {
-		l.firstFile, l.firstPrev = name, e.Prev
+		l.firstFile, l.firstPrev = name, firstPrev
 	}
+	l.meter("audit.head")
 	if err := l.writeHead(); err != nil {
 		l.log.Error("audit log: could not write head.json", "err", err)
 	}
@@ -437,6 +470,13 @@ func (l *Log) append(e Event) error {
 		return fmt.Errorf("%w: %v", ErrNotDurable, notDurable)
 	}
 	return nil
+}
+
+// meter reports an operation to Options.Meter (tests only).
+func (l *Log) meter(op string) {
+	if l.opts.Meter != nil {
+		l.opts.Meter(op)
+	}
 }
 
 // writeHead replaces head.json: temp file, fsync, rename, fsync of the directory.

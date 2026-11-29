@@ -845,9 +845,6 @@ func Parse(data []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg.Warnings = append(cfg.Warnings, cfg.Auth.Login.warnings(top)...)
-	if w := cfg.Auth.CaptchaIgnoredWarning(); w != "" {
-		cfg.Warnings = append(cfg.Warnings, w)
-	}
 	return cfg, nil
 }
 

@@ -66,9 +66,35 @@ type TwoFALimits struct {
 	PasskeyPathPerHour int `yaml:"passkey_path_per_hour"`
 }
 
-// CaptchaSettings is auth.captcha. The CAPTCHA is piece 5: the key is read and reported, never acted on.
+// CAPTCHA providers (auth.captcha.provider) and triggers (auth.captcha.trigger).
+const (
+	CaptchaImage     = "image"
+	CaptchaTurnstile = "turnstile"
+	CaptchaRecaptcha = "recaptcha"
+	CaptchaHCaptcha  = "hcaptcha"
+
+	CaptchaAlways        = "always"
+	CaptchaAfterFailures = "after_failures"
+)
+
+// CaptchaSettings is auth.captcha (docs/design-local-accounts.md, 8.5). The secret of a token provider is not here: it is
+// in secrets.enc, or in RACKBOOK_CAPTCHA_SECRET, and never in rackbook.yml.
 type CaptchaSettings struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled  bool   `yaml:"enabled"`
+	Provider string `yaml:"provider"`
+	SiteKey  string `yaml:"site_key"`
+	// Login and Links say where it applies; both default to true. A pointer tells "not set" from "false".
+	Login     *bool  `yaml:"login"`
+	Links     *bool  `yaml:"links"`
+	Trigger   string `yaml:"trigger"`
+	Threshold int    `yaml:"threshold"`
+	// Secret is read only to be refused: a secret in rackbook.yml would sit in Git.
+	Secret *string `yaml:"secret"`
+}
+
+// TokenProvider says the provider is one of the three third-party widgets (it has a site key and a secret).
+func TokenProvider(p string) bool {
+	return p == CaptchaTurnstile || p == CaptchaRecaptcha || p == CaptchaHCaptcha
 }
 
 // SignInSettings are the effective values, with defaults filled in and every bound applied.
@@ -91,6 +117,15 @@ type SignInSettings struct {
 	NISTCap            int
 	TOTPPerDay         int
 	PasskeyPathPerHour int
+
+	// The CAPTCHA (8.5): off until enabled, image by default, on the sign-in and on opening links, after three failures.
+	CaptchaEnabled   bool
+	CaptchaProvider  string
+	CaptchaSiteKey   string
+	CaptchaLogin     bool
+	CaptchaLinks     bool
+	CaptchaTrigger   string
+	CaptchaThreshold int
 }
 
 // SignInDefaults are the values of an auth block that sets none of them.
@@ -101,6 +136,7 @@ func SignInDefaults() SignInSettings {
 		ThrottleMax: 10, ThrottleWindow: 15 * time.Minute,
 		LockDuration: 30 * time.Minute, LockScope: LockScopeIPAccount,
 		NISTCap: MaxNISTCap, TOTPPerDay: 10, PasskeyPathPerHour: 10,
+		CaptchaProvider: CaptchaImage, CaptchaLogin: true, CaptchaLinks: true, CaptchaTrigger: CaptchaAfterFailures, CaptchaThreshold: 3,
 	}
 }
 
@@ -145,6 +181,23 @@ func (a Auth) SignInSettings() SignInSettings {
 	}
 	if a.TwoFALimits.PasskeyPathPerHour != 0 {
 		s.PasskeyPathPerHour = a.TwoFALimits.PasskeyPathPerHour
+	}
+	c := a.Captcha
+	s.CaptchaEnabled, s.CaptchaSiteKey = c.Enabled, c.SiteKey
+	if c.Provider != "" {
+		s.CaptchaProvider = c.Provider
+	}
+	if c.Login != nil {
+		s.CaptchaLogin = *c.Login
+	}
+	if c.Links != nil {
+		s.CaptchaLinks = *c.Links
+	}
+	if c.Trigger != "" {
+		s.CaptchaTrigger = c.Trigger
+	}
+	if c.Threshold != 0 {
+		s.CaptchaThreshold = c.Threshold
 	}
 	return s
 }
@@ -199,15 +252,44 @@ func (a *Auth) checkSignIn() error {
 	default:
 		return fmt.Errorf("auth.lock.scope must be ip, ip_account or account, got %q", a.Lock.Scope)
 	}
-	return nil
+	return a.checkCaptcha()
 }
 
-// CaptchaIgnoredWarning is the warning for auth.captcha.enabled, which nothing acts on yet.
-func (a Auth) CaptchaIgnoredWarning() string {
-	if !a.Captcha.Enabled {
-		return ""
+// MaxSiteKeyLen bounds auth.captcha.site_key.
+const MaxSiteKeyLen = 128
+
+// checkCaptcha validates auth.captcha (8.5). The site key is public and is put into the sign-in page, so it is
+// limited to the characters the providers use.
+func (a *Auth) checkCaptcha() error {
+	c := a.Captcha
+	if c.Secret != nil {
+		return fmt.Errorf("auth.captcha.secret must not be in rackbook.yml (it would be in Git): set it with `rackbook accounts captcha-secret set` or RACKBOOK_CAPTCHA_SECRET")
 	}
-	return "auth.captcha is not built yet and is ignored: the throttle and the NIST cap apply, and a throttled network is refused until the window ends"
+	switch c.Provider {
+	case "", CaptchaImage, CaptchaTurnstile, CaptchaRecaptcha, CaptchaHCaptcha:
+	default:
+		return fmt.Errorf("auth.captcha.provider must be image, turnstile, recaptcha or hcaptcha, got %q", c.Provider)
+	}
+	switch c.Trigger {
+	case "", CaptchaAlways, CaptchaAfterFailures:
+	default:
+		return fmt.Errorf("auth.captcha.trigger must be always or after_failures, got %q", c.Trigger)
+	}
+	if err := inRange("auth.captcha.threshold", c.Threshold, 1, 100); err != nil {
+		return err
+	}
+	if len(c.SiteKey) > MaxSiteKeyLen {
+		return fmt.Errorf("auth.captcha.site_key is longer than %d characters", MaxSiteKeyLen)
+	}
+	for _, r := range c.SiteKey {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return fmt.Errorf("auth.captcha.site_key may hold only letters, digits, - and _")
+		}
+	}
+	if c.Enabled && TokenProvider(c.Provider) && c.SiteKey == "" {
+		return fmt.Errorf("auth.captcha.provider %s needs auth.captcha.site_key (the secret is set with `rackbook accounts captcha-secret set`)", c.Provider)
+	}
+	return nil
 }
 
 // PageMode is the login mode the sign-in page is shaped by (2.1): without a configured single sign-on

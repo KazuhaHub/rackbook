@@ -186,7 +186,7 @@ func TestInviteLinkIsHeldForOneBrowserAndExpires(t *testing.T) {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
 	for _, ev := range e.events("login_refused") {
-		if ev.Reason == "" || !strings.HasPrefix(ev.Reason, "invite_") {
+		if ev.Code != "summary" || !strings.Contains(strings.Join(ev.Detail, ";"), "invite_") {
 			t.Errorf("%+v", ev)
 		}
 	}

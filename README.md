@@ -1196,9 +1196,9 @@ passkey ceremony is rate limited per client (the first `CF-Connecting-IP` /
 
 Local accounts (a username, a password and a mandatory second factor) sign in **beside** single sign-on, not instead of
 it: `--auth login` offers whichever of SSO and local accounts are configured. The design is
-[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 4 are built. The sign-in settings below are
-read from `rackbook.yml` and flags; the CAPTCHA (piece 5), the Sign-in & security console page (piece 6) and My account and
-Users administration (piece 7) are not built yet.
+[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 5 are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
+read from `rackbook.yml` and flags; the Sign-in & security console page (piece 6) and My account and Users administration
+(piece 7) are not built yet.
 
 **What you need.** `--auth login`, `--state-dir`, `--base-url` (https, the relying-party ID of passkeys), a session key,
 and a state key. The state key is 32 or more random bytes (`openssl rand -base64 32`), different from the session key.
@@ -1237,6 +1237,14 @@ auth:
   lock: {enabled: false, duration: 30m, scope: ip_account}    # 1m..7d; ip | ip_account | account
   nist_cap: 100                                               # 10..100, never above 100
   twofa_limits: {totp_per_day: 10, passkey_path_per_hour: 10} # 3..20 each
+  captcha:                                                    # off until enabled, see "The CAPTCHA" below
+    enabled: false
+    provider: image           # image | turnstile | recaptcha | hcaptcha
+    site_key: ""              # public; the token providers need it
+    login: true               # on the sign-in
+    links: true               # on opening an invite or reset link
+    trigger: after_failures   # always | after_failures (the sign-in; links are always)
+    threshold: 3              # 1..100
 ```
 
 - **Modes.** `dual` shows both; `sso_first` shows the SSO button with "Use a local account" behind a click;
@@ -1247,7 +1255,8 @@ auth:
   `rackbook.yml` cannot lock everybody out. Under it every failure is `403 sso_required`, and only an administrator whose
   password and factor verified gets in. Disabling or removing the last local administrator, and editing the last
   local `admin` entry out of `auth.roles`, is refused while it is on.
-- **The throttle** refuses a network after `max` failures in `window` (a shared office address shares the limit). **Locks** are
+- **The throttle** refuses a network after `max` failures in `window` (a shared office address shares the limit; with the CAPTCHA
+  on it makes the CAPTCHA required instead, see below). **Locks** are
   off by default; when on, reaching the throttle's `max` locks the scope's key: `ip` the network, `ip_account` the account on
   that network, `account` the account everywhere (anyone who knows the username can keep the owner locked out; the owner can
   still sign in with a passkey, and an administrator can unlock). A verified passkey goes past the throttle and the locks.
@@ -1255,13 +1264,71 @@ auth:
   `restricted` (a password check only from one of its ten most recent known networks, or after a passkey) and at `cap`
   `passkey_only`. **Second-factor limits:** ten wrong codes behind a right password in 24 hours stop TOTP for the account; ten
   wrong passwords after a verified passkey in an hour stop the passkey path.
-- **Hashing.** argon2id (64 MiB, t=3, p=4) in three slots, one reserved for re-authentication and known networks. Unknown
-  and non-active names are answered after a dummy hash too; past 60 dummy hashes a minute for the server or 2 per network,
-  the answer sleeps as long as a real check took (drawn from a sample of real runs) instead, so the budget cannot be
-  exhausted to block others and the timing does not show which names exist.
-- **Aggregated audit events.** Per network and minute the first refusal of each account is a `login_refused` event; the rest
-  are one `login_refused` with `code: summary` and the counts. Nothing a person typed, no password, code or link, and no
+- **Hashing.** argon2id (64 MiB, t=3, p=4) in three slots, one reserved for re-authentication and known networks. Every name that cannot
+  sign in (unknown, invited, reset-pending, disabled, removed, restricted) is answered after a real hash too, in the same slot and with the
+  same parameters as a real check, always: there is no budget and nothing imitates timing, so load cannot tell the two apart. The cost is
+  that an attacker with enough networks can fill the two general slots (roughly 20 to 40 hashes a second): new networks then get `503 busy`,
+  while known networks and re-authentication keep the reserved slot (design, "Hashing capacity under attack"). Under `sso_only` the
+  refusals do the same real work too (the code is checked and the result dropped). A refusal does no I/O at all: failure counters are in memory and the store and the audit log take them at a fixed 5-second tick, in one write each, whatever the interval held, so neither a request's time nor the machine's I/O says whether a name is an account (design 8.8, Non-interference). The slot class is the network's: a network with a successful sign-in has the reserved slot whatever name it types.
+- **Aggregated audit events.** Refusals are written as one `login_refused` summary per network and tick, with a histogram of reasons. Nothing a person typed, no password, code or link, and no
   typed name that is not an account, is ever logged or audited.
+
+**The CAPTCHA** (`auth.captcha`) is off until `enabled: true`; the throttle and the NIST cap always apply. It protects the sign-in
+and opening an invite or reset link (there is no self-registration and no forgot-password).
+
+- **Providers.** `image` (the default when enabled) draws digits on the server with authcore's `ImageGenerator`: self-hosted, no
+  call to anyone, works where outside services are blocked, and no image is stored anywhere (its answer is sealed into the attempt
+  token). Image CAPTCHAs are read by OCR software and have no audio version, so they slow automated guessing only a little and some
+  people cannot solve them: prefer a token provider where outside services are allowed. `turnstile`, `recaptcha` (v2) and `hcaptcha`
+  show the provider's widget and are checked at the provider's siteverify endpoint. The provider and the other settings are read on
+  every request: switching needs no restart.
+- **Trigger.** `trigger: always`, or `after_failures`: required for a network (or a typed name) that has `threshold` failures in the
+  throttle window, so whether a CAPTCHA appears never says whether a name exists. Links always need it while it is on. Reaching the
+  throttle's `max` makes it required for that network instead of refusing it: a shared office gets a CAPTCHA, not a `429`.
+- **Attempts.** With the CAPTCHA on, the page first calls `POST /auth/local/attempt`, which returns a sealed token (bound to the
+  network, valid five minutes, used once) and says whether a CAPTCHA is needed now for the network, with what to show. The attempt
+  knows no username: whether a typed name needs a CAPTCHA is decided at the sign-in, which answers `401 captcha_required` (the same
+  for every name, before any hash) and the page then asks for an attempt with a challenge. Single use is one fact in one registry:
+  a nonce is used once, whatever took it (a sign-in without a CAPTCHA, an image reservation, a verified solve, a passkey ceremony
+  of a re-authentication or a reset proof), so an attempt that was used cannot be used again on another path. The registry has fixed
+  sizes and per-network quotas, and nothing is evicted to make room. A wrong or junk solve counts as a failed guess toward the throttle.
+- **Junk solves never lock.** A wrong, junk or provider-refused solve counts toward the throttle (it keeps the CAPTCHA required for that
+  network) but not toward a lock of scope `ip`: locks follow failed sign-ins only, so nobody can lock a shared network by sending junk.
+  A token refused only because it was minted for another network or is garbage counts for nothing. A network may make 20 siteverify
+  calls a minute and have 2 in flight (a shared address shares them, like the throttle; past them the answer is `503 busy` with no
+  call to the provider).
+- **The secret of a token provider** is never in `rackbook.yml` (a `secret` key there is refused) and never on a command line. It is
+  stored encrypted in `secrets.enc`, or given in `RACKBOOK_CAPTCHA_SECRET`, which wins and makes the command below refuse. Until the
+  console page exists, set it from the server's machine:
+
+  ```sh
+  read -rs S; printf %s "$S" | rackbook accounts captcha-secret set --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  rackbook accounts captcha-secret clear --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  ```
+
+  `set` reads the secret from standard input (or `--secret-file`, mode 0600) and refuses a terminal, which would show it. With the
+  server running it goes over the admin channel and applies at once; stopped, it works on `secrets.enc`. The audit events
+  `settings_secret_set` and `settings_secret_cleared` name the secret and never hold it, and it is in no log, no audit event and no
+  API answer (`rackbook accounts list` says only `has_captcha_secret`). A token provider that is enabled with no secret refuses every
+  sign-in that needs a CAPTCHA (fail closed) and the start logs a warning. `RACKBOOK_CAPTCHA_SECRET` is read once, when `serve`
+  starts, and removed from the process's environment; git and anything else the server runs never inherit it. If `secrets.enc` cannot
+  be read (a damaged file, a wrong key, a restore from a backup) the server does not start, and the error says what to do: restore the
+  file, or stop the server and run `rackbook accounts discard-store` (files no key opens) or `accept-restore` (older than the audit
+  log), then set the secret again with `captcha-secret set`.
+- **Verification.** The result must come from the host of `--base-url` (authcore's host pin); a success that names no host is refused.
+  For Turnstile the widget is given `action: "login"` (or `"link"`) and `cdata` set to the attempt's id, and the server requires
+  both back (`captcha_failed`, reason `binding`), beside the sealed attempt that binds a solve to one attempt. Errors of the provider
+  (network, status, undecodable answer, timeout) fail closed with `503 captcha_unavailable` and a retry; there is no fallback to
+  another provider. At most 32 siteverify calls run at once, and two for one network (`503 busy` beyond). A probe asks the provider every 30 seconds with a dummy
+  token and counts only its own network errors, timeouts and 5xx answers: five in a row over two minutes write `captcha_outage`
+  (`code: start`, then `end`). Nothing switches automatically.
+- **Content-Security-Policy.** The sign-in page (and the link page) allow the origins of the configured token provider and nothing else,
+  only while it is on: Turnstile `https://challenges.cloudflare.com` (scripts, frames); reCAPTCHA `https://www.google.com` and
+  `https://www.gstatic.com` (scripts, both scoped to `/recaptcha/`), `https://www.google.com/recaptcha/` and `https://recaptcha.google.com/recaptcha/` (frames); hCaptcha `https://hcaptcha.com` and `https://*.hcaptcha.com`
+  (scripts, frames, styles, connections). The image provider needs none. The re-authentication page and the console get none.
+- **Audit.** `captcha_failed` (reason `wrong_answer`, `rejected`, `hostname_mismatch`, `hostname_missing`, `binding`, `expired` or
+  `unavailable`; the provider's own short error codes in `detail`), aggregated per network and minute like `login_refused`;
+  a refusal for lack of room is `login_refused` with reason `quota` or `busy`.
 
 **Links and setup.** An administrator (or the command line) invites a person; the link `/auth/local/setup#<token>` has the
 token in the URL fragment, 256 bits, single use, expiring. The page reads it, removes it from the address, and sends
@@ -1313,6 +1380,7 @@ work on the files directly, with the same output (pass `--base-url` for a full l
 | `disable`, `enable`, `remove <username>` | `disable`, `remove` and `reset --all` ask for confirmation (`--yes` skips it); offline, `disable` and `remove` apply the last-local-administrator guard when `--config` names rackbook.yml. Disable renews the session id and secret, so sessions end at once and an old cookie does not return on enable; remove leaves a tombstone, the name stays used |
 | `end-sessions <username>\|--all` | renews the session id and secret |
 | `recover <username> [--grant-admin]` | the lockout fallback: invites the account if it does not exist, else issues a full reset; `--grant-admin` also commits `local:<username>` to `auth.roles.admin` (online; offline it prints the line to add) |
+| `captcha-secret set\|clear` | stores or removes the CAPTCHA provider's secret in `secrets.enc` (see [The CAPTCHA](#local-accounts)); `set` reads it from standard input or `--secret-file`, never from an argument |
 | `list`, `rekey`, `accept-restore`, `discard-store` | offline repairs of the store, see below |
 
 What the server does around the identity (since piece 3):
@@ -1336,7 +1404,8 @@ What the server does around the identity (since piece 3):
 - **Audit.** Events carry `target` (the account an administrator or the command line acted on): `account_invited`,
   `account_link_opened`, `account_setup_completed`, `account_reset_issued`, `account_unlocked`, `account_disabled`,
   `account_enabled`, `account_removed`, `sessions_ended`, `login`, `reauth`, `login_refused`, `account_restricted`,
-  `account_locked`, `account_revocations_applied`, `sign_in_degraded`, `settings_problem`. Every account change and every local sign-in **fails closed**: when the audit log
+  `account_locked`, `account_revocations_applied`, `sign_in_degraded`, `settings_problem`, `captcha_failed`, `captcha_outage`,
+  `settings_secret_set`, `settings_secret_cleared`. Every account change and every local sign-in **fails closed**: when the audit log
   cannot be written the answer is `503 audit_unavailable` and nothing changes.
 
 The offline commands `rackbook accounts list | rekey | accept-restore | discard-store` work on the encrypted files with the

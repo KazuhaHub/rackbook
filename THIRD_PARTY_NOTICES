@@ -1,0 +1,18 @@
+Third-party notices
+
+Rackbook is built with github.com/KazuhaHub/authcore, which carries its own NOTICE (Apache License 2.0). One part of it is derived from
+third-party source and Rackbook's binary contains it, through authcore's CAPTCHA package (github.com/KazuhaHub/authcore/captcha), which
+draws the image CAPTCHA of local sign-in:
+
+authcore/captcha/internal/digitimage
+  Derived from the digit driver of github.com/mojocn/base64Captcha v1.3.8 (driver_digit.go, item_digit.go, the digit bitmaps of fonts.go and
+  the random helpers). The digit bitmaps and the drawing algorithm are kept; the package is unexported, draws no fonts, takes its digits and
+  ids from crypto/rand and returns errors instead of panicking.
+  Licence: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+  Copyright 2017 Eric Zhou; Copyright 2019 Eric <neochau@gmail.com>.
+  The copyright notice is kept in each ported file, and a copy of the upstream LICENSE is in captcha/internal/digitimage/LICENSE of authcore.
+
+Rackbook no longer links github.com/mojocn/base64Captcha itself, nor github.com/golang/freetype or golang.org/x/image, nor the fonts the
+former embedded (`go list -deps ./... | grep -c base64Captcha` prints 0).
+
+The Go modules Rackbook is built from, with their licences, are in go.mod and go.sum and in each module's own LICENSE file.

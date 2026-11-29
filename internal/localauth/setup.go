@@ -31,6 +31,10 @@ const (
 
 type linkRequest struct {
 	Token string `json:"token"`
+	// Attempt and Captcha are the attempt (POST /auth/local/attempt with context "link") and the solve, which opening a link
+	// needs while the CAPTCHA is on (8.5).
+	Attempt string `json:"attempt,omitempty"`
+	Captcha string `json:"captcha,omitempty"`
 }
 
 type setupFailures struct {
@@ -143,7 +147,13 @@ func (s *Service) setupOpen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if c := s.tables.Pre(f.bucket, "", set.ThrottleMax, set.ThrottleWindow); c.Throttled {
+	// with the CAPTCHA on for links it is always required, so it stands in for the throttle's refusal (8.2, 8.5)
+	if s.captchaConfig(set, kindLink).on {
+		if _, ans := s.captchaGate(r.Context(), set, kindLink, f.bucket, "", f.addr, in.Attempt, in.Captcha); ans != nil {
+			s.answerCaptcha(w, f, ans)
+			return
+		}
+	} else if c := s.tables.Pre(f.bucket, "", set.ThrottleMax, set.ThrottleWindow); c.Throttled {
 		s.refuseEarly(w, f, "throttled")
 		return
 	}
@@ -390,12 +400,12 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 			proofFailed(false)
 			return
 		}
-		ok, _, took, err := s.hasher.VerifyTimed(ctx, cls, in.CurrentPassword, a.Password)
+		ok, _, err := s.hasher.Verify(ctx, cls, in.CurrentPassword, a.Password)
 		if err != nil {
 			s.busy(w, f, err)
 			return
 		}
-		s.sample.Add(took, f.bucket, a.Username)
+		s.hashed.Add(1)
 		if !ok || a.Password == "" {
 			f.passwordWrong = true // it counts in the account's counter, with the place reserved above
 			proofFailed(false)
@@ -411,7 +421,9 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 				var held bool
 				if res, held = s.reserveTOTP(a.Username, res, set); !held {
 					s.store.ProbeTOTP(a.Username, p.Code, now)
-				} else if passed = s.store.UseTOTP(a.Username, p.Code, now, nil) == nil; !passed {
+				} else if step, err := s.store.CheckTOTP(a.Username, p.Code, now); err == nil {
+					passed, su.ProofStep = true, step // recorded in the change that completes the setup, atomically with its replay check
+				} else {
 					tried = true
 				}
 			case len(p.Passkey) > 0:
@@ -478,6 +490,11 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, accounts.ErrAuditUnavailable), errors.Is(err, accounts.ErrStoreFailed):
 			fail(w, http.StatusServiceUnavailable, "audit_unavailable", msgAuditDown)
+		case errors.Is(err, accounts.ErrBadCode): // the code was used between its check and this write
+			f.codeWrong = true
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "sign_in_failed", "message": msgFailed})
+			finished = true
+			s.afterFailure(f, set, tk, res)
 		case errors.Is(err, accounts.ErrNeedsFactor):
 			fail(w, http.StatusUnprocessableEntity, "factor_required", "A second factor is required: an authenticator app or a passkey.")
 		default:

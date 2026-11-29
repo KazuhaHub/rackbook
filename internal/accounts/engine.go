@@ -88,9 +88,17 @@ type engineConfig[D doc] struct {
 	// Hook is called after each step of a change (see commit); an error stops the writer
 	// as a crash would. Tests only.
 	Hook func(step string) error
-	New  func() D
+	// SlowWrite holds the writer longer in every counter write (tests: a slow disk).
+	SlowWrite time.Duration
+	New       func() D
 	// OnSet is called with the meta of every document that becomes current.
 	OnSet func(Meta)
+	// OnApply, when set, is called with every document that becomes current, under the writer, and must call publish exactly once, which
+	// replaces the old document in memory; what it does around that call is atomic with it for whoever takes the locks it takes (the cells
+	// of the account store, which follow the document's epochs in the same step).
+	OnApply func(d D, publish func())
+	// Meter is told of the store's write operations (store.lock, store.write, store.fsync, store.rename). Tests only.
+	Meter func(op string)
 }
 
 // engine is the single writer of one encrypted document: a mutex held from building the new
@@ -138,9 +146,16 @@ func (e *engine[D]) snapshot() D {
 }
 
 func (e *engine[D]) setCur(d D) {
-	e.mu.Lock()
-	e.cur = d
-	e.mu.Unlock()
+	publish := func() {
+		e.mu.Lock()
+		e.cur = d
+		e.mu.Unlock()
+	}
+	if e.c.OnApply != nil {
+		e.c.OnApply(d, publish)
+	} else {
+		publish()
+	}
 	if e.c.OnSet != nil {
 		e.c.OnSet(*d.meta())
 	}
@@ -176,7 +191,16 @@ func (e *engine[D]) seal(d D) ([]byte, error) {
 
 // writeFile writes data as path+".tmp", fsyncs it, renames it into place and fsyncs the directory,
 // so a named file is always complete.
-func writeFile(path string, data []byte) error {
+func writeFile(path string, data []byte) error { return writeFileMetered(path, data, nil) }
+
+// writeFileMetered is writeFile that tells meter (when set) of the write, each fsync and the rename: tests count them.
+func writeFileMetered(path string, data []byte, meter func(string)) error {
+	m := func(op string) {
+		if meter != nil {
+			meter(op)
+		}
+	}
+	m("store.write")
 	tmp := path + ".tmp"
 	// a leftover or planted .tmp, a symlink included, is removed (the link itself, never its target) and the
 	// new one is created exclusively with mode 0600, so a write can never follow a link
@@ -189,6 +213,7 @@ func writeFile(path string, data []byte) error {
 	}
 	_, werr := f.Write(data)
 	if werr == nil {
+		m("store.fsync")
 		werr = f.Sync()
 	}
 	if cerr := f.Close(); werr == nil {
@@ -198,11 +223,26 @@ func writeFile(path string, data []byte) error {
 		os.Remove(tmp)
 		return werr
 	}
+	m("store.rename")
 	if err := fsutil.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}
+	m("store.fsync")
 	return syncDir(filepath.Dir(path))
+}
+
+// writeFile is the engine's file write, metered.
+func (e *engine[D]) writeFile(path string, data []byte) error {
+	return writeFileMetered(path, data, e.c.Meter)
+}
+
+// lockW takes the single writer. Every writer of the document goes through it, so that the tests can count the acquisitions.
+func (e *engine[D]) lockW() {
+	e.wmu.Lock()
+	if e.c.Meter != nil {
+		e.c.Meter("store.lock")
+	}
 }
 
 func syncDir(dir string) error {
@@ -547,7 +587,7 @@ func (e *engine[D]) writeNew(d D) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(e.path(""), data)
+	return e.writeFile(e.path(""), data)
 }
 
 // ---- writing
@@ -595,7 +635,7 @@ func (e *engine[D]) commit(ev audit.Event, fn func(D) error, prep func(cur, next
 	if err != nil {
 		return 0, err
 	}
-	if err := writeFile(e.path(".pending"), data); err != nil {
+	if err := e.writeFile(e.path(".pending"), data); err != nil {
 		os.Remove(e.path(".pending"))
 		return 0, err
 	}
@@ -633,7 +673,7 @@ func (e *engine[D]) commit(ev audit.Event, fn func(D) error, prep func(cur, next
 	if data, err = e.seal(next); err != nil {
 		return fail(err)
 	}
-	if err := writeFile(e.path(".next"), data); err != nil {
+	if err := e.writeFile(e.path(".next"), data); err != nil {
 		return fail(err)
 	}
 	if err := e.hook("next"); err != nil {
@@ -682,8 +722,11 @@ func (e *engine[D]) counter(ev *audit.Event, fn func(D) error, check func(cur, n
 	if err != nil {
 		return err
 	}
-	if err := writeFile(e.path(""), data); err != nil {
+	if err := e.writeFile(e.path(""), data); err != nil {
 		return err
+	}
+	if e.c.SlowWrite > 0 {
+		time.Sleep(e.c.SlowWrite)
 	}
 	e.setCur(next)
 	return nil

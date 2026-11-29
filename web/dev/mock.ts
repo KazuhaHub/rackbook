@@ -15,6 +15,11 @@
 // save a version conflict (so does a commit message with the word "conflict"). Removing the last admin or the
 // caller's own admin entry is refused as the server refuses it. MOCK_AUTH_MODE=none shows the no-sign-in banner and
 // MOCK_LEGACY_EDITORS=a@x,b@x the read-only note about the legacy auth.editors list.
+// MOCK_CAPTCHA=image|turnstile|recaptcha|hcaptcha turns the CAPTCHA of the local sign-in and of the setup links on (the sign-in
+// page at /auth/login, the link page at /auth/local/setup#invite-demo): the image provider's answer is 12345, the third-party
+// widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
+// (default) or after_failures (the CAPTCHA appears after three failed sign-ins); the user "outage" gets the answer of an
+// unreachable provider.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -668,6 +673,7 @@ export function mockApi(root: string): Plugin {
       // MOCK_LOGIN_MODE (dual, sso_first, sso_redirect, local_only) and MOCK_LOCAL=0 shape the sign-in page as the settings do
       return send(res, 200, {
         oidc: true, provider: 'microsoft', passkeys: false, mode: process.env.MOCK_LOGIN_MODE ?? 'dual', local: process.env.MOCK_LOCAL !== '0',
+        ...(mockCaptcha ? { captcha: { login: true, links: true } } : {}),
         locale: matchLocale(req.headers['accept-language']), defaultLocale: cfg.i18n?.default ?? 'zh-CN',
       }), true
     }
@@ -1122,6 +1128,38 @@ function ruleParams(params: Record<string, unknown>, message: string | undefined
 // code 123456; every other attempt gets the one answer a failed sign-in gets, whatever was wrong. The links to open at
 // /auth/local/setup#<token>: invite-demo, reset-password-demo, reset-factor-demo, reset-all-demo, invite-norole-demo,
 // expired-demo, claimed-demo (anything else is not valid).
+// The CAPTCHA of the demo (MOCK_CAPTCHA): every attempt is used once, and says whether it carries a challenge. The test keys of the
+// providers are not needed: the page shows a stand-in for the widget.
+const mockCaptcha = ['image', 'turnstile', 'recaptcha', 'hcaptcha'].includes(process.env.MOCK_CAPTCHA ?? '') ? (process.env.MOCK_CAPTCHA as string) : ''
+const mockAttempts = new Map<string, { challenge: boolean; kind: string }>()
+let mockAttemptSeq = 0
+let mockFailures = 0
+const mockImage =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80"><rect width="240" height="80" fill="#fff"/>' +
+      '<path d="M0 20 Q60 60 120 20 T240 40 M0 60 Q80 10 160 55 T240 20" stroke="#999" fill="none"/>' +
+      '<text x="24" y="56" font-family="monospace" font-size="44" letter-spacing="14" fill="#223" transform="rotate(-4 120 40)">12345</text></svg>',
+  )
+
+function mockChallenge(kind: string, id: string) {
+  if (mockCaptcha === 'image') return { provider: 'image', image: mockImage }
+  if (mockCaptcha === 'turnstile') return { provider: 'turnstile', site_key: '1x00000000000000000000AA', action: kind, cdata: id }
+  return { provider: mockCaptcha, site_key: mockCaptcha === 'recaptcha' ? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI' : '10000000-ffff-ffff-ffff-000000000001' }
+}
+
+/** The CAPTCHA step of the demo: null lets the request go on, otherwise the answer to give. */
+function mockCaptchaGate(body: Record<string, any>, kind: string): { status: number; error: string } | null {
+  if (!mockCaptcha) return null
+  const a = mockAttempts.get(String(body.attempt ?? ''))
+  if (!a || a.kind !== kind) return { status: 401, error: 'captcha_required' }
+  mockAttempts.delete(String(body.attempt))
+  if (!a.challenge) return null
+  if (body.username === 'outage') return { status: 503, error: 'captcha_unavailable' }
+  const right = mockCaptcha === 'image' ? String(body.captcha ?? '') === '12345' : body.captcha === 'mock-token'
+  return right ? null : { status: 401, error: 'captcha_required' }
+}
+
 function localAuthDemo(p: string, body: Record<string, any>, res: ServerResponse) {
   const send = (r: ServerResponse, status: number, b: unknown) => {
     r.statusCode = status
@@ -1131,19 +1169,33 @@ function localAuthDemo(p: string, body: Record<string, any>, res: ServerResponse
   const fail = (status: number, error: string, extra: Record<string, unknown> = {}) => send(res, status, { error, message: error, ...extra })
   const sign = (b: Record<string, any>) => b.password === 'demo-password-1' && b.code === '123456'
   switch (p) {
-    case '/auth/local/attempt':
-      return send(res, 200, { attempt: 'demo-attempt', captcha: false, passkey: { publicKey: { challenge: 'AAAA', rpId: 'localhost', timeout: 60000, userVerification: 'preferred' } } })
-    case '/auth/local/login':
+    case '/auth/local/attempt': {
+      const passkey = { publicKey: { challenge: 'AAAA', rpId: 'localhost', timeout: 60000, userVerification: 'preferred' } }
+      const kind = typeof body.context === 'string' && body.context ? body.context : 'login'
+      if (!mockCaptcha || (kind !== 'login' && kind !== 'link')) return send(res, 200, { attempt: 'demo-attempt', captcha: false, passkey })
+      const id = (++mockAttemptSeq).toString(16).padStart(32, '0')
+      const need = body.challenge === true || kind === 'link' || (process.env.MOCK_CAPTCHA_TRIGGER ?? 'always') === 'always' || mockFailures >= 3
+      mockAttempts.set('demo-attempt-' + id, { challenge: need, kind })
+      return send(res, 200, { attempt: 'demo-attempt-' + id, captcha: need, passkey, ...(need ? { challenge: mockChallenge(kind, id) } : {}) })
+    }
+    case '/auth/local/login': {
+      const gate = mockCaptchaGate(body, 'login')
+      if (gate) return fail(gate.status, gate.error)
+      if (body.username !== 'demo' || !sign(body)) mockFailures++
+      else mockFailures = 0
       if (body.username === 'busy') return fail(503, 'busy')
       if (body.username === 'throttled') return fail(429, 'too_many_attempts')
       if (body.username === 'sso') return fail(403, 'sso_required')
       if (body.username === 'norole') return fail(403, 'no_role')
       if (body.username === 'demo' && sign(body)) return send(res, 200, { ok: true, return: typeof body.return === 'string' && body.return ? body.return : '/' })
       return fail(401, 'sign_in_failed')
+    }
     case '/auth/local/reauth':
       if (sign(body)) return send(res, 200, { ok: true, return: typeof body.return === 'string' && body.return ? body.return : '/' })
       return fail(401, 'sign_in_failed')
     case '/auth/local/setup/open': {
+      const gate = mockCaptchaGate(body, 'link')
+      if (gate) return fail(gate.status, gate.error)
       const t = String(body.token ?? '')
       const base = { username: 'dana', name: 'Dana', minLength: 12, expires: new Date(Date.now() + 70 * 3600000).toISOString() }
       const info: Record<string, any> = {

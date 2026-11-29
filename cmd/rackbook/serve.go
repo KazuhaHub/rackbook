@@ -115,6 +115,10 @@ RACKBOOK_GITHUB_TOKEN.`,
 
 func runServe(cmd *cobra.Command, _ []string) error {
 	f := cmd.Flags()
+	// the CAPTCHA secret of the deployment is read once, first, and taken out of the environment, so that nothing the server starts
+	// (git, a helper) inherits it
+	envCaptchaSecret := accounts.Secret(os.Getenv("RACKBOOK_CAPTCHA_SECRET"))
+	os.Unsetenv("RACKBOOK_CAPTCHA_SECRET")
 	repo, _ := f.GetString("repo")
 	path, err := configPath(cmd, repo)
 	if err != nil {
@@ -211,8 +215,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// The account store: its start sequence (4.3) runs now, before anything is served. A refusal stops
 	// the server: a wrong key, a log that was rolled back, an account store older than the log.
 	var localStore *accounts.Store
+	var secretsStore *accounts.Secrets
 	if stateKey != nil {
 		if localStore, err = openAccounts(stateDir, stateKey, auditLog, pin, logger); err != nil {
+			return err
+		}
+		// secrets.enc (the CAPTCHA secret, design-local-accounts.md, 9.3) runs the same start sequence
+		if secretsStore, err = openSecrets(stateDir, stateKey, auditLog, pin, logger); err != nil {
 			return err
 		}
 	}
@@ -299,6 +308,8 @@ func runServe(cmd *cobra.Command, _ []string) error {
 			if localSvc, err = localauth.New(localauth.Options{
 				Store: localStore, Key: stateKey, Audit: auditLog, Login: loginSvc, Config: store.Config, BaseURL: baseURL, Trusted: proxies,
 				SSO: ssoConfigured(cfg), StateDir: stateDir, Logger: logger, GrantAdmin: grantAdmin(store, localStore),
+				// RACKBOOK_CAPTCHA_SECRET wins over the secret stored with `rackbook accounts captcha-secret set` (9.3)
+				Secrets: secretsStore, EnvCaptchaSecret: envCaptchaSecret,
 				IsAdmin: func(username string) bool {
 					return authn.Evaluate(&auth.Identity{ID: roles.LocalPrefix + username, Method: auth.MethodLocal}).EffectiveRole() == roles.Admin
 				},
@@ -367,8 +378,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if localStore != nil {
 		roster = ssoOnlyRoster{rosterOf{localStore}, localSvc}
 	}
+	var captchaSources func(path string) map[string][]string
+	if localSvc != nil {
+		captchaSources = localSvc.CSPSources
+	}
 	handler := api.New(api.Options{
-		Local: roster, Store: store, Auth: authn, ReadOnly: readOnly, BaseURL: baseURL, Web: dist, Logger: logger, RestrictHost: mode == auth.ModeNone, Login: loginMount,
+		CaptchaSources: captchaSources,
+		Local:          roster, Store: store, Auth: authn, ReadOnly: readOnly, BaseURL: baseURL, Web: dist, Logger: logger, RestrictHost: mode == auth.ModeNone, Login: loginMount,
 		MCP:    mcpauth.Handler(mcpserver.Handler(mcpSrv, mode != auth.ModeNone || baseURL != "" || cfg.Auth.MCP.Enabled())),
 		Public: map[string]http.Handler{mcpauth.MetadataPath: meta, mcpauth.MetadataPathMCP: meta},
 		Tokens: registry, Modules: modState, Prefs: prefStore, OAuth: oauthSrv, Infra: infra, Audit: auditLog,
@@ -535,6 +551,30 @@ func openAccounts(stateDir string, key *statekey.Key, log *audit.Log, pin *accou
 		hint = "restore accounts/accounts.enc from a backup, then `rackbook accounts accept-restore`; `rackbook accounts discard-store` is for a store that no key opens (see docs/design-local-accounts.md, section 4.7)"
 	}
 	return nil, fmt.Errorf("the account store refused to start (%s): %s\n%s", se.Code, se.Msg, hint)
+}
+
+// openSecrets runs the start sequence of secrets.enc (design-local-accounts.md, 4.3: "written the same way"). A refusal stops the
+// server, with what the operator can do about it.
+func openSecrets(stateDir string, key *statekey.Key, log *audit.Log, pin *accounts.Pin, logger *slog.Logger) (*accounts.Secrets, error) {
+	sec, err := accounts.OpenSecrets(accounts.Options{StateDir: stateDir, Key: key, Log: log, Pin: pin, Logger: logger})
+	if err == nil {
+		return sec, nil
+	}
+	var se *accounts.StartError
+	if !errors.As(err, &se) {
+		return nil, fmt.Errorf("secrets.enc did not open: %w", err)
+	}
+	hint := "see docs/design-local-accounts.md, sections 4.3 and 4.4"
+	const lost = "if the key is lost or the file is damaged, restore <state-dir>/secrets.enc from a backup, or run `rackbook accounts discard-store` with the server stopped: it moves aside the files that no key opens, and the CAPTCHA secret is then set again with `rackbook accounts captcha-secret set` (or RACKBOOK_CAPTCHA_SECRET)"
+	switch se.Code {
+	case accounts.CodeWrongKey:
+		hint = "start with the state key secrets.enc was encrypted under (RACKBOOK_STATE_KEY or --state-key-file); " + lost
+	case accounts.CodeCorrupt, accounts.CodeMissing:
+		hint = "secrets.enc is damaged or gone: " + lost
+	case accounts.CodeGap, accounts.CodeAuditTruncated, accounts.CodeMonthPruned:
+		hint = "secrets.enc is older than the audit log (restored from a backup, or the log was rolled back): stop the server and run `rackbook accounts accept-restore`, which clears the provider secrets it cannot trust; then set the CAPTCHA secret again with `rackbook accounts captcha-secret set` (docs/design-local-accounts.md, section 4.4)"
+	}
+	return nil, fmt.Errorf("secrets.enc refused to start (%s): %s\n%s", se.Code, se.Msg, hint)
 }
 
 // newLogin builds the built-in login for --auth login: the OIDC client secret

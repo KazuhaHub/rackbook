@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/audit"
@@ -25,6 +26,11 @@ type Options struct {
 	Pin    *Pin
 	Now    func() time.Time
 	Logger *slog.Logger
+	// SlowWrite makes every counter write hold the writer this much longer, as a slow disk would. Tests only (the timing of what is read
+	// while a write is in progress): production leaves it zero.
+	SlowWrite time.Duration
+	// Meter is told of the store's write operations (store.lock, store.write, store.fsync, store.rename). Tests only.
+	Meter func(op string)
 
 	hook func(step string) error // tests: crash points
 }
@@ -43,6 +49,10 @@ type Store struct {
 	eng  *engine[*State]
 	used usedSet
 	dir  string
+
+	// cells are the failure counters in memory, nets the networks of the live accounts' good_buckets (cells.go)
+	cells cellSet
+	nets  atomic.Pointer[map[string]time.Time]
 
 	revMu  sync.Mutex
 	revFor *State
@@ -70,8 +80,9 @@ func newStore(o Options) (*Store, error) {
 	s := &Store{o: o, dir: dir}
 	s.eng = newEngine(engineConfig[*State]{
 		Dir: dir, Base: accountsFile, Purpose: statekey.PurposeAccounts, Marker: accountsMarker, Events: accountChangeEvents,
-		Key: o.Key, Log: o.Log, Now: o.Now, Logger: o.Logger, Hook: o.hook,
-		New: func() *State { return newState() },
+		Key: o.Key, Log: o.Log, Now: o.Now, Logger: o.Logger, Hook: o.hook, SlowWrite: o.SlowWrite, Meter: o.Meter,
+		New:     func() *State { return newState() },
+		OnApply: s.apply,
 		OnSet: func(m Meta) {
 			if o.Pin != nil {
 				o.Pin.setAccounts(m)
@@ -94,6 +105,7 @@ func Open(o Options) (*Store, error) {
 	if err := s.loadUsernames(s.eng.cur); err != nil {
 		return nil, err
 	}
+	s.reconcile(s.eng.cur) // the cells of the accounts as loaded (a document that became current without setCur is covered too)
 	if o.Pin != nil {
 		o.Pin.register(whoAccounts, func() {
 			if err := s.Checkpoint(); err != nil {
@@ -225,7 +237,7 @@ func (s *Store) Recovered() bool { return s.eng.recovered }
 // replace the old one, on disk and in memory. If the audit append fails nothing changes and the
 // error satisfies errors.Is(err, ErrAuditUnavailable). It returns the seq of the event.
 func (s *Store) Change(ev audit.Event, fn func(*State) error) (int64, error) {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	return s.change(ev, fn)
 }
@@ -273,7 +285,7 @@ func (s *Store) change(ev audit.Event, fn func(*State) error) (int64, error) {
 // change id and audit seq stay. ev, when not nil, is appended first with RecordSync. At the first
 // write in a month later than the store's audit month, a checkpoint is written first (4.6).
 func (s *Store) Counter(ev *audit.Event, fn func(*State) error) error {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	if err := s.checkpointIfNewMonth(); err != nil {
 		return err
@@ -293,7 +305,7 @@ func (s *Store) checkpointIfNewMonth() error {
 // Checkpoint writes the store as a change with an account_store_checkpoint event, which moves
 // the retention pin to the current month (4.6). A store with no change yet pins nothing.
 func (s *Store) Checkpoint() error {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	if s.eng.cur.meta().AuditSeq == 0 {
 		return nil
@@ -325,40 +337,31 @@ func Inspect(stateDir string, key *statekey.Key) (*State, []string, []string, er
 	return st, eng.evidence(), left, nil
 }
 
-// UseTOTP checks a code against the account's TOTP and records the step as last_step in one counter
-// write, under the single writer: two requests with the same code cannot both pass. A wrong,
-// malformed or used code, an account without TOTP and an unknown account all give ErrBadCode. ev, when
-// not nil, is appended with RecordSync before the step is stored.
-func (s *Store) UseTOTP(username, code string, now time.Time, ev *audit.Event) error {
-	s.eng.wmu.Lock()
-	defer s.eng.wmu.Unlock()
-	a := s.eng.cur.Accounts[username]
-	if a == nil || a.TOTP == nil {
-		return ErrBadCode
-	}
-	step, err := VerifyTOTP(a.TOTP.Secret, code, now, a.TOTP.LastStep)
-	if err != nil {
-		return err
-	}
-	return s.eng.counter(ev, func(st *State) error {
-		st.Accounts[username].TOTP.LastStep = step
-		return nil
-	}, nil)
-}
-
 var dummyTOTPSecret = make([]byte, 20)
 
-// ProbeTOTP takes the writer lock and checks a code against the account's secret (a dummy one when there is none), and
-// writes nothing: the work UseTOTP does for a code that fails, for the sign-in that must not tell a wrong password from a
-// right one by how long it holds the writer (5.6, 8.6).
-func (s *Store) ProbeTOTP(username, code string, now time.Time) {
-	s.eng.wmu.Lock()
-	defer s.eng.wmu.Unlock()
-	secret, last := dummyTOTPSecret, int64(0)
+// CheckTOTP checks a code against the account's secret as committed (a dummy secret when there is none, which never passes) and writes
+// nothing. It takes no lock a write holds: it reads the committed state under the read lock, which a write takes only to swap the state
+// in, never across its audit line or its fsync, so that a sign-in that checks a code before its answer never waits for another
+// attempt's write after its own (design-local-accounts.md, 8.6). The step it returns is what the caller records, in the same counter write
+// that records the sign-in, where it must be newer than the last one used: the check of the used step is atomic with its write there.
+func (s *Store) CheckTOTP(username, code string, now time.Time) (step int64, err error) {
+	secret, last, real := dummyTOTPSecret, int64(0), false
+	s.eng.mu.RLock()
 	if a := s.eng.cur.Accounts[username]; a != nil && a.TOTP != nil {
-		secret, last = a.TOTP.Secret, a.TOTP.LastStep
+		secret, last, real = a.TOTP.Secret, a.TOTP.LastStep, true
 	}
-	_, _ = VerifyTOTP(secret, code, now, last)
+	s.eng.mu.RUnlock()
+	step, err = VerifyTOTP(secret, code, now, last)
+	if err == nil && !real {
+		return 0, ErrBadCode
+	}
+	return step, err
+}
+
+// ProbeTOTP is CheckTOTP with the result dropped: the work a code check is, for the sign-in refusals that must not tell by their time whether
+// there was a code to check (5.6, 8.6, 8.8). It takes no writer lock.
+func (s *Store) ProbeTOTP(username, code string, now time.Time) {
+	_, _ = s.CheckTOTP(username, code, now)
 }
 
 // ErrNotCounterOnly is returned by Counter when its callback changed anything but counters.
@@ -459,6 +462,7 @@ func maskCounters(s *State) *State {
 	s.Meta = Meta{}
 	for _, a := range s.Accounts {
 		a.ConsecutiveFailures, a.TOTPFailures, a.PasskeyPathFailures, a.ReauthFailures = 0, 0, 0, 0
+		a.CounterEpoch, a.ReauthEpoch = 0, 0
 		a.TOTPWindowStart, a.PasskeyWindowStart = time.Time{}, time.Time{}
 		a.Locks, a.GoodBuckets, a.LastLogin, a.LastSecondFactorFailure = nil, nil, nil, nil
 		if a.TOTP != nil {

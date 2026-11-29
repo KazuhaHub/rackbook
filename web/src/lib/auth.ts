@@ -59,6 +59,8 @@ export type LoginConfig = {
   mode?: 'dual' | 'sso_first' | 'sso_redirect' | 'local_only'
   /** local accounts are offered: there is a state key and a state directory */
   local?: boolean
+  /** the CAPTCHA is on (auth.captcha), and for which pages; absent while it is off */
+  captcha?: { login: boolean; links: boolean }
   passkeys: boolean
   /** text of the sign-in button; empty = the generic one */
   label: string

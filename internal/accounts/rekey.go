@@ -41,9 +41,9 @@ func Rekey(o Offline, newKey *statekey.Key) (*RekeyReport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the stores must start cleanly under the old key before a rekey: %w", err)
 	}
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
-	sec.eng.wmu.Lock()
+	sec.eng.lockW()
 	defer sec.eng.wmu.Unlock()
 
 	nextA, nextS := s.eng.clone(s.eng.cur), sec.eng.clone(sec.eng.cur)

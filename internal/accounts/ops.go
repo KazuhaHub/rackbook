@@ -318,6 +318,10 @@ type Setup struct {
 	Passkey *Passkey
 	// Factor is "totp" or "passkey": the factor the person used or enrolled, for the event.
 	Factor string
+	// ProofStep is the step of the authenticator code that proved the person (a password reset, scope password), as CheckTOTP returned it; it
+	// is recorded in this change, where it must be newer than the last step used (ErrBadCode otherwise): the replay check is atomic with the
+	// write, and nothing takes the writer before the answer.
+	ProofStep int64
 }
 
 // CompleteSetup writes a finished setup: the account becomes active, the link is consumed, the session id and
@@ -353,6 +357,12 @@ func (s *Store) CompleteSetup(in Setup, now time.Time) (string, error) {
 		if !cur.PendingRevocations.Empty() {
 			return ErrRevocations
 		}
+		if in.ProofStep != 0 {
+			if cur.TOTP == nil || in.ProofStep <= cur.TOTP.LastStep {
+				return ErrBadCode
+			}
+			cur.TOTP.LastStep = in.ProofStep
+		}
 		if in.Password != "" {
 			cur.Password = in.Password
 		}
@@ -372,10 +382,19 @@ func (s *Store) CompleteSetup(in Setup, now time.Time) (string, error) {
 	return username, err
 }
 
-func clearCounters(a *Account) {
+// ResetFailures zeroes the failure counters, the windows and the locks of the account, and raises the epoch the in-memory cells follow
+// (cells.go). A sign-in does it inside its own write; it keeps the known networks.
+func (a *Account) ResetFailures() {
 	a.ConsecutiveFailures, a.TOTPFailures, a.PasskeyPathFailures, a.ReauthFailures = 0, 0, 0, 0
 	a.TOTPWindowStart, a.PasskeyWindowStart = time.Time{}, time.Time{}
-	a.Locks, a.GoodBuckets = nil, nil
+	a.Locks = nil
+	a.CounterEpoch++
+	a.ReauthEpoch++
+}
+
+func clearCounters(a *Account) {
+	a.ResetFailures()
+	a.GoodBuckets = nil
 }
 
 // ---- reset (5.8)
@@ -551,6 +570,7 @@ func (s *Store) EndSessions(by Actor, username, reason string, now time.Time) er
 		}
 		a.GoodBuckets = nil
 		a.ReauthFailures = 0 // the sessions that failed re-authentications are gone: the count starts again (5.7)
+		a.ReauthEpoch++
 		return a.RenewSessions()
 	})
 	return err

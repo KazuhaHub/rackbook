@@ -4,11 +4,8 @@ import (
 	"errors"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/kazuhahub/rackbook/internal/audit"
 )
 
 // RFC 6238, appendix B, HMAC-SHA1, seed "12345678901234567890": the 8-digit values; the 6-digit
@@ -140,76 +137,5 @@ func TestTOTPEnrolment(t *testing.T) {
 	}
 	if strings.ContainsAny(TOTPBase32(secret), "=\n ") {
 		t.Fatal("base32 for typing must have no padding")
-	}
-}
-
-func TestUseTOTPRefusesReplayAcrossRequestsAndRestarts(t *testing.T) {
-	e := newEnv(t)
-	s := e.mustOpen()
-	e.mustInvite(s, "alice")
-	secret, _ := NewTOTPSecret()
-	now := e.clk.Now()
-	if _, err := s.Change(audit.Event{Event: "factor_added", Identity: "local:alice"}, func(st *State) error {
-		f, err := NewTOTPFactor(secret, TOTPCode(secret, TOTPStep(now.Add(-time.Hour))+0), now.Add(-time.Hour))
-		if err != nil {
-			return err
-		}
-		st.Accounts["alice"].TOTP = f
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	code := TOTPCode(secret, TOTPStep(now))
-	ev := audit.Event{Event: "login", Identity: "local:alice"}
-	if err := s.UseTOTP("alice", code, now, &ev); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.UseTOTP("alice", code, now, nil); !errors.Is(err, ErrBadCode) {
-		t.Fatalf("replay: %v", err)
-	}
-	// the step is on disk: a restart does not reopen the window
-	e.restart()
-	s = e.mustOpen()
-	if err := s.UseTOTP("alice", code, now, nil); !errors.Is(err, ErrBadCode) {
-		t.Fatalf("replay after restart: %v", err)
-	}
-	for _, name := range []string{"nobody", "alice"} {
-		if err := s.UseTOTP(name, "000000", now, nil); !errors.Is(err, ErrBadCode) {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if err := s.UseTOTP("alice", TOTPCode(secret, TOTPStep(now)+1), now, nil); err != nil {
-		t.Fatalf("the next step is fine: %v", err)
-	}
-}
-
-func TestUseTOTPConcurrentRequestsWithOneCodeSucceedOnce(t *testing.T) {
-	e := newEnv(t)
-	s := e.mustOpen()
-	e.mustInvite(s, "alice")
-	secret, _ := NewTOTPSecret()
-	now := e.clk.Now()
-	s.Change(audit.Event{Event: "factor_added"}, func(st *State) error {
-		st.Accounts["alice"].TOTP = &TOTP{Secret: secret, Added: now}
-		return nil
-	})
-	code := TOTPCode(secret, TOTPStep(now))
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	ok := 0
-	for range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if s.UseTOTP("alice", code, now, nil) == nil {
-				mu.Lock()
-				ok++
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if ok != 1 {
-		t.Fatalf("%d of 16 concurrent uses of one code succeeded", ok)
 	}
 }

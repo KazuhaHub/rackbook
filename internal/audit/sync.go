@@ -44,9 +44,32 @@ func (l *Log) RecordSyncMonth(e Event) (seq int64, month string, err error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.meter("audit.lock")
 	if err := l.append(e); err != nil {
 		if errors.Is(err, ErrNotDurable) {
 			return l.seq, monthOfFile(l.curFile), err // the line has its seq
+		}
+		return 0, "", err
+	}
+	return l.seq, monthOfFile(l.curFile), nil
+}
+
+// RecordBatch appends the events as consecutive lines in ONE write and ONE fsync, and returns the seq of the last and its month. It is how
+// the tick of the sign-in writes everything an interval has to say (design-local-accounts.md, 10): the number of fsyncs does not depend on
+// how many lines there are. An empty batch writes nothing.
+func (l *Log) RecordBatch(es []Event) (seq int64, month string, err error) {
+	if l == nil {
+		return 0, "", ErrNoLog
+	}
+	if len(es) == 0 {
+		return 0, "", nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.meter("audit.lock")
+	if err := l.appendAll(es); err != nil {
+		if errors.Is(err, ErrNotDurable) {
+			return l.seq, monthOfFile(l.curFile), err
 		}
 		return 0, "", err
 	}
@@ -147,7 +170,5 @@ func (l *Log) Writable() bool {
 	if l == nil {
 		return false
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.failed == ""
+	return !l.down.Load()
 }

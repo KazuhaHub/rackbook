@@ -1,6 +1,6 @@
 // Package localauth is the sign-in of local accounts (docs/design-local-accounts.md, piece 4): the one-step
 // sign-in, opening invite and reset links, first setup with a mandatory second factor, re-authentication, the
-// sign-in protection (throttle, locks, the NIST cap, the second-factor limits, the dummy-hash budget), the
+// sign-in protection (throttle, locks, the NIST cap, the second-factor limits, the hashing slots), the
 // aggregated events, and the admin channel the online command line uses. It sees the account store and the state
 // key, which the HTTP-facing packages must not: the session itself is issued through login.Service.IssueLocal.
 package localauth
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,20 +55,19 @@ type Options struct {
 	Now      func() time.Time
 	Sleep    func(time.Duration) // a test seam; nil = time.Sleep
 	Logger   *slog.Logger
-	// Captcha is the hook of piece 5; nil = the CAPTCHA is off.
-	Captcha Captcha
-	// SkipCalibration leaves the hash-only sample empty at start (tests fill it themselves).
-	SkipCalibration bool
-}
-
-// Captcha is the hook point of the CAPTCHA (docs/design-local-accounts.md, 8.5; piece 5). It is off: the server gives no
-// implementation, the throttle and the NIST cap always apply, and a throttled network is refused until the window ends.
-// A later piece sets Options.Captcha and the sign-in asks it before the throttle, as 8.1 orders.
-type Captcha interface {
-	// Required says a CAPTCHA must be solved for this attempt now (the trigger of 8.5). name is the typed name.
-	Required(bucket, name string) bool
-	// Verify checks the solve the request carries; an error refuses the attempt (401 captcha_required).
-	Verify(ctx context.Context, attempt, solve, remoteIP string) error
+	// Secrets is secrets.enc, where the CAPTCHA secret of a token provider is stored (9.3); nil = none stored.
+	Secrets *accounts.Secrets
+	// EnvCaptchaSecret is RACKBOOK_CAPTCHA_SECRET. When set it wins over the stored secret, and the command line cannot change it.
+	EnvCaptchaSecret accounts.Secret
+	// CaptchaHTTP and CaptchaEndpoint are seams for tests, which point the siteverify calls at a fake on 127.0.0.1; both are
+	// empty in production (the provider's public endpoint, the default transport).
+	CaptchaHTTP     *http.Client
+	CaptchaEndpoint string
+	// SkipProbe leaves the outage probe's timer off (tests call probeOnce themselves).
+	SkipProbe bool
+	// TickEvery is the interval of the tick (0 = DefaultTick); SkipTicker leaves its timer off, and the tests call Tick themselves.
+	TickEvery  time.Duration
+	SkipTicker bool
 }
 
 // Service implements the sign-in of local accounts.
@@ -80,26 +80,35 @@ type Service struct {
 	hasher *accounts.Hasher
 	store  *accounts.Store
 
-	tables  *tables
-	budget  *budget
-	sample  *sample
+	tables *tables
+	// hashed counts every argon2id run of the sign-in: real checks, and the dummy check every name that cannot sign in is answered after
+	// (the tests assert that there is one hash for every attempt that reaches the hashing step)
+	hashed  atomic.Uint64
 	refused *aggregator
 	sealer  *sealer
-	replay  *replaySet
+	spent   *spentSet
 	pk      *passkeyKit
+
+	// the CAPTCHA (captcha.go): the image and solved sets of 8.7, the rendering budget, the siteverify slots, the aggregated
+	// captcha_failed events and the outage probe
+	imgBudget       *imageBudget
+	siteverifySlots chan struct{}
+	vslots          verifySlots
+	vrate           verifyRate
+	capFailed       *aggregator
+	probe           probe
 
 	// degraded is set when a counter write or an audit line could not be written. While it is set every attempt, right or wrong,
 	// gets the same 503 before anything is verified; a probe write on a backoff clears it when the store works again.
-	degraded  atomic.Bool
-	probeMu   sync.Mutex
-	nextProbe time.Time
-	guard     *acctGuard
-	// sso_only refusals wait for the time of a success's write (ssoDelay): the running estimate of it, and the bound on the waiters
-	estMu    sync.Mutex
-	writeEst time.Duration
-	sleepers chan struct{}
-	revMu    sync.Mutex
-	revoker  Revoker
+	degraded atomic.Bool
+	// pending are the events that a state transition in memory (an account restricted, a limit spent, a lock set) has to say: they go out
+	// with the next tick and never earlier (8.8, "Non-interference")
+	pmu         sync.Mutex
+	pending     []audit.Event
+	recordBatch func([]audit.Event) (int64, string, error) // the audit log's RecordBatch; a seam for tests
+	dropped     int                                        // events that did not fit in pending since the last tick
+	revMu       sync.Mutex
+	revoker     Revoker
 
 	problemMu   sync.Mutex
 	problemSeen bool
@@ -109,7 +118,7 @@ type Service struct {
 	once sync.Once
 }
 
-// New validates the options and starts the calibration of the hash-only sample and the minute flush.
+// New validates the options and starts the minute flush and the CAPTCHA outage probe.
 func New(o Options) (*Service, error) {
 	if o.Store == nil || o.Key == nil || o.Login == nil || o.Config == nil {
 		return nil, errors.New("localauth: the account store, the state key, the login service and the config are required")
@@ -131,58 +140,131 @@ func New(o Options) (*Service, error) {
 	if s.hasher == nil {
 		s.hasher = accounts.NewHasher()
 	}
-	s.tables, s.budget, s.sample = newTables(s.now), newBudget(s.now), &sample{}
-	s.refused = newAggregator("login_refused", func(e audit.Event) { s.o.Audit.Record(e) })
+	s.tables = newTables(s.now)
+	s.recordBatch = o.Audit.RecordBatch
+	s.refused = newAggregator("login_refused")
 	s.sealer = newSealer(o.Key)
-	s.replay = newReplaySet(s.now)
-	s.guard = newAcctGuard()
-	s.writeEst, s.sleepers = 2*time.Millisecond, make(chan struct{}, maxSSOSleepers)
-	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.replay); err != nil {
+	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
+	s.siteverifySlots = make(chan struct{}, maxSiteverifyInFlight)
+	s.capFailed = newAggregator("captcha_failed")
+	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.spent); err != nil {
 		return nil, err
 	}
-	if !o.SkipCalibration {
+	if !o.SkipTicker {
 		s.wg.Add(1)
-		go s.calibrate()
+		go s.ticker()
 	}
-	s.wg.Add(1)
-	go s.flusher()
+	s.warnCaptcha()
+	if !o.SkipProbe {
+		s.wg.Add(1)
+		go s.probeLoop()
+	}
 	return s, nil
 }
 
-// Close stops the background work and writes the summaries of the minute that is running.
+// Close stops the background work and writes what the interval that is running has to write: the counters, the summaries, the events.
 func (s *Service) Close() {
 	s.once.Do(func() { close(s.stop) })
 	s.wg.Wait()
-	s.refused.Flush(s.now(), true)
+	s.Tick()
 }
 
-// calibrate runs the hash-only sample's first runs through the slots, in the background (8.6).
-func (s *Service) calibrate() {
+// DefaultTick is the interval of the tick (owner's decision of 2026-11-28): the counters of failed sign-ins reach the store, and the
+// summaries and the events of the interval reach the audit log, once every five seconds. A crash loses at most the failures of one interval.
+const DefaultTick = 5 * time.Second
+
+func (s *Service) ticker() {
 	defer s.wg.Done()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { <-s.stop; cancel() }()
-	for i := 0; i < calibrationRuns; i++ {
-		d, err := s.hasher.DummyTimed(ctx, accounts.ClassNormal, "rackbook calibration")
-		if err != nil {
-			return
-		}
-		s.sample.Add(d, "", "")
+	every := s.o.TickEvery
+	if every <= 0 {
+		every = DefaultTick
 	}
-}
-
-func (s *Service) flusher() {
-	defer s.wg.Done()
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
 		case <-s.stop:
 			return
 		case <-t.C:
-			s.refused.Flush(s.now(), false)
+			s.Tick()
 		}
 	}
+}
+
+// Tick is the one place where the failures of sign-ins become writes, at a fixed cadence that does not depend on what was refused or whether
+// the names refused exist. It writes everything the interval has to say in one append and one fsync of the audit log (the summaries per
+// network, with the reasons, of the refusals and of the CAPTCHAs; the events of the state transitions the interval brought), and only
+// then the store once, always, with the settled counters of every account (FlushCounters: absolute values, under the writer, after the
+// monthly checkpoint if the month turned). The audit log goes first, as in 4.3, so that the store can never hold a transition whose event
+// is not in the log. If the log cannot take the batch, the events go back to the queue (the cap still holds), the store is not written
+// (its counters stay in memory, which is authoritative), and the service is degraded until a tick writes both. The tick is also the probe
+// of a degraded service: when both writes work again it queues the event that says so, and goes on. Nothing flushes early.
+func (s *Service) Tick() {
+	set := s.settings()
+	events := s.refused.Drain()
+	events = append(events, s.capFailed.Drain()...)
+	events = append(events, s.takePending()...)
+	var err error
+	if len(events) > 0 {
+		if _, _, err = s.recordBatch(events); errors.Is(err, audit.ErrNotDurable) {
+			// the lines are written, fsynced and have their seqs; only the close or the directory's fsync failed. Writing them again would
+			// duplicate them, so they are not requeued; the service is degraded and the store is left alone, as for any failed batch
+			s.log.Error("the audit log wrote the events of the interval but could not make them durable", "err", err, "events", len(events))
+		} else if err != nil {
+			s.log.Error("the audit log could not take the events of the interval; they stay queued", "err", err, "events", len(events))
+			s.requeue(events)
+		}
+	}
+	if err == nil {
+		err = s.store.FlushCounters(set.NISTCap)
+	}
+	switch {
+	case err != nil:
+		s.degrade(err)
+	case s.degraded.Load() && s.o.Audit.Writable() && s.degraded.CompareAndSwap(true, false):
+		s.queue(audit.Event{Event: "sign_in_degraded", Method: "local", Code: "end"})
+		s.log.Info("local sign-in is available again: the store and the audit log can be written")
+	}
+}
+
+// pendingCap bounds the events waiting for the tick: more than this in one interval are counted, and the count goes out in the next
+// tick's batch as one event, so that nothing a refusal does can grow memory and nothing is dropped without a trace.
+const pendingCap = 4096
+
+// queue holds an event for the next tick.
+func (s *Service) queue(e audit.Event) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if len(s.pending) < pendingCap {
+		s.pending = append(s.pending, e)
+	} else {
+		s.dropped++
+	}
+}
+
+// requeue puts the events of a batch the log refused back in front of the queue, within the cap.
+func (s *Service) requeue(es []audit.Event) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	merged := append(slices.Clone(es), s.pending...)
+	if len(merged) > pendingCap {
+		s.dropped += len(merged) - pendingCap
+		merged = merged[:pendingCap]
+	}
+	s.pending = merged
+}
+
+// takePending takes the queue, and the count of the events that did not fit as an event of its own.
+func (s *Service) takePending() []audit.Event {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	out := s.pending
+	s.pending = nil
+	if s.dropped > 0 {
+		out = append(out, audit.Event{Event: "sign_in_events_dropped", Method: "local", Detail: []string{"count:" + strconv.Itoa(s.dropped)}})
+		s.dropped = 0
+	}
+	return out
 }
 
 // Mount registers the pages and endpoints under /auth/local/.
@@ -228,7 +310,7 @@ func (s *Service) setProblem(on bool) {
 	s.problemSeen = on
 	s.problemMu.Unlock()
 	if changed && on {
-		s.o.Audit.Record(audit.Event{Event: "settings_problem", Code: "sso_only_without_local_admin", Area: "security"})
+		s.queue(audit.Event{Event: "settings_problem", Code: "sso_only_without_local_admin", Area: "security"}) // at the tick: a request does no I/O
 		s.log.Warn("auth.login.sso_only is on but no active local administrator with a second factor exists: it is treated as off")
 	}
 }
@@ -269,8 +351,8 @@ const (
 	refusalDelay   = 250 * time.Millisecond
 )
 
-// reply writes a JSON answer with its length known and sends it at once, so that work after the answer (the counter
-// writes of a failed attempt, 8.6) does not delay it.
+// reply writes a JSON answer with its length known and sends it at once (the success write of a sign-in has landed before it; a refusal
+// has done no I/O, 8.8).
 func reply(w http.ResponseWriter, status int, v any) {
 	b, _ := json.Marshal(v)
 	h := w.Header()
@@ -302,49 +384,34 @@ func (s *Service) where(r *http.Request) (bucket, addr string) {
 	return clientip.Bucket(r, s.o.Trusted, 48), clientip.Addr(r, s.o.Trusted)
 }
 
-// maxSSOSleepers bounds the sso_only refusals that wait at once, for the whole server.
-const maxSSOSleepers = 64
-
-// probeBackoff is how long a degraded service waits between two probe writes.
-const probeBackoff = 5 * time.Second
-
 // available says an attempt may be answered at all. It is not while the audit log cannot be written, and not while the service is
-// degraded (an earlier counter write failed): every attempt, whether its credentials are right or wrong, then gets the same 503,
-// so that nobody learns anything from which attempts fail. A degraded service tries one probe write per backoff and, when it
-// works, says so in the audit log and goes on.
+// degraded (a write of a sign-in, or the tick, failed): every attempt, whether its credentials are right or wrong, then gets the same
+// 503, so that nobody learns anything from which attempts fail. It reads two flags and does no I/O: the tick is the probe, and clears the
+// state when the store and the log can be written again.
 func (s *Service) available() bool {
-	if !s.o.Audit.Writable() {
-		return false
-	}
-	if !s.degraded.Load() {
-		return true
-	}
-	s.probeMu.Lock()
-	defer s.probeMu.Unlock()
-	now := s.now()
-	if now.Before(s.nextProbe) {
-		return false
-	}
-	s.nextProbe = now.Add(probeBackoff)
-	if err := s.store.Counter(nil, func(*accounts.State) error { return nil }); err != nil {
-		return false
-	}
-	if s.degraded.CompareAndSwap(true, false) {
-		s.o.Audit.Record(audit.Event{Event: "sign_in_degraded", Method: "local", Code: "end"})
-		s.log.Info("local sign-in is available again: the store can be written")
-	}
-	return true
+	return s.o.Audit.Writable() && !s.degraded.Load()
 }
 
 // degrade latches the service after a write failed.
 func (s *Service) degrade(err error) {
-	s.probeMu.Lock()
-	s.nextProbe = s.now().Add(probeBackoff)
-	s.probeMu.Unlock()
 	if s.degraded.CompareAndSwap(false, true) {
 		s.o.Audit.Record(audit.Event{Event: "sign_in_degraded", Method: "local", Code: "start"})
 		s.log.Error("local sign-in is refused until the store or the audit log can be written again", "err", err)
 	}
+}
+
+// account is a copy of the account (nil when there is none) with the failure counters of its cell, read under the cells' mutex: what the
+// decisions of a sign-in read, and a name that is no account is read from the same lock.
+func (s *Service) account(name string) *accounts.Account {
+	var a *accounts.Account
+	s.store.Counters(name, func(x *accounts.Account, _ *accounts.Cell) { a = x })
+	if a != nil {
+		switch a.State { // the restriction the settled failures lead to takes effect in memory at once, before the tick writes it
+		case accounts.StateActive, accounts.StateRestricted, accounts.StatePasskeyOnly:
+			a.State = accounts.StateForCount(a.State, a.ConsecutiveFailures, s.settings().NISTCap)
+		}
+	}
+	return a
 }
 
 // normalise is the username as typed, folded to the form accounts use. Whether it is an account is not decided here.
@@ -356,8 +423,13 @@ func normalise(name string) string {
 	return name
 }
 
-func (s *Service) classFor(a *accounts.Account, bucket string) accounts.Class {
-	if a != nil && inGoodBuckets(a, bucket, s.now()) {
+// classFor is the slot class of a hash for a network. It is decided from the network alone, before and whatever the name is: a network
+// that has had a successful sign-in of an account that still exists (the union of the live accounts' good_buckets, which changes only by
+// a success or an administrator's change) may use the reserved slot, for an unknown name as for an account, so that when the general
+// slots are full the answers of the two are the same. A shared network (an office, a carrier's address) is known to everyone behind it,
+// and its people compete for the reserved slot with whatever name they type, bounded by the throttle: the residual of 8.8.
+func (s *Service) classFor(bucket string) accounts.Class {
+	if s.store.KnownNetwork(bucket, s.now()) {
 		return accounts.ClassPriority
 	}
 	return accounts.ClassNormal
@@ -393,3 +465,16 @@ func contextBackground() context.Context { return context.Background() }
 // SSOOnlyInForce says sso_only is on, offered, and backed by a local administrator (see ssoOnly): the role editor refuses
 // to remove the last local administrator while it is.
 func (s *Service) SSOOnlyInForce() bool { return s.ssoOnly(s.settings()) }
+
+// warnCaptcha says at start what is wrong with the CAPTCHA settings, so that the operator does not find out from a refused sign-in:
+// a token provider without a secret refuses every sign-in that needs a CAPTCHA, because nothing can verify the solve (8.5, fail
+// closed).
+func (s *Service) warnCaptcha() {
+	set := s.settings()
+	if !set.CaptchaEnabled || !config.TokenProvider(set.CaptchaProvider) {
+		return
+	}
+	if _, ok := s.captchaSecret(); !ok {
+		s.log.Warn("auth.captcha uses a token provider and no secret is set: a sign-in that needs a CAPTCHA is refused until it is (rackbook accounts captcha-secret set, or RACKBOOK_CAPTCHA_SECRET)", "provider", set.CaptchaProvider)
+	}
+}

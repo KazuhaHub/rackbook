@@ -79,6 +79,10 @@ type Options struct {
 	// Local is the store of local accounts (nil = local accounts are not available). The role editor
 	// offers the accounts by name and counts the administrators who can sign in.
 	Local LocalRoster
+	// CaptchaSources says, for a path under /auth/, the origins the CAPTCHA widget of the configured provider needs in that page's
+	// content-security policy, per directive; nil = none (the CAPTCHA is off or is the image one). Only the pages that carry the widget
+	// get any.
+	CaptchaSources func(path string) map[string][]string
 	// Audit is the audit log (nil = none: the activity view then shows every
 	// commit as unverified, and /api/audit/status says the log is off).
 	Audit *audit.Log
@@ -237,7 +241,7 @@ func build(o Options) (http.Handler, []string) {
 		}
 		authed.ServeHTTP(w, r)
 	})
-	return securityHeaders(s.guard(h)), mux.patterns
+	return securityHeaders(s.guard(h), s.o.CaptchaSources), mux.patterns
 }
 
 // guard rejects DNS-rebinding (unexpected Host) and cross-site or non-JSON writes.
@@ -335,27 +339,46 @@ func (s *server) internal(w http.ResponseWriter, err error) {
 // setup and re-authentication pages are documents of their own with a policy of their own. They hold passwords and one-time
 // links, so they get no 'unsafe-eval' (they validate no JSON Schema), may not post a form anywhere else, and, when the
 // CAPTCHA of piece 5 is on, allow the one provider origin it names and nothing else beyond the console's.
-const (
-	consoleCSP = "default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
-	authCSP    = "default-src 'self'; script-src 'self'%s; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-src %s; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-)
+const consoleCSP = "default-src 'self'; script-src 'self' 'unsafe-eval'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
-// AuthPageCSP is the policy of the pages under /auth/. captchaOrigins are the origins of the configured CAPTCHA provider
-// (empty while the CAPTCHA is off, which is always, until piece 5): they are allowed for scripts and frames only.
-func AuthPageCSP(captchaOrigins []string) string {
-	scripts, frames := "", "'none'"
-	if len(captchaOrigins) > 0 {
-		scripts = " " + strings.Join(captchaOrigins, " ")
-		frames = strings.Join(captchaOrigins, " ")
+// authDirectives are the directives of the policy of the pages under /auth/, in order, with the sources every one of them has.
+// The CAPTCHA widget of a third-party provider adds origins to some of them (AuthPageCSP) and to nothing else.
+var authDirectives = []struct{ name, sources string }{
+	{"default-src", "'self'"}, {"script-src", "'self'"}, {"img-src", "'self' data:"}, {"style-src", "'self' 'unsafe-inline'"},
+	{"font-src", "'self' data:"}, {"connect-src", "'self'"}, {"frame-src", "'none'"}, {"object-src", "'none'"},
+	{"base-uri", "'self'"}, {"form-action", "'self'"}, {"frame-ancestors", "'none'"},
+}
+
+// captchaDirectives are the directives a CAPTCHA provider may add origins to. Nothing else is ever widened.
+var captchaDirectives = map[string]bool{"script-src": true, "frame-src": true, "style-src": true, "connect-src": true}
+
+// AuthPageCSP is the policy of the pages under /auth/. extra holds the origins of the configured CAPTCHA provider per directive
+// (nil while the CAPTCHA is off, or on the image provider, or on a page without the widget): they are added to script-src,
+// frame-src, style-src and connect-src, and to no other directive.
+func AuthPageCSP(extra map[string][]string) string {
+	var parts []string
+	for _, d := range authDirectives {
+		src := d.sources
+		if add := extra[d.name]; len(add) > 0 && captchaDirectives[d.name] {
+			if src == "'none'" {
+				src = ""
+			} else {
+				src += " "
+			}
+			src += strings.Join(add, " ")
+		}
+		parts = append(parts, d.name+" "+src)
 	}
-	return fmt.Sprintf(authCSP, scripts, frames)
+	return strings.Join(parts, "; ")
 }
 
 // isAuthPage says the path is one of the pages (or endpoints) under /auth/. The OIDC callback and its redirects carry
 // no body that scripts run in, so the stricter policy costs them nothing.
 func isAuthPage(p string) bool { return p == "/auth" || strings.HasPrefix(p, "/auth/") }
 
-func securityHeaders(next http.Handler) http.Handler {
+// securityHeaders sets the headers of every answer. captchaSources, when set, says per path which origins the CAPTCHA widget needs in
+// the policy of an /auth/ page; it is read on every request, so a change of provider takes effect without a restart.
+func securityHeaders(next http.Handler, captchaSources func(path string) map[string][]string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -365,7 +388,11 @@ func securityHeaders(next http.Handler) http.Handler {
 		// to a function at runtime. The console loads no third-party scripts and renders no
 		// ledger value as HTML.
 		if isAuthPage(r.URL.Path) {
-			h.Set("Content-Security-Policy", AuthPageCSP(nil))
+			var extra map[string][]string
+			if captchaSources != nil {
+				extra = captchaSources(r.URL.Path)
+			}
+			h.Set("Content-Security-Policy", AuthPageCSP(extra))
 		} else {
 			h.Set("Content-Security-Policy", consoleCSP)
 		}

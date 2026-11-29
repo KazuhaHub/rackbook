@@ -389,20 +389,35 @@ Public endpoints (no session):
   the `Accept-Language` match (see `GET /api/meta`) and `defaultLocale` is `i18n.default`;
   the response has `Vary: Accept-Language` and `Cache-Control: no-store`. `label` is `auth.oidc.label` (empty when unset),
   `name` is `branding.name` (empty when unset) and `logo` says whether
-  `branding.logo` is configured. `provider` is kept for older consoles and is always
+  `branding.logo` is configured. `captcha`, only while `auth.captcha` is enabled and local accounts are offered, is `{"login": bool,
+  "links": bool}`: which pages carry a CAPTCHA (the provider and its site key come with an attempt, below). `provider` is kept for older consoles and is always
   `"oidc"`. `oidc` is false when only local accounts are configured (`--auth login` without `auth.oidc`); `/auth/oidc/start` and `/auth/oidc/callback` then answer `404 sso_off`.
 - **Local accounts** (docs/design-local-accounts.md, 5 and 8; the console pages are documents of their own). Every answer
   is JSON with `Cache-Control: no-store` and, for an error, `{"error": <code>, "message": <english text>}`; the console words
   the codes itself. Every path under `/auth/` carries the stricter `Content-Security-Policy: default-src 'self'; script-src
   'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-src 'none';
-  object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` (no `'unsafe-eval'`; the origin of a CAPTCHA
-  provider is added for scripts and frames when the CAPTCHA of a later piece is on); the rest of the console keeps its own.
+  object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'` (no `'unsafe-eval'`). While `auth.captcha` is
+  enabled with a token provider, the policy of **`/auth/login`** (when `auth.captcha.login`) and of **`/auth/local/setup`** (when
+  `auth.captcha.links`) adds that provider's origins, read on every request and for no other path: Turnstile
+  `https://challenges.cloudflare.com` to `script-src` and `frame-src`; reCAPTCHA `https://www.google.com` and
+  `https://www.gstatic.com` to `script-src` (both scoped to their `/recaptcha/` path), `https://www.google.com/recaptcha/` and `https://recaptcha.google.com/recaptcha/` to `frame-src`; hCaptcha `https://hcaptcha.com` and
+  `https://*.hcaptcha.com` to `script-src`, `frame-src`, `style-src` and `connect-src`. The image provider adds nothing. The rest of the
+  console keeps its own policy.
   - `GET /auth/local/setup`, `GET /auth/local/reauth` — the console's pages for an invite or reset link and for
     re-authentication. The link's token is in the URL fragment, which never reaches the server.
-  - `POST /auth/local/attempt` `{}` → `200 {"attempt": <sealed token>, "captcha": false, "passkey": {"publicKey": …}}`. The token
-    carries the passkey challenge (nothing is kept on the server), is bound to the client network, expires in 5 minutes and is
-    used once. `captcha` is false until the CAPTCHA of a later piece is on.
-  - `POST /auth/local/login` `{"username", "password", "code"?, "passkey"?, "attempt"?, "return"?}` — the one-step sign-in: the
+  - `POST /auth/local/attempt` `{"context"?: "login"|"link"|…, "challenge"?: bool}` (the body may be empty) → `200 {"attempt": <sealed
+    token>, "captcha": bool, "passkey": {"publicKey": …}, "challenge"?: …}`. The token carries the passkey challenge and, with the
+    CAPTCHA, what it was minted for and the answer of the image drawn for it (nothing is kept on the server); it is bound to the
+    client network, expires in 5 minutes and is used once. `captcha` is false while `auth.captcha` is off (and then there is no
+    `challenge` and nothing else changes). With it on, `context` is `login` (the default) or `link`; any other context (a passkey
+    proof, re-authentication) mints a ceremony with no CAPTCHA. The answer depends on the client network only, never on a name (a
+    `username` in the body is ignored): `captcha` is true when the network has reached the trigger, and `challenge: true` in the
+    request asks for a CAPTCHA anyway, which the page sets after a sign-in was answered `captcha_required` (a typed name that has
+    failed `threshold` times needs one, and that is decided at the sign-in). When `captcha` is true,
+    `challenge` is `{"provider": "image", "image": "data:image/png;base64,…"}`, or `{"provider": "turnstile", "site_key", "action":
+    "login"|"link", "cdata": <the attempt's id, 32 hex>}` (the widget is rendered with both), or `{"provider": "recaptcha"|"hcaptcha",
+    "site_key"}`. `429 too_many_attempts` when the rendering budget (50 a second, 10 a minute per network) or the flood ceiling is out.
+  - `POST /auth/local/login` `{"username", "password", "code"?, "passkey"?, "attempt"?, "captcha"?, "return"?}` — the one-step sign-in: the
     password and **either** the 6-digit `code` **or** the passkey assertion (with its `attempt`) are checked in the same request.
     `200 {"ok": true, "return": <path>}` sets the session cookie (the audit line is written first: `503 audit_unavailable` and no
     session when it cannot be). Failures: `401 sign_in_failed` for everything that depends on the name (unknown, wrong
@@ -410,10 +425,17 @@ Public endpoints (no session):
     for the account), after one argon2id run or an equal wait, with one body for all of them; `403 sso_required` instead of it
     for every such failure while `sso_only` is in force, and for the correct credentials of an account that is not an
     administrator; `429 too_many_attempts` for the flood ceiling (600 requests a minute per network), the throttle and the locks,
-    after a fixed 250 ms and without a hash, the same for every name; `401 captcha_required` once a CAPTCHA is configured and
-    unsolved; `403 no_role` for correct credentials of an account that has no role (no session); `503 busy` when no hashing slot
+    after a fixed 250 ms and without a hash, the same for every name (with the CAPTCHA on, reaching the throttle makes the CAPTCHA
+    required instead, and an attempt that carries a verified solve goes past the throttle; the locks still refuse); `401
+    captcha_required` while the CAPTCHA is on and the attempt is missing, used (by any path: a sign-in, a re-authentication or a reset proof), expired, minted for another network or kind, not
+    solved, wrongly solved or refused by the provider (one answer for every name, after the fixed 250 ms, before any hash; with
+    the CAPTCHA on a sign-in needs an attempt even when no CAPTCHA is required); `503 captcha_unavailable` (with `Retry-After`)
+    when the provider cannot be asked or no secret is set for a token provider, which refuses the attempt without spending it;
+    `429 too_many_attempts` when a verified solve finds no room in the solved set; `403 no_role` for correct credentials of an account that has no role (no session); `503 busy` when no hashing slot
     freed in 5 seconds; `503 audit_unavailable`; `400 bad_request`.
-  - `POST /auth/local/setup/open` `{"token"}` — holds the link for this browser for 30 minutes (cookie `__Host-rackbook_setup`)
+  - `POST /auth/local/setup/open` `{"token", "attempt"?, "captcha"?}` — with `auth.captcha.links` on it needs an attempt of context
+    `link` and its solve, always, and answers `401 captcha_required`, `503 captcha_unavailable`, `503 busy` or `429` as the sign-in
+    does; the throttle then makes no refusal. Holds the link for this browser for 30 minutes (cookie `__Host-rackbook_setup`)
     and says what it is for: `200 {"kind": "invite"|"reset", "scope": "all"|"password"|"second_factor", "username", "name",
     "minLength", "expires", "newPassword", "currentPassword", "newFactor", "proveFactor", "proveWith": ["totp","passkey"]}`.
     `404 invite_invalid`, `410 invite_expired`, `409 invite_claimed` (held by another browser), `409 revocations_pending`.

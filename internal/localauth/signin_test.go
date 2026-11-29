@@ -1,16 +1,12 @@
 package localauth
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -98,6 +94,7 @@ func (e *env) makeStates(t *testing.T) map[string]*person {
 		out[n] = e.addAccount(n)
 		if err := e.store.Counter(nil, func(s *accounts.State) error {
 			s.Accounts[n].ConsecutiveFailures, s.Accounts[n].State = 9, st
+			s.Accounts[n].CounterEpoch++ // the account's cell follows
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -114,13 +111,13 @@ func TestAnswersAreUniform(t *testing.T) {
 	var want resp
 	for i, name := range []string{"wrongpw", "nobody", "disabled", "removed", "resetting", "invited", "restricted", "passkeyonly"} {
 		p := ps[name]
-		before := e.svc.sample.seq()
+		before := e.svc.hashed.Load()
 		pw := goodPassword
 		if name == "wrongpw" {
 			pw = "this is not the password"
 		}
 		r := e.login1(e.browser(fmt.Sprintf("203.0.113.%d", 50+i)), p, pw, "123456")
-		if after := e.svc.sample.seq(); after != before+1 {
+		if after := e.svc.hashed.Load(); after != before+1 {
 			t.Errorf("%s: %d argon2id runs, want exactly one", name, after-before)
 		}
 		if i == 0 {
@@ -152,14 +149,14 @@ func TestThrottleIsAlwaysOnAndPerBucket(t *testing.T) {
 		}
 	}
 	e.resetSleeps()
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	// now even the right credentials are refused, without a hash, after the fixed delay, for any name
 	r := e.login1(b, alice, goodPassword, e.code(alice))
 	r2 := e.login1(b, &person{name: "somebody-else"}, goodPassword, "123456")
 	if r.Status != 429 || r.code() != "too_many_attempts" || r2.Status != 429 || r.Body != r2.Body {
 		t.Fatalf("%d %s / %d %s", r.Status, r.Body, r2.Status, r2.Body)
 	}
-	if e.svc.sample.seq() != before {
+	if e.svc.hashed.Load() != before {
 		t.Error("a refused attempt must take no hash")
 	}
 	if s := e.slept(); len(s) != 2 || s[0] != refusalDelay || s[1] != refusalDelay {
@@ -291,9 +288,9 @@ func TestNISTCapRestrictsThenPasskeyOnly(t *testing.T) {
 		t.Fatalf("%+v", ev)
 	}
 	// restricted: a new network is refused with the uniform answer, without counting; a known one is let in
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	r := e.login1(fromNew(10), alice, goodPassword, e.code(alice))
-	if r.Status != 401 || r.code() != "sign_in_failed" || e.svc.sample.seq() != before+1 {
+	if r.Status != 401 || r.code() != "sign_in_failed" || e.svc.hashed.Load() != before+1 {
 		t.Fatalf("restricted, new network: %d %s", r.Status, r.Body)
 	}
 	if e.account("alice").ConsecutiveFailures != 9 {
@@ -356,8 +353,8 @@ func TestSecondFactorFailuresStopTOTPForTheAccount(t *testing.T) {
 		t.Fatalf("%+v", ev)
 	}
 	// TOTP is stopped: the right code is refused, with the uniform answer and one hash
-	before := e.svc.sample.seq()
-	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 401 || e.svc.sample.seq() != before+1 {
+	before := e.svc.hashed.Load()
+	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 401 || e.svc.hashed.Load() != before+1 {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
 	// a day later it is back
@@ -435,101 +432,6 @@ func TestAdminsAreExemptFromSSOOnlyEvenWithTheFailure(t *testing.T) {
 	}
 }
 
-func TestDummyHashBudget(t *testing.T) {
-	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	alice := e.addAccount("alice")
-	_ = alice
-	b := func(i int) *browser { return e.browser(fmt.Sprintf("203.0.113.%d", i)) }
-	// one bucket: two dummy hashes a minute, then sleeping
-	for i := 0; i < 5; i++ {
-		before := e.svc.sample.seq()
-		r := e.login1(b(1), &person{name: fmt.Sprintf("ghost%d", i)}, goodPassword, "123456")
-		hashed := e.svc.sample.seq() != before
-		if (i < 2) != hashed {
-			t.Errorf("unknown name %d from one bucket: hashed=%v", i, hashed)
-		}
-		if r.Status != 401 {
-			t.Fatal(r.Status)
-		}
-	}
-	if s := e.slept(); len(s) != 3 || s[0] > time.Millisecond || s[0] <= 0 {
-		t.Errorf("past the budget the answer sleeps a duration of the sample: %v", s)
-	}
-	// the answer is the same, byte for byte, as an existing account's wrong password, which still hashes
-	before := e.svc.sample.seq()
-	real := e.login1(b(2), alice, "wrong wrong wrong", "")
-	ghost := e.login1(b(1), &person{name: "ghost9"}, goodPassword, "123456")
-	if e.svc.sample.seq() != before+1 || real.Status != ghost.Status || real.Body != ghost.Body {
-		t.Fatalf("%v: %q vs %q", e.svc.sample.seq()-before, real.Body, ghost.Body)
-	}
-	// the server as a whole: 60 a minute
-	e2 := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	hashed := 0
-	for i := 0; i < 90; i++ {
-		before := e2.svc.sample.seq()
-		e2.login1(e2.browser(fmt.Sprintf("198.18.%d.%d", i/200, i%200+1)), &person{name: "ghost"}, goodPassword, "123456")
-		if e2.svc.sample.seq() != before {
-			hashed++
-		}
-	}
-	if hashed != dummyPerMinute {
-		t.Errorf("%d dummy hashes in a minute, want %d", hashed, dummyPerMinute)
-	}
-	// the next minute brings the budget back
-	e2.clk.Advance(61 * time.Second)
-	before = e2.svc.sample.seq()
-	e2.login1(e2.browser("203.0.113.9"), &person{name: "ghost"}, goodPassword, "123456")
-	if e2.svc.sample.seq() == before {
-		t.Error("the budget did not come back")
-	}
-}
-
-func TestBudgetDoesNotSwitchToSleepingBeforeTheSampleIsReady(t *testing.T) {
-	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	e.svc.sample = &sample{} // the first seconds after a start
-	for i := 0; i < 5; i++ {
-		before := e.svc.sample.seq()
-		e.login1(e.browser("203.0.113.5"), &person{name: "ghost"}, goodPassword, "123456")
-		if e.svc.sample.seq() == before {
-			t.Fatalf("attempt %d did not hash although the sample is not ready", i)
-		}
-	}
-}
-
-func TestSampleIsBoundedPerSource(t *testing.T) {
-	var s sample
-	for i := 0; i < 100; i++ {
-		s.Add(time.Duration(i+1)*time.Hour, "bucket-1", "")
-	}
-	if n := countFrom(&s, "bucket-1"); n != samplePerSource {
-		t.Fatalf("one bucket holds %d entries, want %d", n, samplePerSource)
-	}
-	for i := 0; i < 100; i++ {
-		s.Add(time.Second, "", "acct")
-	}
-	if n := s.Len(); n > sampleSize || n > samplePerSource*2 {
-		t.Fatalf("%d entries", n)
-	}
-	for i := 0; i < 1000; i++ {
-		s.Add(time.Millisecond, fmt.Sprintf("b%d", i), fmt.Sprintf("a%d", i))
-	}
-	if s.Len() != sampleSize {
-		t.Fatalf("the ring holds %d, want %d", s.Len(), sampleSize)
-	}
-}
-
-func countFrom(s *sample, bucket string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, e := range s.entries {
-		if e.bucket == bucket {
-			n++
-		}
-	}
-	return n
-}
-
 // ks is the Kolmogorov-Smirnov statistic of two samples.
 func ks(a, b []float64) float64 {
 	sortF(a)
@@ -557,90 +459,6 @@ func sortF(x []float64) {
 		for j := i; j > 0 && x[j-1] > x[j]; j-- {
 			x[j-1], x[j] = x[j], x[j-1]
 		}
-	}
-}
-
-// Past the dummy-hash budget an unknown name sleeps instead of hashing. What is guaranteed (design 8.6) is that the answer's time is a real
-// check's queue wait plus a duration drawn from the sample of real runs: the same distribution within the variance of one argon2id run, up
-// to a fixed offset of the request's own bookkeeping. The test measures that against a baseline: three populations, two of real
-// wrong-password checks and one of sleepers, interleaved in random order and run by more workers than there are hashing slots (so the
-// queue wait is in every sample), n = 400 each. The sleepers must differ from the real checks by no more than the real checks
-// differ from each other, plus a margin. (The design asks for 500 samples with the real parameters; this uses cheap ones.)
-func TestPastTheBudgetTimingFollowsARealCheck(t *testing.T) {
-	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) {
-		o.Sleep = time.Sleep
-		o.Hasher = accounts.NewHasherCost(accounts.NewSlots(3, 30*time.Second), 4096, 2, 1)
-	}})
-	alice := e.addAccount("alice")
-	e.svc.sample = &sample{}
-	for i := 0; i < 64; i++ { // the hash-only sample, from real runs of this hasher
-		d, err := e.svc.hasher.DummyTimed(t.Context(), accounts.ClassNormal, "x")
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.svc.sample.Add(d, fmt.Sprintf("seed%d", i), "")
-	}
-	for i := 0; i < dummyPerMinute; i++ { // the budget of this minute is spent for the whole server
-		e.svc.budget.Take(fmt.Sprintf("x%d", i))
-	}
-	const n = 400
-	const workers = 6 // twice the hashing slots: requests queue, as they do under load
-	type job struct{ kind, i int }
-	var jobs []job
-	for k := 0; k < 3; k++ { // 0 and 1: real checks, 2: sleepers
-		for i := 0; i < n; i++ {
-			jobs = append(jobs, job{k, i})
-		}
-	}
-	rand.New(rand.NewPCG(7, 11)).Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
-	var mu sync.Mutex
-	var got [3][]float64
-	next := 0
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				mu.Lock()
-				if next >= len(jobs) {
-					mu.Unlock()
-					return
-				}
-				j := jobs[next]
-				next++
-				mu.Unlock()
-				b := e.browser(fmt.Sprintf("10.%d.%d.%d", j.kind+1, j.i/200, j.i%200+1))
-				who := alice
-				if j.kind == 2 {
-					who = &person{name: "ghost"}
-				}
-				d := float64(e.login1(b, who, "wrong wrong wrong", "").Elapsed)
-				mu.Lock()
-				got[j.kind] = append(got[j.kind], d)
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	realA, realB, ghost := got[0], got[1], got[2]
-	pooled := append(append([]float64(nil), realA...), realB...)
-	mr, mg := median(pooled), median(ghost)
-	if diff := mr - mg; diff > 0.15*mr || -diff > 0.15*mr {
-		t.Fatalf("the medians differ: %.2fms for real checks and %.2fms for sleepers", mr/1e6, mg/1e6)
-	}
-	shift := func(x []float64, by float64) []float64 {
-		out := make([]float64, len(x))
-		for i, v := range x {
-			out[i] = v - by
-		}
-		return out
-	}
-	dRealReal := ks(shift(realA, median(realA)), shift(realB, median(realB)))
-	dGhostReal := ks(shift(ghost, mg), shift(pooled, mr))
-	t.Logf("real vs real D = %.3f, sleepers vs real D = %.3f, medians %.2fms and %.2fms", dRealReal, dGhostReal, mr/1e6, mg/1e6)
-	if dGhostReal > dRealReal+0.12 || dGhostReal > 0.35 {
-		t.Fatalf("the sleepers' times differ from a real check's more than a real check's differ from each other: D = %.3f against a baseline of %.3f", dGhostReal, dRealReal)
 	}
 }
 
@@ -680,11 +498,11 @@ func TestRefusalsAreAggregatedPerBucketAndMinute(t *testing.T) {
 			full++
 		}
 	}
-	if full != 2 { // the first of alice and the first of an unknown name
-		t.Fatalf("%d full events in a minute, want 2", full)
+	if full != 0 { // refusals leave summaries only: no per-attempt line, for any name
+		t.Fatalf("%d full events in a minute, want 0", full)
 	}
 	e.clk.Advance(2 * time.Minute)
-	e.svc.refused.Flush(e.clk.Now(), false)
+	e.svc.Tick()
 	var sum []string
 	for _, ev := range e.events("login_refused") {
 		if ev.Code == "summary" {
@@ -694,25 +512,30 @@ func TestRefusalsAreAggregatedPerBucketAndMinute(t *testing.T) {
 			}
 		}
 	}
-	if len(sum) == 0 || sum[0] != "count:23" || !strings.Contains(sum[1], "bad_credentials=19") || !strings.Contains(sum[1], "unknown_account=4") {
+	if len(sum) == 0 || sum[0] != "count:25" || !strings.Contains(sum[1], "bad_credentials=20") || !strings.Contains(sum[1], "unknown_account=5") {
 		t.Fatalf("%v", sum)
 	}
 }
 
 func TestBeyond100BucketsFoldIntoOneSummaryWithoutAddr(t *testing.T) {
-	var got []string
-	a := newAggregator("login_refused", func(e auditEvent) { got = append(got, fmt.Sprint(e.Addr, e.Detail)) })
+	a := newAggregator("login_refused")
 	now := time.Unix(1_800_000_000, 0)
 	for i := 0; i < 150; i++ {
-		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "", "unknown_account") // the first of each bucket: full
-		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "", "unknown_account") // counted
+		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "unknown_account")
+		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "bad_credentials")
 	}
-	a.Flush(now.Add(2*time.Minute), false)
+	var got []string
+	for _, e := range a.Drain() {
+		got = append(got, fmt.Sprint(e.Addr, e.Detail))
+	}
 	if len(got) != 101 {
-		t.Fatalf("%d summaries, want 100 buckets and one folded", len(got))
+		t.Fatalf("%d summaries, want 100 networks and one folded", len(got))
 	}
-	if !strings.HasPrefix(got[len(got)-1], "[count:") && !strings.Contains(got[len(got)-1], "count:50") {
+	if !strings.Contains(got[len(got)-1], "count:100") || strings.HasPrefix(got[len(got)-1], "10.") {
 		t.Fatalf("%q", got[len(got)-1])
+	}
+	if len(a.Drain()) != 0 {
+		t.Fatal("a drained aggregator is empty")
 	}
 }
 
@@ -754,40 +577,30 @@ func TestEveryAnswerIsNoStoreJSON(t *testing.T) {
 	_ = http.StatusOK
 }
 
-type fakeCaptcha struct{ required bool }
-
-func (f *fakeCaptcha) Required(bucket, name string) bool { return f.required }
-func (f *fakeCaptcha) Verify(_ context.Context, _, solve, _ string) error {
-	if solve == "right" {
-		return nil
-	}
-	return errors.New("wrong")
-}
-
-// The CAPTCHA is piece 5: off here, with a hook that the sign-in asks before the throttle when one is set.
-func TestCaptchaHookPointIsOffAndAsksBeforeTheThrottleWhenSet(t *testing.T) {
+// With the CAPTCHA off (the default) the sign-in is the sign-in of piece 4: the attempt says "captcha": false and carries no
+// challenge, a login needs no attempt and no solve, and a network that reaches the throttle is refused until the window ends.
+func TestCaptchaIsOffUntilEnabled(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	alice := e.addAccount("alice")
-	if r := e.browser(addrA).post("/auth/local/attempt", map[string]string{}); r.json()["captcha"] != false {
-		t.Fatalf("%s", r.Body)
+	a := e.browser(addrA).post("/auth/local/attempt", map[string]string{})
+	if a.json()["captcha"] != false || a.json()["challenge"] != nil || a.json()["attempt"] == "" {
+		t.Fatalf("%s", a.Body)
 	}
 	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 200 {
 		t.Fatalf("with no CAPTCHA configured: %d %s", r.Status, r.Body)
 	}
-	fc := &fakeCaptcha{required: true}
-	e2 := newEnv(t, envOpts{mutate: func(o *Options) { o.Captcha = fc }})
-	alice2 := e2.addAccount("alice")
-	before := e2.svc.sample.seq()
-	r := e2.login1(e2.browser(addrA), alice2, goodPassword, e2.code(alice2))
-	if r.Status != 401 || r.code() != "captcha_required" || e2.svc.sample.seq() != before {
-		t.Fatalf("an unsolved CAPTCHA must refuse before any hash: %d %s", r.Status, r.Body)
+	b := e.browser(addrB)
+	for i := 0; i < 10; i++ {
+		e.login1(b, alice, "wrong password!!", "")
 	}
-	if a := e2.browser(addrA).post("/auth/local/attempt", map[string]string{}); a.json()["captcha"] != true {
-		t.Fatalf("%s", a.Body)
+	if r := e.login1(b, alice, goodPassword, e.code(alice)); r.Status != 429 || r.code() != "too_many_attempts" {
+		t.Fatalf("the throttle refuses with the CAPTCHA off: %d %s", r.Status, r.Body)
 	}
-	ok := e2.browser(addrA).post("/auth/local/login", map[string]string{"username": "alice", "password": goodPassword, "code": e2.code(alice2), "captcha": "right"})
-	if ok.Status != 200 {
-		t.Fatalf("%d %s", ok.Status, ok.Body)
+	if got := e.svc.CSPSources("/auth/login"); got != nil {
+		t.Fatalf("no CAPTCHA, no origins: %v", got)
+	}
+	if len(e.events("captcha_failed")) != 0 {
+		t.Fatal("no CAPTCHA, no captcha_failed")
 	}
 }
 
@@ -816,7 +629,7 @@ func TestNoPasswordOrCodeIsLoggedOrAudited(t *testing.T) {
 		raw, _ := json.Marshal(ev)
 		all.Write(raw)
 	}
-	e.svc.refused.Flush(e.clk.Now(), true)
+	e.svc.Tick()
 	for _, ev := range e.events("") {
 		ev.Prev = "" // a hash chain is random hex: a six-digit code can sit in it by chance
 		raw, _ := json.Marshal(ev)

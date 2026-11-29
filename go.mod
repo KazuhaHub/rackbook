@@ -3,7 +3,7 @@ module github.com/kazuhahub/rackbook
 go 1.27.4
 
 require (
-	github.com/KazuhaHub/authcore v0.6.3-0.20261106114224-f3886de2dcef
+	github.com/KazuhaHub/authcore v0.6.3-0.20261129005549-252b06487329
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-jose/go-jose/v4 v4.1.9

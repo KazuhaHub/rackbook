@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	mrand "math/rand/v2"
 	"net/http"
 	"strconv"
 	"time"
@@ -19,8 +18,18 @@ import (
 // The one-step sign-in (docs/design-local-accounts.md, 5.6 and 8): the password and the second factor are checked in
 // the same request and a failure never says which was wrong.
 
-// attempt starts a passkey ceremony: a sealed token that carries the challenge. With the CAPTCHA (piece 5) it
-// also says whether a CAPTCHA is needed now; it never is yet.
+// attemptRequest is the optional body of POST /auth/local/attempt: what the attempt is for ("login", the default, or "link"; any
+// other context, such as a passkey proof, mints a ceremony without a CAPTCHA) and Challenge, which asks for a CAPTCHA to be drawn
+// whatever the network's own state is (the page sets it after a sign-in was answered captcha_required). The name is not here: whether
+// a typed name needs a CAPTCHA is decided at the sign-in, where it is supplied, and the attempt never depends on per-name state.
+type attemptRequest struct {
+	Context   string `json:"context"`
+	Challenge bool   `json:"challenge"`
+}
+
+// attempt mints an attempt: a sealed token that carries a passkey challenge and, with the CAPTCHA, what it is for, whether a
+// CAPTCHA is needed now and, for the image provider, the answer of the image drawn for it (8.7). Minting costs the server
+// nothing it keeps. With the CAPTCHA off it is the ceremony of piece 4 and says "captcha": false.
 func (s *Service) attempt(w http.ResponseWriter, r *http.Request) {
 	bucket, _ := s.where(r)
 	if s.tables.Flood(bucket) {
@@ -28,14 +37,54 @@ func (s *Service) attempt(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "too_many_attempts", msgTooMany)
 		return
 	}
-	opts, token, err := s.pk.BeginLogin(withBucket(r.Context(), bucket))
+	var in attemptRequest
+	if r.ContentLength != 0 {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&in) // a body that is not understood is an empty one
+	}
+	set := s.settings()
+	kind := in.Context
+	if kind == "" {
+		kind = kindLogin
+	}
+	c := s.captchaConfig(set, kind)
+	meta := &attemptMeta{}
+	need, image := false, ""
+	if c.on {
+		meta.Kind = kind
+		if need = in.Challenge || s.captchaRequired(c, set, kind, bucket, ""); need && !config.TokenProvider(c.provider) {
+			var err error
+			if image, meta.Img, err = s.drawImage(bucket); err != nil {
+				if errors.Is(err, errImageBudget) {
+					s.sleep(refusalDelay)
+					fail(w, http.StatusTooManyRequests, "too_many_attempts", msgTooMany)
+					return
+				}
+				s.log.Error("could not draw a CAPTCHA image", "err", err)
+				fail(w, http.StatusInternalServerError, "internal", "internal error")
+				return
+			}
+		}
+	}
+	opts, token, err := s.pk.BeginLogin(withMeta(withBucket(r.Context(), bucket), meta))
 	if err != nil {
 		s.log.Error("could not start a passkey ceremony", "err", err)
 		fail(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	needed := s.o.Captcha != nil && s.o.Captcha.Required(bucket, "")
-	reply(w, http.StatusOK, map[string]any{"attempt": token, "captcha": needed, "passkey": opts})
+	out := map[string]any{"attempt": token, "captcha": need, "passkey": opts}
+	if need {
+		ch := map[string]any{"provider": c.provider}
+		switch c.provider {
+		case config.CaptchaImage:
+			ch["image"] = image
+		case config.CaptchaTurnstile:
+			ch["site_key"], ch["action"], ch["cdata"] = c.siteKey, kind, meta.Nonce
+		default:
+			ch["site_key"] = c.siteKey
+		}
+		out["challenge"] = ch
+	}
+	reply(w, http.StatusOK, out)
 }
 
 type signInRequest struct {
@@ -94,14 +143,12 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	ctx := withBucket(r.Context(), bucket)
 	f := facts{name: name, bucket: bucket, addr: addr}
 
-	// the CAPTCHA, when one is configured and needed (piece 5): an unsolved one is the same answer for every name
-	if c := s.o.Captcha; c != nil && c.Required(bucket, name) {
-		if err := c.Verify(ctx, in.Attempt, in.Captcha, addr); err != nil {
-			f.reason = "captcha"
-			s.record(f)
-			fail(w, http.StatusUnauthorized, "captcha_required", "Please confirm you are a person.")
-			return
-		}
+	// the CAPTCHA, when it is on (8.1, step 1): the attempt is opened and a solve verified before the name is looked up or anything is
+	// hashed, and an unsolved one is the same answer for every name
+	ctx, ans := s.captchaGate(ctx, set, kindLogin, bucket, name, addr, in.Attempt, in.Captcha)
+	if ans != nil {
+		s.answerCaptcha(w, f, ans)
+		return
 	}
 	// a passkey assertion is verified before any hash: nobody can guess with it, so a verified one goes past the
 	// throttle and the locks (8.2, 8.3)
@@ -109,13 +156,16 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	if len(in.Passkey) > 0 && in.Attempt != "" {
 		pkOwner, _ = s.pk.VerifyAssertion(ctx, in.Attempt, in.Passkey, false)
 	}
-	acct := s.store.Lookup(name)
+	acct := s.account(name)
 	f.acct = acct
 	passkeyOK := pkOwner != "" && pkOwner == name && acct != nil && acct.Live()
 
 	// 2. the throttle and the locks of scope ip, ip_account and account (memory), checked and counted in one step: this attempt
 	// is counted as a failure before any work is done, and given back if it turns out to be a success
-	tk, chk := s.tables.Begin(bucket, name, set.ThrottleMax, set.ThrottleWindow, lockOf(set), !passkeyOK)
+	lk := lockOf(set)
+	capOn := s.captchaConfig(set, kindLogin).on
+	lk.CaptchaInstead = capOn && solvedOf(ctx) // an attempt that carries a verified CAPTCHA goes past the throttle: the CAPTCHA stands in for the refusal (8.2)
+	tk, chk := s.tables.Begin(bucket, name, set.ThrottleMax, set.ThrottleWindow, lk, !passkeyOK)
 	var res *resv
 	finished := false
 	defer func() {
@@ -125,20 +175,25 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	switch {
-	case !passkeyOK && chk.Throttled:
+	case !passkeyOK && chk.Throttled && !lk.CaptchaInstead:
+		if capOn { // the network reached the limit while this attempt was on its way: it needs a CAPTCHA now
+			s.answerCaptcha(w, f, quiet())
+			return
+		}
 		s.refuseEarly(w, f, "throttled")
 		return
 	case !passkeyOK && chk.Locked:
 		s.refuseEarly(w, f, "locked")
 		return
-	case !passkeyOK && acct != nil && hasAccountLock(acct, now): // the lock of an account is in the store too, and outlives a restart
+	case !passkeyOK && acct != nil && hasAccountLock(acct, now): // the lock of an account is in its cell, and reaches the store at the tick
 		s.refuseEarly(w, f, "locked")
 		return
 	}
 	ssoOnly := s.ssoOnly(set)
 
 	// 3. the account's own counters: this attempt reserves its place before anything is hashed. An account that cannot sign in
-	// this attempt gets a dummy argon2id (or, past the budget, an equal wait) and the same answer as a wrong password
+	// this attempt gets a dummy argon2id, in the same slot and with the same parameters as a real check, and the same answer as a wrong
+	// password
 	var reason string
 	acct, res, reason = s.reservePassword(name, bucket, passkeyOK, in.Code != "", false, set)
 	f.acct = acct
@@ -147,15 +202,12 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	f.reason = reason
 	if reason != "" {
-		if err := s.deadEnd(ctx, bucket, s.classFor(acct, bucket)); err != nil {
+		if err := s.deadEnd(ctx, bucket, s.classFor(bucket)); err != nil {
 			s.busy(w, f, err)
 			return
 		}
-		if in.Code != "" && !ssoOnly { // under sso_only nobody's code is looked at before the refusal: see below
+		if in.Code != "" { // the work a real check does with a code (the writer, the code against a secret), whose result is dropped
 			s.store.ProbeTOTP(name, in.Code, now)
-		}
-		if ssoOnly && !s.ssoDelay(w, &f) {
-			return
 		}
 		s.answerFailed(w, ssoOnly)
 		finished = true
@@ -164,23 +216,25 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. the password, in a slot, and then the second factor
-	ok, rehash, took, err := s.hasher.VerifyTimed(ctx, s.classFor(acct, bucket), in.Password, acct.Password)
+	ok, rehash, err := s.hasher.Verify(ctx, s.classFor(bucket), in.Password, acct.Password)
 	if err != nil {
 		s.busy(w, f, err)
 		return
 	}
-	s.sample.Add(took, bucket, name)
+	s.hashed.Add(1)
 	factor := ""
-	// Under sso_only an account that is not an administrator never reaches a second-factor check, whether its password was right or
-	// wrong: both take the same path, a wait and the one answer, and nothing is written, so a right password cannot be told by
-	// the work that follows it (no code is verified, no step is stored).
+	var totpStep int64 // the step of a code that checked out: recorded in the success write, where it must be newer than the last used
+	// Under sso_only an account that is not an administrator never has its second factor checked for real, whether its password was
+	// right or wrong. What an administrator's wrong code costs (the writer, the code against the account's secret) is done for them
+	// all the same, and its result dropped (ProbeTOTP: no step is stored, no counter moves), so that a right password of a non-administrator
+	// and a right password of an administrator with a wrong code do the same work and cannot be told by how long it takes (8.8).
 	nonAdmin := ssoOnly && !s.isAdmin(name)
 	switch {
 	case ok && nonAdmin:
 		res.releasePassword()
 		f.reason = "sso_required"
-		if !s.ssoDelay(w, &f) {
-			return
+		if in.Code != "" {
+			s.store.ProbeTOTP(name, in.Code, now)
 		}
 		res.release()
 		finished = true
@@ -189,7 +243,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	case !ok:
 		f.passwordWrong, f.viaPasskey, f.reason = true, passkeyOK, "bad_credentials"
-		if in.Code != "" && !ssoOnly { // without sso_only the writer is taken for a wrong password as it is for a right one
+		if in.Code != "" { // the writer is taken for a wrong password as it is for a right one
 			s.store.ProbeTOTP(name, in.Code, now)
 		}
 	case passkeyOK:
@@ -201,8 +255,10 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		if res, held = s.reserveTOTP(name, res, set); !held {
 			f.reason = "totp_locked" // the limit was spent while this attempt waited: no code is checked
 			s.store.ProbeTOTP(name, in.Code, now)
-		} else if s.store.UseTOTP(name, in.Code, now, nil) == nil {
-			factor = "totp"
+		} else if step, err := s.store.CheckTOTP(name, in.Code, now); err == nil {
+			// checked against the committed state, with no lock a write holds; the step is recorded, and a replay refused, in the
+			// success write below, atomically with it
+			factor, totpStep = "totp", step
 		} else {
 			f.codeWrong, f.reason = true, "bad_credentials"
 		}
@@ -211,9 +267,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		f.reason = "bad_credentials"
 	}
 	if factor == "" {
-		if ssoOnly && !s.ssoDelay(w, &f) {
-			return
-		}
 		s.answerFailed(w, ssoOnly)
 		finished = true
 		s.afterFailure(f, set, tk, res)
@@ -230,29 +283,38 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev := audit.Event{Event: "login", Identity: "local:" + name, Name: acct.Name, Method: "local", Role: role.String(), Addr: addr, Detail: []string{"factor:" + factor}}
-	wstart := time.Now()
 	if err := s.store.Counter(&ev, func(st *accounts.State) error {
 		a := st.Accounts[name]
 		// what was decided at the reservation is decided again here, on the committed state of this very write: an account that
 		// became restricted, passkey-only or out of second-factor attempts while this attempt was running is refused,
 		// whatever was computed
-		if a == nil || !a.Live() || !s.mayCommit(a, factor == "passkey", bucket, set, now, factor) {
+		if a == nil || !a.Live() || !s.mayCommit(name, a, factor == "passkey", bucket, set, now, factor) {
 			return errNotLive
 		}
-		a.ConsecutiveFailures, a.TOTPFailures, a.PasskeyPathFailures, a.ReauthFailures = 0, 0, 0, 0
-		a.TOTPWindowStart, a.PasskeyWindowStart = time.Time{}, time.Time{}
-		a.Locks = nil
+		a.ResetFailures() // zeroes the counters and raises the epoch: the account's cell is zeroed in this very write, under the writer
 		if a.State == accounts.StateRestricted || a.State == accounts.StatePasskeyOnly {
 			a.State = accounts.StateActive
+		}
+		if factor == "totp" {
+			if a.TOTP == nil || totpStep <= a.TOTP.LastStep {
+				return errTOTPReplay // the code was used between the check and this write: refused, as a code that fails is
+			}
+			a.TOTP.LastStep = totpStep
 		}
 		a.LastLogin = &accounts.Seen{Time: now.UTC(), Addr: addr}
 		withGoodBucket(a, bucket, now)
 		return nil
 	}); err != nil {
+		if errors.Is(err, errTOTPReplay) {
+			f.codeWrong, f.reason = true, "bad_credentials"
+			s.answerFailed(w, ssoOnly)
+			finished = true
+			s.afterFailure(f, set, tk, res)
+			return
+		}
 		s.counterError(w, f, err)
 		return
 	}
-	s.noteWrite(time.Since(wstart))
 	s.tables.Refund(tk)
 	res.release()
 	finished = true
@@ -269,27 +331,39 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 
 // mayCommit is the check of a success inside its counter write (8.4): the account's state, the known networks and the
 // second-factor limits, on the committed state.
-func (s *Service) mayCommit(a *accounts.Account, viaPasskey bool, bucket string, set config.SignInSettings, now time.Time, factor string) bool {
-	switch a.State {
-	case accounts.StateRestricted:
-		if !viaPasskey && !inGoodBuckets(a, bucket, now) {
-			return false
+func (s *Service) mayCommit(name string, a *accounts.Account, viaPasskey bool, bucket string, set config.SignInSettings, now time.Time, factor string) bool {
+	ok := true
+	// the counters are the cell's (the settled ones: the attempts in flight are not failures yet); this runs under the writer, and the cells'
+	// mutex is taken after it, as always
+	s.store.Counters(name, func(ov *accounts.Account, c *accounts.Cell) {
+		if ov == nil {
+			ok = false
+			return
 		}
-	case accounts.StatePasskeyOnly:
-		if !viaPasskey {
-			return false
+		switch accounts.StateForCount(a.State, c.Fails, set.NISTCap) {
+		case accounts.StateRestricted:
+			if !viaPasskey && !inGoodBuckets(a, bucket, now) {
+				ok = false
+			}
+		case accounts.StatePasskeyOnly:
+			if !viaPasskey {
+				ok = false
+			}
 		}
-	}
-	if factor == "totp" && totpCount(a, now) >= set.TOTPPerDay {
-		return false
-	}
-	if viaPasskey && passkeyCount(a, now) >= set.PasskeyPathPerHour {
-		return false
-	}
-	return true
+		if factor == "totp" && totpCount(ov, now) >= set.TOTPPerDay {
+			ok = false
+		}
+		if viaPasskey && passkeyCount(ov, now) >= set.PasskeyPathPerHour {
+			ok = false
+		}
+	})
+	return ok
 }
 
 var errNotLive = errors.New("the account cannot sign in")
+
+// errTOTPReplay: the code checked out against the committed state, and its step was used before this write landed.
+var errTOTPReplay = errors.New("the code was used meanwhile")
 
 func (s *Service) isAdmin(name string) bool { return s.o.IsAdmin != nil && s.o.IsAdmin(name) }
 
@@ -326,55 +400,17 @@ func (s *Service) cannotSignIn(a *accounts.Account, in signInRequest, passkeyOK 
 	return ""
 }
 
-// deadEnd runs the dummy argon2id of 5.6, or, past the budget of 8.6, waits as a real check would: it joins the slot queue
-// and gives the slot back, then sleeps a duration drawn from the hash-only sample. Before the sample is ready it
-// always hashes.
+// deadEnd is the dummy argon2id of 5.6 that every name which cannot sign in (unknown, invited, reset-pending, disabled, removed, restricted
+// or passkey-only without a way in) is answered after: always a real hash, in the same slot (the class of a real check from the same
+// network) and with the same parameters as a real check, whatever the load. Timing is not imitated anywhere: nothing here depends on
+// how fast other hashes are running, so load that an attacker shapes cannot separate a dead end from a wrong password (docs/
+// design-local-accounts.md, 8.6). When no slot frees in the queue time the answer is the 503 busy that a real check gives too.
 func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Class) error {
-	if !s.sample.Ready() || s.budget.Take(bucket) {
-		d, err := s.hasher.DummyTimed(ctx, class, "rackbook dummy password")
-		if err != nil {
-			return err
-		}
-		s.sample.Add(d, bucket, "")
-		return nil
-	}
-	if err := s.hasher.Wait(ctx, class); err != nil {
+	if err := s.hasher.Dummy(ctx, class, "rackbook dummy password"); err != nil {
 		return err
 	}
-	s.sleep(s.sample.Draw())
+	s.hashed.Add(1)
 	return nil
-}
-
-// ssoDelay is what makes an sso_only refusal take as long as an administrator's success (5.6): a success writes the store and an audit
-// line before its answer, a refusal does not, and the difference would tell an administrator from a name that is not one. The
-// refusal waits instead, for a time drawn around the running estimate of that write. Nothing is written for it (the refusals are
-// aggregated per network and minute, as every other refusal is), and no lock is held while it sleeps. The sleepers are bounded for the
-// whole server: past the bound the answer is the 503 busy of the hashing slots, which every refusal can give. It returns false when it
-// has answered.
-func (s *Service) ssoDelay(w http.ResponseWriter, f *facts) bool {
-	select {
-	case s.sleepers <- struct{}{}:
-	default:
-		s.busy(w, *f, accounts.ErrBusy)
-		return false
-	}
-	defer func() { <-s.sleepers }()
-	s.sleep(time.Duration(float64(s.writeEstimate()) * (0.75 + 0.5*mrand.Float64())))
-	return true
-}
-
-// writeEstimate is the running estimate of the time an administrator's sign-in spends writing before its answer.
-func (s *Service) writeEstimate() time.Duration {
-	s.estMu.Lock()
-	defer s.estMu.Unlock()
-	return s.writeEst
-}
-
-// noteWrite folds the time of a real success's write into the estimate (an exponential average: a slow disk is followed, one outlier is not).
-func (s *Service) noteWrite(d time.Duration) {
-	s.estMu.Lock()
-	s.writeEst = (4*s.writeEst + d) / 5
-	s.estMu.Unlock()
 }
 
 // answerFailed is the one answer of a failed sign-in; under sso_only it is the sso_required answer instead.
@@ -418,123 +454,73 @@ func (s *Service) counterError(w http.ResponseWriter, f facts, err error) {
 	reply(w, http.StatusUnauthorized, map[string]string{"error": "sign_in_failed", "message": msgFailed})
 }
 
-// record counts a refusal and writes it in full when it is the first of its account in the bucket this minute.
-func (s *Service) record(f facts) {
-	ident := ""
-	if f.acct != nil {
-		ident = "local:" + f.name
-	}
-	if s.refused.Note(s.now(), f.bucket, f.addr, ident, f.reason) {
-		s.o.Audit.Record(s.refusalEvent(f))
-	}
-}
+// record counts a refusal for the summary of the interval. It is memory only: a refusal does no I/O.
+func (s *Service) record(f facts) { s.refused.Note(s.now(), f.bucket, f.addr, f.reason) }
 
-func (s *Service) refusalEvent(f facts) audit.Event {
-	e := audit.Event{Event: "login_refused", Method: "local", Reason: f.reason, Addr: f.addr}
-	if f.acct != nil {
-		e.Identity = "local:" + f.name
-	}
-	return e
-}
-
-// afterFailure is everything a failed attempt costs once its answer has been sent (8.6): the counters of an existing account in
-// the store, with the attempt's audit line appended by RecordSync in the same write, and the release of the place the attempt
-// reserved, in the same critical section as the write. The memory tables were counted when the attempt began (tk). If the
-// write fails the answer already sent stands, and the service is degraded: it refuses every attempt, right or wrong alike,
-// until a write works again.
+// afterFailure is everything a failed attempt costs once its answer has been sent (8.6): the failure moves from the place the attempt
+// reserved to the settled count in the account's cell, in one critical section, and the transitions it makes take effect in memory at
+// once. Nothing is written: the counters reach the store at the next tick, and the events of the transitions go out with it, so a failed
+// attempt does the same I/O (none) whether or not the name is an account.
 func (s *Service) afterFailure(f facts, set config.SignInSettings, tk ticket, res *resv) {
-	if endFor := s.settleFailure(f, set, tk, res); endFor != nil {
-		// the third failed re-authentication ends the account's sessions: a change of its own, made after the counter write and
-		// outside the account's lock, which it does not need (the sessions are ended by renewing the session id, whatever other
-		// attempts are in flight)
-		if err := s.store.EndSessions(accounts.Self(f.name, endFor.Name, f.addr), f.name, "reauth_failed", s.now()); err != nil {
+	if end, display := s.settleFailure(f, set, tk, res); end {
+		// the third failed re-authentication ends the account's sessions: a change of its own, by the account that is signed in
+		if err := s.store.EndSessions(accounts.Self(f.name, display, f.addr), f.name, "reauth_failed", s.now()); err != nil {
 			s.degrade(err)
 		}
 	}
 }
 
-// settleFailure writes the counters of a failed attempt and releases its reservation. The account's lock is held for the counter
-// decision and the write, and for nothing else: the release of the place has to be one critical section with the write that
-// replaces it, or another attempt could see the place both held and counted (or neither). Only attempts at the same account wait
-// for it. It returns the account when its sessions are now to be ended.
-func (s *Service) settleFailure(f facts, set config.SignInSettings, tk ticket, res *resv) *accounts.Account {
+// settleFailure counts the failure of an attempt and gives back its place, and queues the events of the transitions. It reports whether
+// the sessions of the account are now to be ended.
+func (s *Service) settleFailure(f facts, set config.SignInSettings, tk ticket, res *resv) (endSessions bool, display string) {
 	now := s.now()
-	ident := ""
-	if f.acct != nil {
-		ident = "local:" + f.name
-	}
-	full := s.refused.Note(now, f.bucket, f.addr, ident, f.reason)
-	if f.acct == nil {
-		if full {
-			s.o.Audit.Record(s.refusalEvent(f))
+	s.record(f)
+	ident := "local:" + f.name
+	s.store.Counters(f.name, func(a *accounts.Account, c *accounts.Cell) {
+		if a != nil {
+			display = a.Name
 		}
-		return nil
-	}
-	defer s.guard.lock(f.name)()
-	defer res.releaseLocked()
-	cur := s.store.Lookup(f.name)
-	live := cur != nil && (cur.Live() || f.proof && cur.State == accounts.StateResetPending)
-	touches := live && (f.passwordWrong || f.codeWrong || tk.AccountLock() || f.reauth)
-	if !touches {
-		if full {
-			s.o.Audit.Record(s.refusalEvent(f))
+		if res != nil {
+			res.give(c) // the place of the attempt is given back in the same critical section that counts its failure
 		}
-		return nil
-	}
-	// the event this write carries: a transition outranks the plain refusal
-	var ev *audit.Event
-	plain := s.refusalEvent(f)
-	if f.reauth {
-		plain.Code = "reauth"
-	}
-	switch {
-	case f.passwordWrong && cur.Live() && stateForCount(cur.State, cur.ConsecutiveFailures+1, set.NISTCap) != cur.State:
-		st := stateForCount(cur.State, cur.ConsecutiveFailures+1, set.NISTCap)
-		ev = &audit.Event{Event: "account_restricted", Identity: ident, Method: "local", Code: st, Addr: f.addr, Detail: []string{"failures:" + itoa(cur.ConsecutiveFailures+1)}}
-	case f.codeWrong && totpAfter(cur, set, now) >= set.TOTPPerDay && totpCount(cur, now) < set.TOTPPerDay:
-		ev = &audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "totp", Addr: f.addr, Detail: []string{"failures:" + itoa(totpAfter(cur, set, now))}}
-	case tk.AccountLock():
-		ev = &audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "account", Addr: f.addr, Detail: []string{"until:" + now.Add(set.LockDuration).UTC().Format(time.RFC3339)}}
-	case full:
-		ev = &plain
-	}
-	if ev != nil && full && ev != &plain {
-		s.o.Audit.Record(plain)
-	}
-	err := s.store.Counter(ev, func(st *accounts.State) error {
-		a := st.Accounts[f.name]
-		if a == nil || !(a.Live() || f.proof && a.State == accounts.StateResetPending) {
-			return nil
+		if a == nil {
+			c.Fails++ // the dummy cell: nobody reads it
+			return
 		}
+		live := a.Live() || f.proof && a.State == accounts.StateResetPending
+		if !live || !(f.passwordWrong || f.codeWrong || tk.AccountLock() || f.reauth) {
+			return
+		}
+		before := accounts.StateForCount(a.State, c.Fails, set.NISTCap)
+		totpBefore := totpCount(a, now)
 		if f.passwordWrong {
-			a.ConsecutiveFailures++
-			if a.Live() { // an account waiting for its setup is counted, and has no state to restrict
-				a.State = stateForCount(a.State, a.ConsecutiveFailures, set.NISTCap)
-			}
+			c.Fails++
 			if f.viaPasskey {
-				incWindow(&a.PasskeyPathFailures, &a.PasskeyWindowStart, now, time.Hour)
+				incWindow(&c.PasskeyFails, &c.PasskeyStart, now, time.Hour)
 			}
 		}
 		if f.codeWrong {
-			incWindow(&a.TOTPFailures, &a.TOTPWindowStart, now, 24*time.Hour)
-			a.LastSecondFactorFailure = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
+			incWindow(&c.TOTPFails, &c.TOTPStart, now, 24*time.Hour)
+			c.LastFactorFailure = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
 		}
 		if f.reauth {
-			a.ReauthFailures++
+			c.ReauthFails++
+			endSessions = c.ReauthFails >= MaxReauthFailures
 		}
 		if tk.AccountLock() {
-			a.Locks = append(liveLocks(a.Locks, now), accounts.Lock{Scope: config.LockScopeAccount, Until: now.Add(set.LockDuration).UTC()})
+			c.Locks = append(liveLocks(c.Locks, now), accounts.Lock{Scope: config.LockScopeAccount, Until: now.Add(set.LockDuration).UTC()})
+			s.queue(audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "account", Addr: f.addr, Detail: []string{"until:" + now.Add(set.LockDuration).UTC().Format(time.RFC3339)}})
 		}
-		return nil
+		if f.passwordWrong && a.Live() {
+			if after := accounts.StateForCount(a.State, c.Fails, set.NISTCap); after != before {
+				s.queue(audit.Event{Event: "account_restricted", Identity: ident, Method: "local", Code: after, Addr: f.addr, Detail: []string{"failures:" + itoa(c.Fails)}})
+			}
+		}
+		if f.codeWrong && totpBefore < set.TOTPPerDay && c.TOTPFails >= set.TOTPPerDay {
+			s.queue(audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "totp", Addr: f.addr, Detail: []string{"failures:" + itoa(c.TOTPFails)}})
+		}
 	})
-	if err != nil {
-		s.degrade(err)
-		return nil
-	}
-	if f.reauth && cur.ReauthFailures+1 >= MaxReauthFailures {
-		return cur
-	}
-	return nil
+	return endSessions, display
 }
 
 func liveLocks(in []accounts.Lock, now time.Time) []accounts.Lock {
@@ -553,27 +539,6 @@ func incWindow(n *int, start *time.Time, now time.Time, length time.Duration) {
 		*n, *start = 0, now.UTC()
 	}
 	*n++
-}
-
-func totpAfter(a *accounts.Account, set config.SignInSettings, now time.Time) int {
-	if a.TOTPWindowStart.IsZero() || !now.Before(a.TOTPWindowStart.Add(24*time.Hour)) {
-		return 1
-	}
-	return a.TOTPFailures + 1
-}
-
-// stateForCount is the state an account is in after count consecutive failed password checks (8.4): restricted at cap-1,
-// passkey_only at cap. The state only moves forward.
-func stateForCount(state string, count, cap int) string {
-	switch {
-	case state == accounts.StatePasskeyOnly:
-		return state
-	case count >= cap:
-		return accounts.StatePasskeyOnly
-	case count >= cap-1:
-		return accounts.StateRestricted
-	}
-	return state
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

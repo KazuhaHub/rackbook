@@ -241,24 +241,16 @@ func (h *Hasher) Hash(ctx context.Context, c Class, pw string) (string, error) {
 	return hashWith(h.p(), pw)
 }
 
-// Verify checks pw against a stored hash. rehash says the stored hash is under old parameters.
+// Verify checks pw against a stored hash, in a slot, with the parameters the stored hash carries. rehash says the stored hash is under
+// other parameters than the current ones.
 func (h *Hasher) Verify(ctx context.Context, c Class, pw, stored string) (ok, rehash bool, err error) {
-	ok, rehash, _, err = h.VerifyTimed(ctx, c, pw, stored)
-	return ok, rehash, err
-}
-
-// VerifyTimed is Verify that also returns how long the argon2id run took inside its slot, the queue not counted:
-// the hash-only sample of the dummy-hash budget (8.6).
-func (h *Hasher) VerifyTimed(ctx context.Context, c Class, pw, stored string) (ok, rehash bool, took time.Duration, err error) {
 	rel, err := h.slots.acquire(ctx, c)
 	if err != nil {
-		return false, false, 0, err
+		return false, false, err
 	}
 	defer rel()
-	start := time.Now()
 	ok = verifyPassword(pw, stored)
-	took = time.Since(start)
-	return ok, ok && h.needsRehash(stored), took, nil
+	return ok, ok && h.needsRehash(stored), nil
 }
 
 func (h *Hasher) needsRehash(stored string) bool {
@@ -266,32 +258,17 @@ func (h *Hasher) needsRehash(stored string) bool {
 	return err != nil || p.argonParams != h.p() || len(p.salt) != argonSaltLen || len(p.sum) != argonKeyLen
 }
 
-// Dummy runs one argon2id for an account that cannot sign in, so the answer takes as long (5.6).
+// Dummy runs one argon2id for a name that cannot sign in, in the same slot as a real check of its class and with the current parameters, so
+// that the answer takes as long (5.6, 8.6). A real check runs with the parameters its stored hash carries, which are the current ones for
+// every account that has signed in since they were last changed (a successful sign-in rehashes): until each account does, one that is due a
+// rehash takes the time of its old parameters (8.8).
 func (h *Hasher) Dummy(ctx context.Context, c Class, pw string) error {
-	_, err := h.DummyTimed(ctx, c, pw)
-	return err
-}
-
-// DummyTimed is Dummy that also returns the time of the run inside its slot.
-func (h *Hasher) DummyTimed(ctx context.Context, c Class, pw string) (time.Duration, error) {
-	rel, err := h.slots.acquire(ctx, c)
-	if err != nil {
-		return 0, err
-	}
-	defer rel()
-	start := time.Now()
-	burnWith(h.p(), pw)
-	return time.Since(start), nil
-}
-
-// Wait joins the slot queue as a real check does and releases the slot at once: the wait of this
-// moment, without a hash (the sleeper of the dummy-hash budget, 8.6).
-func (h *Hasher) Wait(ctx context.Context, c Class) error {
 	rel, err := h.slots.acquire(ctx, c)
 	if err != nil {
 		return err
 	}
-	rel()
+	defer rel()
+	burnWith(h.p(), pw)
 	return nil
 }
 

@@ -46,20 +46,23 @@ const rolesYAML = `  roles:
 `
 
 type env struct {
-	t      *testing.T
-	dir    string
-	key    *statekey.Key
-	clk    *clock
-	log    *audit.Log
-	store  *accounts.Store
-	login  *login.Service
-	authn  *auth.Authenticator
-	svc    *Service
-	mux    *http.ServeMux
-	cfg    atomic.Pointer[config.Config]
-	mu     sync.Mutex
-	sleeps []time.Duration
-	rev    *fakeRevoker
+	t         *testing.T
+	dir       string
+	key       *statekey.Key
+	clk       *clock
+	log       *audit.Log
+	store     *accounts.Store
+	login     *login.Service
+	authn     *auth.Authenticator
+	svc       *Service
+	mux       *http.ServeMux
+	cfg       atomic.Pointer[config.Config]
+	mu        sync.Mutex
+	sleeps    []time.Duration
+	rev       *fakeRevoker
+	opsMu     sync.Mutex
+	keepLines bool     // trace() keeps the audit.line operations
+	ops       []string // the write operations of the audit log and the account store, in order (Meter of both)
 }
 
 type envOpts struct {
@@ -67,6 +70,8 @@ type envOpts struct {
 	sso     bool
 	mutate  func(*Options)
 	noRoles bool
+	// slowWrite makes every counter write of the account store hold the writer this much longer (a slow disk)
+	slowWrite time.Duration
 }
 
 func newEnv(t *testing.T, o envOpts) *env {
@@ -79,12 +84,12 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.clk.t.Store(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC).Unix())
 	e.setAuth(o)
 	pin := accounts.NewPin(e.dir, k)
-	e.log, err = audit.Open(e.dir+"/audit", audit.Options{Now: e.clk.Now, Pin: pin, Addr: audit.AddrFull})
+	e.log, err = audit.Open(e.dir+"/audit", audit.Options{Now: e.clk.Now, Pin: pin, Addr: audit.AddrFull, Meter: e.meter})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.log.Close)
-	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now})
+	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now, SlowWrite: o.slowWrite, Meter: e.meter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +109,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.login.Bind(e.authn)
 	so := Options{
 		StateDir: e.dir, Store: e.store, Key: k, Audit: e.log, Login: e.login, Config: e.cfg.Load, BaseURL: testBase, SSO: o.sso, Now: e.clk.Now,
-		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1), SkipCalibration: true,
+		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1), SkipTicker: true,
 		Sleep: func(d time.Duration) { e.mu.Lock(); e.sleeps = append(e.sleeps, d); e.mu.Unlock() },
 		IsAdmin: func(u string) bool {
 			return e.authn.Evaluate(&auth.Identity{ID: "local:" + u, Method: auth.MethodLocal}).EffectiveRole() == roles.Admin
@@ -120,10 +125,6 @@ func newEnv(t *testing.T, o envOpts) *env {
 	t.Cleanup(e.svc.Close)
 	e.rev = &fakeRevoker{}
 	e.svc.SetRevoker(e.rev)
-	// a ready sample, so that the budget behaves as it does after the first seconds of a start
-	for i := 0; i < sampleReady; i++ {
-		e.svc.sample.Add(time.Millisecond, "", "")
-	}
 	e.mux = http.NewServeMux()
 	static := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>page</html>")) })
 	e.login.Mount(e.mux, static)
@@ -273,6 +274,9 @@ func (e *env) addAccount(name string) *person {
 
 func (e *env) events(name string) []audit.Event {
 	e.t.Helper()
+	if e.svc != nil {
+		e.svc.Tick() // what the interval has to say goes out at the tick
+	}
 	var out []audit.Event
 	if err := e.log.EachEvent("", func(ev audit.Event, _ string) bool {
 		if name == "" || ev.Event == name {
@@ -285,7 +289,8 @@ func (e *env) events(name string) []audit.Event {
 	return out
 }
 
-func (e *env) account(name string) *accounts.Account { return e.store.Lookup(name) }
+// account is the account as the sign-in sees it: the committed account with the failure counters of its cell.
+func (e *env) account(name string) *accounts.Account { return e.svc.account(name) }
 
 func (e *env) login1(b *browser, p *person, password, code string) resp {
 	e.t.Helper()
@@ -299,8 +304,6 @@ var (
 )
 
 var _ = netip.Prefix{}
-
-type auditEvent = audit.Event
 
 func chmod(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
 
@@ -386,5 +389,27 @@ func (f *fakeRevoker) did() []string {
 	for _, t := range f.recorded {
 		out = append(out, "token:"+strings.TrimPrefix(t, "id-"))
 	}
+	return out
+}
+
+// meter records one write operation of the audit log or of the account store.
+func (e *env) meter(op string) {
+	e.opsMu.Lock()
+	e.ops = append(e.ops, op)
+	e.opsMu.Unlock()
+}
+
+// trace returns the operations since the last call, and forgets them. The lines of one batch (audit.line) are the content of a record,
+// which the rule leaves out (8.8): what counts is the lock, the one append, the one fsync, the head.
+func (e *env) trace() []string {
+	e.opsMu.Lock()
+	defer e.opsMu.Unlock()
+	var out []string
+	for _, op := range e.ops {
+		if op != "audit.line" || e.keepLines {
+			out = append(out, op)
+		}
+	}
+	e.ops = nil
 	return out
 }
