@@ -38,6 +38,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/prefs"
 	"github.com/kazuhahub/rackbook/internal/roles"
 	"github.com/kazuhahub/rackbook/internal/routes"
+	"github.com/kazuhahub/rackbook/internal/signinedit"
 	"github.com/kazuhahub/rackbook/internal/sops"
 	"github.com/kazuhahub/rackbook/internal/statekey"
 	"github.com/kazuhahub/rackbook/internal/tokens"
@@ -119,6 +120,10 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// (git, a helper) inherits it
 	envCaptchaSecret := accounts.Secret(os.Getenv("RACKBOOK_CAPTCHA_SECRET"))
 	os.Unsetenv("RACKBOOK_CAPTCHA_SECRET")
+	pins, err := oidcPins()
+	if err != nil {
+		return err
+	}
 	repo, _ := f.GetString("repo")
 	path, err := configPath(cmd, repo)
 	if err != nil {
@@ -168,6 +173,18 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		mode = auth.ModeNone
 	}
 	mode = auth.ParseMode(mode) // login and oidc are one mode
+	// The pins fix the provider of the built-in login: the server does not start with a rackbook.yml that differs, and a pulled
+	// one that differs is refused like any config that does not load (design-local-accounts.md, 9.3).
+	var configCheck func(*config.Config) error
+	if mode == auth.ModeOIDC {
+		if configCheck = checkPins(pins); configCheck != nil {
+			if err := configCheck(cfg); err != nil {
+				return err
+			}
+		}
+	} else if pins.Set() {
+		return errors.New("RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID pin the provider of the built-in login, which needs --auth login")
+	}
 	// The state directory is prepared first: the audit log lives in it, and the
 	// store and the login record into the log from their first request on.
 	stateDir, _ := f.GetString("state-dir")
@@ -230,8 +247,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// them (a loop started below). The hook runs only once the pull loop does.
 	anchors := &anchorWiring{log: auditLog, logger: logger}
 	store, err := gitstore.Open(ctx, gitstore.Options{GitHubApp: appSource, OnCommit: commitHook(auditLog, "ledger", filepath.Base(cfg.Dir)), StateDir: stateDir,
-		AfterPull:  anchors.AfterPull,
-		ConfigPath: path, NoGit: noGit, Committer: committer, PullInterval: interval,
+		AfterPull:   anchors.AfterPull,
+		ConfigCheck: configCheck,
+		ConfigPath:  path, NoGit: noGit, Committer: committer, PullInterval: interval,
 		GitHubToken: os.Getenv("RACKBOOK_GITHUB_TOKEN"), GitHubRepo: ghRepo, GitHubAPI: ghAPI, Logger: logger,
 	})
 	if err != nil {
@@ -259,6 +277,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	editors, _ := f.GetStringSlice("editors")
 	readOnly, _ := f.GetBool("read-only")
 	var loginSvc *login.Service
+	var envOIDC bool // RACKBOOK_OIDC_CLIENT_SECRET was set
 	// Per-person preferences; the file is set below once --state-dir is known
 	// (the store reads it on first use).
 	prefStore := &prefs.Store{}
@@ -270,7 +289,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	if mode == auth.ModeOIDC {
 		caFile, _ := f.GetString("oidc-ca-file")
-		if loginSvc, err = newLogin(cfg, store, prefStore, baseURL, caFile, stateKey, local, f, readOnly, auditLog, infra, logger); err != nil {
+		var ssoSecrets login.SSOSecrets // an interface that holds a nil pointer is not nil
+		if secretsStore != nil {
+			ssoSecrets = secretsStore
+		}
+		if loginSvc, envOIDC, err = newLogin(cfg, store, prefStore, baseURL, caFile, stateKey, local, f, readOnly, auditLog, infra, ssoSecrets, pins, logger); err != nil {
 			return err
 		}
 		acfg.Sessions = loginSvc
@@ -307,7 +330,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if localStore != nil {
 			if localSvc, err = localauth.New(localauth.Options{
 				Store: localStore, Key: stateKey, Audit: auditLog, Login: loginSvc, Config: store.Config, BaseURL: baseURL, Trusted: proxies,
-				SSO: ssoConfigured(cfg), StateDir: stateDir, Logger: logger, GrantAdmin: grantAdmin(store, localStore),
+				SSOFunc: loginSvc.SSOAvailable, StateDir: stateDir, Logger: logger, GrantAdmin: grantAdmin(store, localStore),
 				// RACKBOOK_CAPTCHA_SECRET wins over the secret stored with `rackbook accounts captcha-secret set` (9.3)
 				Secrets: secretsStore, EnvCaptchaSecret: envCaptchaSecret,
 				IsAdmin: func(username string) bool {
@@ -382,7 +405,19 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if localSvc != nil {
 		captchaSources = localSvc.CSPSources
 	}
+	var signIn api.SignInBackend
+	var signInWatch *signinedit.Watcher
+	if mode != auth.ModeNone || stateDir != "" {
+		sb := &signinBackend{accounts: localStore, secrets: secretsStore, local: localSvc, login: loginSvc, config: store.Config, envOIDC: envOIDC, pins: pins}
+		if loginSvc != nil {
+			signIn = sb
+		}
+		signInWatch = &signinedit.Watcher{Config: store.Config, Record: auditLog.Record, Head: func() string { return store.HeadCommit(ctx) }}
+		signInWatch.Poll() // the settings as they are at start are the ones later changes are compared with
+		go runSignInWatch(ctx, signInWatch, loginSvc)
+	}
 	handler := api.New(api.Options{
+		SignIn: signIn, SignInWatch: signInWatch, TrustedProxies: proxies,
 		CaptchaSources: captchaSources,
 		Local:          roster, Store: store, Auth: authn, ReadOnly: readOnly, BaseURL: baseURL, Web: dist, Logger: logger, RestrictHost: mode == auth.ModeNone, Login: loginMount,
 		MCP:    mcpauth.Handler(mcpserver.Handler(mcpSrv, mode != auth.ModeNone || baseURL != "" || cfg.Auth.MCP.Enabled())),
@@ -577,47 +612,67 @@ func openSecrets(stateDir string, key *statekey.Key, log *audit.Log, pin *accoun
 	return nil, fmt.Errorf("secrets.enc refused to start (%s): %s\n%s", se.Code, se.Msg, hint)
 }
 
-// newLogin builds the built-in login for --auth login: the OIDC client secret
-// comes only from RACKBOOK_OIDC_CLIENT_SECRET (and is needed only when single sign-on is configured),
-// the session key from RACKBOOK_SESSION_KEY or --session-key-file.
-func newLogin(cfg *config.Config, store *gitstore.Store, prefStore *prefs.Store, baseURL, caFile string, stateKey *statekey.Key, local login.LocalSessions, f *pflag.FlagSet, readOnly bool, auditLog *audit.Log, infra *api.InfraOptions, logger *slog.Logger) (*login.Service, error) {
+// newLogin builds the built-in login for --auth login. The OIDC client secret comes from RACKBOOK_OIDC_CLIENT_SECRET, which wins
+// and then needs the pins RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID, or from the console (secrets.enc), bound to the issuer and
+// client id it was entered for (design-local-accounts.md, 9.3). It is read, with the settings, each time the provider is used, so a
+// change in the console takes effect at once. The session key comes from RACKBOOK_SESSION_KEY or --session-key-file.
+func newLogin(cfg *config.Config, store *gitstore.Store, prefStore *prefs.Store, baseURL, caFile string, stateKey *statekey.Key, local login.LocalSessions, f *pflag.FlagSet, readOnly bool, auditLog *audit.Log, infra *api.InfraOptions, ssoSecrets login.SSOSecrets, pins login.Pins, logger *slog.Logger) (*login.Service, bool, error) {
 	keyFile, _ := f.GetString("session-key-file")
 	key, err := login.LoadSessionKey(os.Getenv("RACKBOOK_SESSION_KEY"), keyFile)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// the session key is read here for good: the state key must differ from it (loadStateKey checked it early
 	// when the session key was given then; this is the check that cannot be missed)
 	if stateKey != nil {
 		if err := stateKey.DistinctFrom(key); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	os.Unsetenv("RACKBOOK_SESSION_KEY") // read; child processes (git) and /proc/<pid>/environ readers need not see it
 	if stateKey == nil && !ssoConfigured(cfg) {
-		return nil, errors.New("--auth login needs single sign-on (auth.oidc in rackbook.yml) or local accounts (--state-dir with the state key in RACKBOOK_STATE_KEY or --state-key-file): neither is available")
+		return nil, false, errors.New("--auth login needs single sign-on (auth.oidc in rackbook.yml) or local accounts (--state-dir with the state key in RACKBOOK_STATE_KEY or --state-key-file): neither is available")
 	}
 	secret := os.Getenv("RACKBOOK_OIDC_CLIENT_SECRET")
 	os.Unsetenv("RACKBOOK_OIDC_CLIENT_SECRET")
+	if secret != "" && !pins.Set() {
+		// a client secret is a credential for one client at one issuer: the environment secret fixes both, so that rackbook.yml,
+		// which other people can edit, cannot send it anywhere else (9.3)
+		o := cfg.Auth.Login.OIDC
+		return nil, false, fmt.Errorf("RACKBOOK_OIDC_CLIENT_SECRET needs the provider it belongs to pinned: also set RACKBOOK_OIDC_ISSUER=%s and RACKBOOK_OIDC_CLIENT_ID=%s (the values of auth.oidc.issuer and auth.oidc.client_id now in rackbook.yml)", orUnset(o.Issuer), orUnset(o.ClientID))
+	}
+	if ssoConfigured(cfg) && secret == "" && ssoSecrets == nil {
+		return nil, false, errors.New("--auth login needs the client secret in RACKBOOK_OIDC_CLIENT_SECRET when auth.oidc is configured and no state key is given to keep it in (it is never read from rackbook.yml)")
+	}
 	if ssoConfigured(cfg) && secret == "" {
-		return nil, errors.New("--auth login needs the client secret in RACKBOOK_OIDC_CLIENT_SECRET when auth.oidc is configured (it is never read from rackbook.yml)")
+		if _, ok := ssoSecrets.OIDCClientSecret(cfg.Auth.Login.OIDC.Issuer, cfg.Auth.Login.OIDC.ClientID); !ok {
+			logger.Warn("auth.oidc is set but no client secret is available for it (RACKBOOK_OIDC_CLIENT_SECRET, or one entered in the console for this issuer and client id): single sign-on is off until one is set")
+		}
 	}
 	if baseURL == "" {
-		return nil, errors.New("--auth login needs --base-url (the public https URL of the console; the IdP redirects to <base-url>/auth/oidc/callback)")
+		return nil, false, errors.New("--auth login needs --base-url (the public https URL of the console; the IdP redirects to <base-url>/auth/oidc/callback)")
 	}
 	proxies, err := clientip.ParseCIDRs(trustedProxies(f))
 	if err != nil {
-		return nil, fmt.Errorf("--trusted-proxy: %w", err)
+		return nil, false, fmt.Errorf("--trusted-proxy: %w", err)
 	}
 	o := login.Options{
 		TrustedProxies: proxies, Login: cfg.Auth.Login, Config: store.Config, BaseURL: baseURL, Key: key, ClientSecret: secret, CAFile: caFile,
-		ReadOnly: readOnly, Logger: logger, Prefs: prefStore, Audit: auditLog, Local: local,
+		ReadOnly: readOnly, Logger: logger, Prefs: prefStore, Audit: auditLog, Local: local, Secrets: ssoSecrets, Pins: pins,
 	}
 	if infra != nil {
 		o.Infra = &auth.InfraAccess{Admins: infra.Admins, Auditors: infra.Auditors}
 	}
 	// auth.passkeys is ignored under OIDC (login.New says so), so no credential store is given
-	return login.New(o)
+	svc, err := login.New(o)
+	return svc, secret != "", err
+}
+
+func orUnset(v string) string {
+	if v == "" {
+		return "<the issuer / client id>"
+	}
+	return v
 }
 
 // newInfra sets up the read-only /infra pages from the --infra-* flags: nil
@@ -786,4 +841,22 @@ func (r rosterOf) Roster() []api.LocalAccount {
 		out[i] = api.LocalAccount{Username: e.Username, Name: e.Name, State: e.State}
 	}
 	return out
+}
+
+// runSignInWatch records, every few seconds, the settings that changed without the console (a pull), and what stopped single
+// sign-on from being usable (design-local-accounts.md, 2.1 and 10).
+func runSignInWatch(ctx context.Context, w *signinedit.Watcher, lg *login.Service) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			w.Poll()
+			if lg != nil {
+				lg.PollSSO()
+			}
+		}
+	}
 }
