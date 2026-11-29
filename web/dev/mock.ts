@@ -1164,6 +1164,7 @@ function localAuthDemo(p: string, body: Record<string, any>, res: ServerResponse
       return send(res, 200, { ceremony: 'demo-ceremony', options: { publicKey: { challenge: 'AAAA', rp: { name: 'Rackbook', id: 'localhost' }, user: { id: 'AAAA', name: 'dana', displayName: 'Dana' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 60000 } } })
     case '/auth/local/setup/finish':
       if (body.password === 'password1234') return send(res, 422, { error: 'password_rules', message: 'common', rule: 'common', min: 12 })
+      if (body.password === 'abcabcabcabc') return send(res, 422, { error: 'password_rules', message: 'weak', rule: 'weak', min: 12 })
       if (body.totp && body.totp.code === '000000') return fail(422, 'bad_code')
       if (body.proof && body.proof.code !== '123456' && !body.proof.passkey) return fail(401, 'sign_in_failed')
       if (body.current_password === 'wrong-password') return fail(401, 'sign_in_failed')
