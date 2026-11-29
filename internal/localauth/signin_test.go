@@ -110,13 +110,13 @@ func TestAnswersAreUniform(t *testing.T) {
 	var want resp
 	for i, name := range []string{"wrongpw", "nobody", "disabled", "removed", "resetting", "invited", "restricted", "passkeyonly"} {
 		p := ps[name]
-		before := e.svc.sample.seq()
+		before := e.svc.hashed.Load()
 		pw := goodPassword
 		if name == "wrongpw" {
 			pw = "this is not the password"
 		}
 		r := e.login1(e.browser(fmt.Sprintf("203.0.113.%d", 50+i)), p, pw, "123456")
-		if after := e.svc.sample.seq(); after != before+1 {
+		if after := e.svc.hashed.Load(); after != before+1 {
 			t.Errorf("%s: %d argon2id runs, want exactly one", name, after-before)
 		}
 		if i == 0 {
@@ -148,14 +148,14 @@ func TestThrottleIsAlwaysOnAndPerBucket(t *testing.T) {
 		}
 	}
 	e.resetSleeps()
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	// now even the right credentials are refused, without a hash, after the fixed delay, for any name
 	r := e.login1(b, alice, goodPassword, e.code(alice))
 	r2 := e.login1(b, &person{name: "somebody-else"}, goodPassword, "123456")
 	if r.Status != 429 || r.code() != "too_many_attempts" || r2.Status != 429 || r.Body != r2.Body {
 		t.Fatalf("%d %s / %d %s", r.Status, r.Body, r2.Status, r2.Body)
 	}
-	if e.svc.sample.seq() != before {
+	if e.svc.hashed.Load() != before {
 		t.Error("a refused attempt must take no hash")
 	}
 	if s := e.slept(); len(s) != 2 || s[0] != refusalDelay || s[1] != refusalDelay {
@@ -287,9 +287,9 @@ func TestNISTCapRestrictsThenPasskeyOnly(t *testing.T) {
 		t.Fatalf("%+v", ev)
 	}
 	// restricted: a new network is refused with the uniform answer, without counting; a known one is let in
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	r := e.login1(fromNew(10), alice, goodPassword, e.code(alice))
-	if r.Status != 401 || r.code() != "sign_in_failed" || e.svc.sample.seq() != before+1 {
+	if r.Status != 401 || r.code() != "sign_in_failed" || e.svc.hashed.Load() != before+1 {
 		t.Fatalf("restricted, new network: %d %s", r.Status, r.Body)
 	}
 	if e.account("alice").ConsecutiveFailures != 9 {
@@ -352,8 +352,8 @@ func TestSecondFactorFailuresStopTOTPForTheAccount(t *testing.T) {
 		t.Fatalf("%+v", ev)
 	}
 	// TOTP is stopped: the right code is refused, with the uniform answer and one hash
-	before := e.svc.sample.seq()
-	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 401 || e.svc.sample.seq() != before+1 {
+	before := e.svc.hashed.Load()
+	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 401 || e.svc.hashed.Load() != before+1 {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
 	// a day later it is back
@@ -429,101 +429,6 @@ func TestAdminsAreExemptFromSSOOnlyEvenWithTheFailure(t *testing.T) {
 	if r := e.login1(e.browser(addrA), alice, "wrong wrong wrong", ""); r.Status != 403 || r.code() != "sso_required" {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
-}
-
-func TestDummyHashBudget(t *testing.T) {
-	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	alice := e.addAccount("alice")
-	_ = alice
-	b := func(i int) *browser { return e.browser(fmt.Sprintf("203.0.113.%d", i)) }
-	// one bucket: two dummy hashes a minute, then sleeping
-	for i := 0; i < 5; i++ {
-		before := e.svc.sample.seq()
-		r := e.login1(b(1), &person{name: fmt.Sprintf("ghost%d", i)}, goodPassword, "123456")
-		hashed := e.svc.sample.seq() != before
-		if (i < 2) != hashed {
-			t.Errorf("unknown name %d from one bucket: hashed=%v", i, hashed)
-		}
-		if r.Status != 401 {
-			t.Fatal(r.Status)
-		}
-	}
-	if s := e.slept(); len(s) != 3 || s[0] > time.Millisecond || s[0] <= 0 {
-		t.Errorf("past the budget the answer sleeps a duration of the sample: %v", s)
-	}
-	// the answer is the same, byte for byte, as an existing account's wrong password, which still hashes
-	before := e.svc.sample.seq()
-	real := e.login1(b(2), alice, "wrong wrong wrong", "")
-	ghost := e.login1(b(1), &person{name: "ghost9"}, goodPassword, "123456")
-	if e.svc.sample.seq() != before+1 || real.Status != ghost.Status || real.Body != ghost.Body {
-		t.Fatalf("%v: %q vs %q", e.svc.sample.seq()-before, real.Body, ghost.Body)
-	}
-	// the server as a whole: 60 a minute
-	e2 := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	hashed := 0
-	for i := 0; i < 90; i++ {
-		before := e2.svc.sample.seq()
-		e2.login1(e2.browser(fmt.Sprintf("198.18.%d.%d", i/200, i%200+1)), &person{name: "ghost"}, goodPassword, "123456")
-		if e2.svc.sample.seq() != before {
-			hashed++
-		}
-	}
-	if hashed != dummyPerMinute {
-		t.Errorf("%d dummy hashes in a minute, want %d", hashed, dummyPerMinute)
-	}
-	// the next minute brings the budget back
-	e2.clk.Advance(61 * time.Second)
-	before = e2.svc.sample.seq()
-	e2.login1(e2.browser("203.0.113.9"), &person{name: "ghost"}, goodPassword, "123456")
-	if e2.svc.sample.seq() == before {
-		t.Error("the budget did not come back")
-	}
-}
-
-func TestBudgetDoesNotSwitchToSleepingBeforeTheSampleIsReady(t *testing.T) {
-	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
-	e.svc.sample = &sample{} // the first seconds after a start
-	for i := 0; i < 5; i++ {
-		before := e.svc.sample.seq()
-		e.login1(e.browser("203.0.113.5"), &person{name: "ghost"}, goodPassword, "123456")
-		if e.svc.sample.seq() == before {
-			t.Fatalf("attempt %d did not hash although the sample is not ready", i)
-		}
-	}
-}
-
-func TestSampleIsBoundedPerSource(t *testing.T) {
-	var s sample
-	for i := 0; i < 100; i++ {
-		s.Add(time.Duration(i+1)*time.Hour, "bucket-1", "")
-	}
-	if n := countFrom(&s, "bucket-1"); n != samplePerSource {
-		t.Fatalf("one bucket holds %d entries, want %d", n, samplePerSource)
-	}
-	for i := 0; i < 100; i++ {
-		s.Add(time.Second, "", "acct")
-	}
-	if n := s.Len(); n > sampleSize || n > samplePerSource*2 {
-		t.Fatalf("%d entries", n)
-	}
-	for i := 0; i < 1000; i++ {
-		s.Add(time.Millisecond, fmt.Sprintf("b%d", i), fmt.Sprintf("a%d", i))
-	}
-	if s.Len() != sampleSize {
-		t.Fatalf("the ring holds %d, want %d", s.Len(), sampleSize)
-	}
-}
-
-func countFrom(s *sample, bucket string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, e := range s.entries {
-		if e.bucket == bucket {
-			n++
-		}
-	}
-	return n
 }
 
 // ks is the Kolmogorov-Smirnov statistic of two samples.

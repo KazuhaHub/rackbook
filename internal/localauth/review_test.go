@@ -104,12 +104,12 @@ func TestParallelCodeGuessesNeverPassTheDailyLimit(t *testing.T) {
 func TestThrottleHoldsUnderParallelism(t *testing.T) {
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 5, window: 10m}\n"})
 	alice := e.addAccount("alice")
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	rs := parallel(60, func(i int) resp { return e.login1(e.browser(addrA), alice, "wrong wrong wrong", "") })
 	if count(rs, 401) != 5 || count(rs, 429) != 55 {
 		t.Fatalf("%d tried and %d refused", count(rs, 401), count(rs, 429))
 	}
-	if n := e.svc.sample.seq() - before; n != 5 {
+	if n := e.svc.hashed.Load() - before; n != 5 {
 		t.Fatalf("%d hashes", n)
 	}
 	// a success under the limit gives its place back: five right sign-ins never use it up
@@ -635,69 +635,6 @@ var _ = http.StatusOK
 
 // ---- round 2
 
-// Under sso_only every refusal waits for about the time an administrator's success spends writing before its answer, and writes
-// nothing itself: the timing class is the same, and no refusal makes a store write or an audit line of its own.
-func TestUnderSSOOnlyEveryRefusalWaitsForTheTimeOfASuccessWrite(t *testing.T) {
-	e := newEnv(t, envOpts{sso: true, auth: "  login: {sso_only: true}\n  throttle: {max: 1000}\n"})
-	alice, bob := e.addAccount("alice"), e.addAccount("bob")
-	est := 40 * time.Millisecond
-	e.svc.estMu.Lock()
-	e.svc.writeEst = est
-	e.svc.estMu.Unlock()
-	stateFile := e.dir + "/accounts/accounts.enc"
-	type seen struct {
-		lines int64
-		wrote bool
-		slept []time.Duration
-	}
-	probe := func(i int, do func(b *browser) resp) seen {
-		e.resetSleeps()
-		seq0, _ := e.log.Head()
-		st0, _ := os.Stat(stateFile)
-		b := e.browser(fmt.Sprintf("203.0.113.%d", 30+i))
-		var s seen
-		b.onAnswer = func() {
-			seq1, _ := e.log.Head()
-			st1, _ := os.Stat(stateFile)
-			s.lines, s.wrote = seq1-seq0, !st1.ModTime().Equal(st0.ModTime()) || st1.Size() != st0.Size()
-		}
-		do(b)
-		s.slept = e.slept()
-		e.clk.Advance(time.Second)
-		return s
-	}
-	refusals := map[string]func(b *browser) resp{
-		"unknown name":          func(b *browser) resp { return e.login1(b, &person{name: "ghost"}, goodPassword, "123456") },
-		"wrong password":        func(b *browser) resp { return e.login1(b, bob, "wrong wrong wrong", e.code(bob)) },
-		"wrong code":            func(b *browser) resp { return e.login1(b, bob, goodPassword, "000000") },
-		"non-admin, right":      func(b *browser) resp { return e.login1(b, bob, goodPassword, e.code(bob)) },
-		"admin, wrong password": func(b *browser) resp { return e.login1(b, alice, "wrong wrong wrong", e.code(alice)) },
-	}
-	i := 0
-	for name, do := range refusals {
-		i++
-		got := probe(i, do)
-		if len(got.slept) != 1 || got.slept[0] < est*3/4 || got.slept[0] > est*5/4 {
-			t.Errorf("%s: slept %v, want one wait around %v", name, got.slept, est)
-		}
-		// every refusal writes nothing before its answer, a non-admin's right password included: it never reaches a second factor, so no
-		// code is verified and no step is stored
-		if got.lines != 0 || got.wrote {
-			t.Errorf("%s: a refusal wrote %d audit lines and the store (%v) before its answer", name, got.lines, got.wrote)
-		}
-	}
-	// an administrator's success is the write itself, and waits for nothing
-	got := probe(99, func(b *browser) resp { return e.login1(b, alice, goodPassword, e.code(alice)) })
-	if got.lines != 1 || !got.wrote || len(got.slept) != 0 {
-		t.Errorf("an administrator's success: %+v", got)
-	}
-	// the estimate follows the real writes
-	e.svc.noteWrite(5 * time.Second)
-	if e.svc.writeEstimate() <= est {
-		t.Error("the estimate must follow what a success's write really takes")
-	}
-}
-
 // A burst of refusals from many networks does not grow the store or the audit log per attempt: the audit log gets the aggregated
 // events (the first of each account per network and minute, a summary after, at most 100 networks a minute), and the store is rewritten
 // at its own size.
@@ -734,43 +671,6 @@ func TestABurstOfRefusalsDoesNotGrowTheStoreOrTheAuditLogPerAttempt(t *testing.T
 	}
 }
 
-// Past the bound on the refusals that wait at once, the answer is the 503 busy of the hashing slots.
-func TestSSOOnlyWaitersAreBoundedAndPastTheBoundTheAnswerIsBusy(t *testing.T) {
-	gate := make(chan struct{})
-	var started sync.WaitGroup
-	e := newEnv(t, envOpts{sso: true, auth: "  login: {sso_only: true}\n  throttle: {max: 1000}\n", mutate: func(o *Options) {
-		o.Sleep = func(time.Duration) { started.Done(); <-gate }
-	}})
-	e.addAccount("alice")
-	e.svc.sleepers = make(chan struct{}, 2)
-	started.Add(2)
-	var rs []resp
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			r := e.login1(e.browser(fmt.Sprintf("203.0.113.%d", 50+i)), &person{name: "ghost"}, "x", "")
-			mu.Lock()
-			rs = append(rs, r)
-			mu.Unlock()
-		}()
-	}
-	started.Wait() // both waiters are sleeping
-	over := e.login1(e.browser("203.0.113.99"), &person{name: "ghost"}, "x", "")
-	if over.Status != 503 || over.code() != "busy" {
-		t.Fatalf("past the bound: %d %s", over.Status, over.Body)
-	}
-	close(gate)
-	wg.Wait()
-	for _, r := range rs {
-		if r.Status != 403 || r.code() != "sso_required" {
-			t.Fatalf("a waiter: %d %s", r.Status, r.Body)
-		}
-	}
-}
-
 // The current password that proves a second-factor reset is reserved against the account's persistent counter before it is checked.
 func TestParallelCurrentPasswordProofsAreBoundByTheAccountCounter(t *testing.T) {
 	e := newEnv(t, envOpts{auth: "  nist_cap: 10\n  throttle: {max: 1000}\n"})
@@ -778,7 +678,7 @@ func TestParallelCurrentPasswordProofsAreBoundByTheAccountCounter(t *testing.T) 
 	tok, _ := e.store.Reset(accounts.CLI("t"), "bob", accounts.ResetOptions{Scope: accounts.ScopeSecondFactor, TTL: 24 * time.Hour}, e.clk.Now())
 	b := e.browser(addrA)
 	e.open(b, tok)
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	rs := parallel(60, func(i int) resp {
 		bb := e.browser(addrA)
 		bb.cookies = map[string]string{HoldCookie: b.cookies[HoldCookie]}
@@ -787,9 +687,9 @@ func TestParallelCurrentPasswordProofsAreBoundByTheAccountCounter(t *testing.T) 
 	if count(rs, 200) != 0 {
 		t.Fatal("a wrong password passed")
 	}
-	// the runs counted are the checks (at most 10) and the dummy hashes of the refusals the budget allows (2 for this network)
-	if n := e.svc.sample.seq() - before; n > 10+dummyPerBucketMinute {
-		t.Fatalf("%d hashes: more passwords were checked than the cap allows", n)
+	// one hash for every attempt that reaches the hashing step, and no more: a refusal after the cap is a dummy hash like any other
+	if n := e.svc.hashed.Load() - before; n > 60 {
+		t.Fatalf("%d hashes for 60 attempts", n)
 	}
 	if got := e.account("bob"); got.ConsecutiveFailures != 10 || got.State != accounts.StateResetPending {
 		t.Fatalf("%+v", got)

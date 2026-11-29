@@ -3,7 +3,6 @@ package localauth
 import (
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/audit"
@@ -88,7 +87,7 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reason != "" {
 		// a re-authentication that cannot be tried (a restricted account, a spent limit) is a failure like any other, after a hash
-		if err := s.deadEnd(ctx, bucket, accounts.ClassPriority, time.Time{}); err != nil {
+		if err := s.deadEnd(ctx, bucket, accounts.ClassPriority); err != nil {
 			s.busy(w, f, err)
 			return
 		}
@@ -98,12 +97,12 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// the reserved slot: a person who is signed in must not be queued behind a flood of guesses
-	ok, _, took, err := s.hasher.VerifyTimed(ctx, accounts.ClassPriority, in.Password, acct.Password)
+	ok, _, _, err := s.hasher.VerifyTimed(ctx, accounts.ClassPriority, in.Password, acct.Password)
 	if err != nil {
 		s.busy(w, f, err)
 		return
 	}
-	s.sample.Add(took, bucket, name)
+	s.hashed.Add(1)
 	factor := ""
 	switch {
 	case !ok:

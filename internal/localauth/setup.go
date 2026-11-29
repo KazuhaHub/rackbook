@@ -393,19 +393,19 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 		// the place in the account's persistent counter is reserved before the password is checked, as for a sign-in
 		var held bool
 		if res, held = s.reserveProofPassword(a.Username, set); !held {
-			if err := s.deadEnd(ctx, f.bucket, cls, time.Time{}); err != nil {
+			if err := s.deadEnd(ctx, f.bucket, cls); err != nil {
 				s.busy(w, f, err)
 				return
 			}
 			proofFailed(false)
 			return
 		}
-		ok, _, took, err := s.hasher.VerifyTimed(ctx, cls, in.CurrentPassword, a.Password)
+		ok, _, _, err := s.hasher.VerifyTimed(ctx, cls, in.CurrentPassword, a.Password)
 		if err != nil {
 			s.busy(w, f, err)
 			return
 		}
-		s.sample.Add(took, f.bucket, a.Username)
+		s.hashed.Add(1)
 		if !ok || a.Password == "" {
 			f.passwordWrong = true // it counts in the account's counter, with the place reserved above
 			proofFailed(false)

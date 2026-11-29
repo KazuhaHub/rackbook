@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	mrand "math/rand/v2"
 	"net/http"
 	"strconv"
 	"time"
@@ -139,9 +138,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	// what a sleeper (past the dummy-hash budget) is timed from, and what a real check is recorded from: the server-side work, which
-	// begins when the body has been read. The time a client takes to send its body is the client's and is in no sample (see deadEnd).
-	start := time.Now()
 	name := normalise(in.Username)
 	now := s.now()
 	ctx := withBucket(r.Context(), bucket)
@@ -196,7 +192,8 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	ssoOnly := s.ssoOnly(set)
 
 	// 3. the account's own counters: this attempt reserves its place before anything is hashed. An account that cannot sign in
-	// this attempt gets a dummy argon2id (or, past the budget, an equal wait) and the same answer as a wrong password
+	// this attempt gets a dummy argon2id, in the same slot and with the same parameters as a real check, and the same answer as a wrong
+	// password
 	var reason string
 	acct, res, reason = s.reservePassword(name, bucket, passkeyOK, in.Code != "", false, set)
 	f.acct = acct
@@ -204,26 +201,13 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		passkeyOK = false
 	}
 	f.reason = reason
-	if reason != "" && calibrating(r.Context()) {
-		// the service calibrating its own ring: the dummy check, timed as a real one, and nothing else (no counter, no audit line)
-		vt0 := time.Now()
-		d, err := s.hasher.DummyTimed(ctx, accounts.ClassNormal, "rackbook calibration")
-		if err == nil {
-			s.sample.Add(d, bucket, "")
-			s.recordService(time.Since(start)-max(time.Since(vt0)-d, 0), max(time.Since(vt0)-d, 0), bucket, name)
-		}
-		return
-	}
 	if reason != "" {
-		if err := s.deadEnd(ctx, bucket, s.classFor(acct, bucket), start); err != nil {
+		if err := s.deadEnd(ctx, bucket, s.classFor(acct, bucket)); err != nil {
 			s.busy(w, f, err)
 			return
 		}
-		if in.Code != "" && !ssoOnly { // under sso_only nobody's code is looked at before the refusal: see below
+		if in.Code != "" { // the work a real check does with a code (the writer, the code against a secret), whose result is dropped
 			s.store.ProbeTOTP(name, in.Code, now)
-		}
-		if ssoOnly && !s.ssoDelay(w, &f) {
-			return
 		}
 		s.answerFailed(w, ssoOnly)
 		finished = true
@@ -232,25 +216,24 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. the password, in a slot, and then the second factor
-	vt0 := time.Now()
-	ok, rehash, took, err := s.hasher.VerifyTimed(ctx, s.classFor(acct, bucket), in.Password, acct.Password)
+	ok, rehash, _, err := s.hasher.VerifyTimed(ctx, s.classFor(acct, bucket), in.Password, acct.Password)
 	if err != nil {
 		s.busy(w, f, err)
 		return
 	}
-	queued := max(time.Since(vt0)-took, 0) // the wait for a slot, which is the part of a real check a sleeper has of its own
-	s.sample.Add(took, bucket, name)
+	s.hashed.Add(1)
 	factor := ""
-	// Under sso_only an account that is not an administrator never reaches a second-factor check, whether its password was right or
-	// wrong: both take the same path, a wait and the one answer, and nothing is written, so a right password cannot be told by
-	// the work that follows it (no code is verified, no step is stored).
+	// Under sso_only an account that is not an administrator never has its second factor checked for real, whether its password was
+	// right or wrong. What an administrator's wrong code costs (the writer, the code against the account's secret) is done for them
+	// all the same, and its result dropped (ProbeTOTP: no step is stored, no counter moves), so that a right password of a non-administrator
+	// and a right password of an administrator with a wrong code do the same work and cannot be told by how long it takes (8.8).
 	nonAdmin := ssoOnly && !s.isAdmin(name)
 	switch {
 	case ok && nonAdmin:
 		res.releasePassword()
 		f.reason = "sso_required"
-		if !s.ssoDelay(w, &f) {
-			return
+		if in.Code != "" {
+			s.store.ProbeTOTP(name, in.Code, now)
 		}
 		res.release()
 		finished = true
@@ -259,7 +242,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	case !ok:
 		f.passwordWrong, f.viaPasskey, f.reason = true, passkeyOK, "bad_credentials"
-		if in.Code != "" && !ssoOnly { // without sso_only the writer is taken for a wrong password as it is for a right one
+		if in.Code != "" { // the writer is taken for a wrong password as it is for a right one
 			s.store.ProbeTOTP(name, in.Code, now)
 		}
 	case passkeyOK:
@@ -281,13 +264,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		f.reason = "bad_credentials"
 	}
 	if factor == "" {
-		if ssoOnly && !s.ssoDelay(w, &f) {
-			return
-		}
-		if !ssoOnly && (f.passwordWrong || f.codeWrong) {
-			// a real check's time, taken where the sleeper is timed: from the start of the handler to the answer, less the wait for a slot
-			s.recordService(time.Since(start)-queued, queued, bucket, name)
-		}
 		s.answerFailed(w, ssoOnly)
 		finished = true
 		s.afterFailure(f, set, tk, res)
@@ -304,7 +280,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev := audit.Event{Event: "login", Identity: "local:" + name, Name: acct.Name, Method: "local", Role: role.String(), Addr: addr, Detail: []string{"factor:" + factor}}
-	wstart := time.Now()
 	if err := s.store.Counter(&ev, func(st *accounts.State) error {
 		a := st.Accounts[name]
 		// what was decided at the reservation is decided again here, on the committed state of this very write: an account that
@@ -326,7 +301,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		s.counterError(w, f, err)
 		return
 	}
-	s.noteWrite(time.Since(wstart))
 	s.tables.Refund(tk)
 	res.release()
 	finished = true
@@ -400,119 +374,17 @@ func (s *Service) cannotSignIn(a *accounts.Account, in signInRequest, passkeyOK 
 	return ""
 }
 
-// deadEnd runs the dummy argon2id of 5.6, or, past the budget of 8.6, waits as a real check would. It joins the slot queue and gives the
-// slot back at once, which is the queue wait of this moment, as a real check has; then it sleeps until the rest of a real check's time:
-// a duration drawn from the ring of recent real checks (e2e), each measured from the start of its handler to its answer less its own
-// queue wait (the lookups, the reservations, the hash, the comparison and the bookkeeping: all the work a real check does that is not
-// waiting for a slot), less what this request has spent since its own start outside the queue. Its answer therefore comes at its own
-// queue wait plus a drawn real check's service time, whatever it did itself. While that ring holds too few real checks (the first moments
-// after a start), and for the callers that have no start, the sleep is a duration drawn from the hash-only sample, as before. Before the
-// hash-only sample is ready it always hashes.
-func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Class, start time.Time) error {
-	if !s.sample.Ready() || s.budget.Take(bucket) {
-		d, err := s.hasher.DummyTimed(ctx, class, "rackbook dummy password")
-		if err != nil {
-			return err
-		}
-		s.sample.Add(d, bucket, "")
-		return nil
-	}
-	q0 := time.Now()
-	if err := s.hasher.Wait(ctx, class); err != nil {
+// deadEnd is the dummy argon2id of 5.6 that every name which cannot sign in (unknown, invited, reset-pending, disabled, removed, restricted
+// or passkey-only without a way in) is answered after: always a real hash, in the same slot (the class of a real check from the same
+// network) and with the same parameters as a real check, whatever the load. Timing is not imitated anywhere: nothing here depends on
+// how fast other hashes are running, so load that an attacker shapes cannot separate a dead end from a wrong password (docs/
+// design-local-accounts.md, 8.6). When no slot frees in the queue time the answer is the 503 busy that a real check gives too.
+func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Class) error {
+	if _, err := s.hasher.DummyTimed(ctx, class, "rackbook dummy password"); err != nil {
 		return err
 	}
-	if !start.IsZero() && s.e2e.Ready() {
-		queued := time.Since(q0)
-		if rest := s.e2e.DrawNear(queued) - (time.Since(start) - queued); rest > 0 {
-			s.fromRing.Add(1)
-			s.sleepFor(rest)
-		}
-		return nil
-	}
-	s.sleep(s.sample.Draw())
+	s.hashed.Add(1)
 	return nil
-}
-
-// serviceCap is how many times the median of the hash-only sample one recorded service time may be: a real check that took far longer
-// than a hash (a stalled disk, a client that was slow) is clamped, so that nothing recorded can make every sleeper wait that long.
-const serviceCap = 3
-
-// maxLateCorrection caps what sleepFor takes off a sleep for the lateness of the timer.
-const maxLateCorrection = 2 * time.Millisecond
-
-// recordService puts the service time of a real check, and the queue wait that went with it, into the ring the sleepers draw from. The
-// time is clamped to serviceCap times the median of the hash-only sample, and one network holds at most four entries of the ring.
-func (s *Service) recordService(d, queued time.Duration, bucket, account string) {
-	d = max(d, 0)
-	if m := s.sample.Median(); m > 0 {
-		d = min(d, serviceCap*m)
-	}
-	s.e2e.AddPair(d, max(queued, 0), bucket, account)
-}
-
-// sleepFor sleeps for d and keeps a running estimate of the MEDIAN of how much longer than asked a sleep takes on this machine now (a
-// timer that fires when every core is busy hashing wakes late), which it takes off the next ones, so that the median answer comes when
-// it was drawn to and not later. A median, not a mean: the lateness has a long tail, and subtracting its mean would make most answers
-// early. The estimate moves toward each observation by a thirty-second of the distance, and at least 25 microseconds (it follows a
-// machine that is slow now, such as one running under the race detector, within a few dozen sleeps, and settles on the median), and
-// is never negative.
-func (s *Service) sleepFor(d time.Duration) {
-	// the correction is capped, in size and in share of the sleep, so that nobody who loads the machine can make the sleepers answer early:
-	// at most maxLateCorrection, and never more than half of what was drawn
-	over := min(time.Duration(s.sleepOver.Load()), maxLateCorrection)
-	ask := max(d-over, d/2)
-	if ask <= 0 {
-		return
-	}
-	t0 := time.Now()
-	s.sleep(ask)
-	late := time.Since(t0) - ask
-	for {
-		cur := s.sleepOver.Load()
-		step := max(int64(25*time.Microsecond), abs64(int64(late)-cur)/32)
-		next := cur - step
-		if int64(late) > cur {
-			next = cur + step
-		}
-		if next < 0 {
-			next = 0
-		}
-		if s.sleepOver.CompareAndSwap(cur, next) {
-			return
-		}
-	}
-}
-
-// ssoDelay is what makes an sso_only refusal take as long as an administrator's success (5.6): a success writes the store and an audit
-// line before its answer, a refusal does not, and the difference would tell an administrator from a name that is not one. The
-// refusal waits instead, for a time drawn around the running estimate of that write. Nothing is written for it (the refusals are
-// aggregated per network and minute, as every other refusal is), and no lock is held while it sleeps. The sleepers are bounded for the
-// whole server: past the bound the answer is the 503 busy of the hashing slots, which every refusal can give. It returns false when it
-// has answered.
-func (s *Service) ssoDelay(w http.ResponseWriter, f *facts) bool {
-	select {
-	case s.sleepers <- struct{}{}:
-	default:
-		s.busy(w, *f, accounts.ErrBusy)
-		return false
-	}
-	defer func() { <-s.sleepers }()
-	s.sleep(time.Duration(float64(s.writeEstimate()) * (0.75 + 0.5*mrand.Float64())))
-	return true
-}
-
-// writeEstimate is the running estimate of the time an administrator's sign-in spends writing before its answer.
-func (s *Service) writeEstimate() time.Duration {
-	s.estMu.Lock()
-	defer s.estMu.Unlock()
-	return s.writeEst
-}
-
-// noteWrite folds the time of a real success's write into the estimate (an exponential average: a slow disk is followed, one outlier is not).
-func (s *Service) noteWrite(d time.Duration) {
-	s.estMu.Lock()
-	s.writeEst = (4*s.writeEst + d) / 5
-	s.estMu.Unlock()
 }
 
 // answerFailed is the one answer of a failed sign-in; under sso_only it is the sso_required answer instead.
@@ -731,11 +603,4 @@ func (s *Service) rehash(ctx context.Context, name, password, old string) {
 	}); err != nil {
 		s.log.Warn("could not store the rehashed password", "err", err)
 	}
-}
-
-func abs64(x int64) int64 {
-	if x < 0 {
-		return -x
-	}
-	return x
 }

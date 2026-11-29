@@ -1,6 +1,6 @@
 // Package localauth is the sign-in of local accounts (docs/design-local-accounts.md, piece 4): the one-step
 // sign-in, opening invite and reset links, first setup with a mandatory second factor, re-authentication, the
-// sign-in protection (throttle, locks, the NIST cap, the second-factor limits, the dummy-hash budget), the
+// sign-in protection (throttle, locks, the NIST cap, the second-factor limits, the hashing slots), the
 // aggregated events, and the admin channel the online command line uses. It sees the account store and the state
 // key, which the HTTP-facing packages must not: the session itself is issued through login.Service.IssueLocal.
 package localauth
@@ -11,7 +11,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -68,8 +67,6 @@ type Options struct {
 	// CommonList is a list of common passwords for the password rules and for the gate; nil (always, in production) = the embedded
 	// list. Local sign-in opens only when the list has accounts.MinCommonPasswords entries (see Ready).
 	CommonList *accounts.CommonList
-	// SkipCalibration leaves the hash-only sample and the service-time ring empty at start and opens at once (tests fill them themselves).
-	SkipCalibration bool
 }
 
 // Service implements the sign-in of local accounts.
@@ -82,19 +79,14 @@ type Service struct {
 	hasher *accounts.Hasher
 	store  *accounts.Store
 
-	tables    *tables
-	budget    *budget
-	sample    *sample
-	sleepOver atomic.Int64 // how late a sleep ends on this machine, in ns (sleepFor)
-	fromRing  atomic.Int64 // how many sleeps were drawn from the service-time ring (the tests)
-	// calibrated is set once the service-time ring has been filled by internal end-to-end checks (calibrateRing); until then the
-	// endpoints under /auth/local/ answer 503 busy for the second or so it takes, so the fallback to the hash-only sample is a guard only
-	calibrated atomic.Bool
-	e2e        *sample // the end-to-end times of recent real sign-in checks, which the sleepers draw from (deadEnd)
-	refused    *aggregator
-	sealer     *sealer
-	spent      *spentSet
-	pk         *passkeyKit
+	tables *tables
+	// hashed counts every argon2id run of the sign-in: real checks, and the dummy check every name that cannot sign in is answered after
+	// (the tests assert that there is one hash for every attempt that reaches the hashing step)
+	hashed  atomic.Uint64
+	refused *aggregator
+	sealer  *sealer
+	spent   *spentSet
+	pk      *passkeyKit
 
 	// the CAPTCHA (captcha.go): the image and solved sets of 8.7, the rendering budget, the siteverify slots, the aggregated
 	// captcha_failed events and the outage probe
@@ -111,12 +103,8 @@ type Service struct {
 	probeMu   sync.Mutex
 	nextProbe time.Time
 	guard     *acctGuard
-	// sso_only refusals wait for the time of a success's write (ssoDelay): the running estimate of it, and the bound on the waiters
-	estMu    sync.Mutex
-	writeEst time.Duration
-	sleepers chan struct{}
-	revMu    sync.Mutex
-	revoker  Revoker
+	revMu     sync.Mutex
+	revoker   Revoker
 
 	problemMu   sync.Mutex
 	problemSeen bool
@@ -126,7 +114,7 @@ type Service struct {
 	once sync.Once
 }
 
-// New validates the options and starts the calibration of the hash-only sample and the minute flush.
+// New validates the options and starts the minute flush and the CAPTCHA outage probe.
 func New(o Options) (*Service, error) {
 	if o.Store == nil || o.Key == nil || o.Login == nil || o.Config == nil {
 		return nil, errors.New("localauth: the account store, the state key, the login service and the config are required")
@@ -148,22 +136,15 @@ func New(o Options) (*Service, error) {
 	if s.hasher == nil {
 		s.hasher = accounts.NewHasher()
 	}
-	s.tables, s.budget, s.sample, s.e2e = newTables(s.now), newBudget(s.now), &sample{}, &sample{perBucket: ringPerBucket}
+	s.tables = newTables(s.now)
 	s.refused = newAggregator("login_refused", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.sealer = newSealer(o.Key)
 	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
 	s.siteverifySlots = make(chan struct{}, maxSiteverifyInFlight)
 	s.capFailed = newAggregator("captcha_failed", func(e audit.Event) { s.o.Audit.Record(e) })
 	s.guard = newAcctGuard()
-	s.writeEst, s.sleepers = 2*time.Millisecond, make(chan struct{}, maxSSOSleepers)
 	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.spent); err != nil {
 		return nil, err
-	}
-	if !o.SkipCalibration {
-		s.wg.Add(1)
-		go s.calibrate()
-	} else {
-		s.calibrated.Store(true)
 	}
 	s.wg.Add(1)
 	go s.flusher()
@@ -182,37 +163,6 @@ func (s *Service) Close() {
 	s.refused.Flush(s.now(), true)
 	s.capFailed.Flush(s.now(), true)
 }
-
-// calibrate runs the hash-only sample's first runs through the slots, in the background (8.6).
-func (s *Service) calibrate() {
-	defer s.wg.Done()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { <-s.stop; cancel() }()
-	for i := 0; i < calibrationRuns; i++ {
-		d, err := s.hasher.DummyTimed(ctx, accounts.ClassNormal, "rackbook calibration")
-		if err != nil {
-			return
-		}
-		s.sample.Add(d, "", "")
-	}
-	s.calibrateRing(ctx)
-	s.calibrated.Store(true)
-}
-
-// calibrateRing fills the service-time ring before local sign-in opens, with the real sign-in path run in this process on a name that is
-// no account (a dummy check: the lookups, the reservations, a hash in a slot, the bookkeeping, the answer, all of it timed from the end
-// of the body as a real check is), one network each so that no quota or budget is touched, and nothing is counted, audited or kept.
-func (s *Service) calibrateRing(ctx context.Context) {
-	for i := 0; i < ringCalibrationRuns && ctx.Err() == nil; i++ {
-		body := `{"username":"calibration-` + itoa(i) + `","password":"rackbook calibration","code":"000000"}`
-		req := httptest.NewRequest(http.MethodPost, "/auth/local/login", strings.NewReader(body)).WithContext(withCalibration(ctx))
-		req.RemoteAddr = "192.0.2." + itoa(i+1) + ":1"
-		s.signIn(httptest.NewRecorder(), req)
-	}
-}
-
-const ringCalibrationRuns = 16
 
 func (s *Service) flusher() {
 	defer s.wg.Done()
@@ -241,11 +191,6 @@ func (s *Service) gate(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.Ready() {
 			fail(w, http.StatusServiceUnavailable, "password_list_incomplete", msgListIncomplete)
-			return
-		}
-		if !s.calibrated.Load() { // the first second after a start, while the service-time ring is being filled
-			w.Header().Set("Retry-After", "1")
-			fail(w, http.StatusServiceUnavailable, "busy", msgBusy)
 			return
 		}
 		h(w, r)
@@ -368,9 +313,6 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Service) where(r *http.Request) (bucket, addr string) {
 	return clientip.Bucket(r, s.o.Trusted, 48), clientip.Addr(r, s.o.Trusted)
 }
-
-// maxSSOSleepers bounds the sso_only refusals that wait at once, for the whole server.
-const maxSSOSleepers = 64
 
 // probeBackoff is how long a degraded service waits between two probe writes.
 const probeBackoff = 5 * time.Second

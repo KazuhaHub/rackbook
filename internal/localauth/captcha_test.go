@@ -299,7 +299,7 @@ func flip(tok string) string {
 func TestUnsolvedCaptchaIsRefusedBeforeAnyHashAndForEveryName(t *testing.T) {
 	e := newCapEnv(t, imageAlways, nil)
 	alice := e.addAccount("alice")
-	before := e.svc.sample.seq()
+	before := e.svc.hashed.Load()
 	var answers []string
 	for _, name := range []string{"alice", "nobody", "bob"} {
 		b := e.browser(addrA)
@@ -316,7 +316,7 @@ func TestUnsolvedCaptchaIsRefusedBeforeAnyHashAndForEveryName(t *testing.T) {
 			t.Fatalf("answers differ or are not captcha_required: %q vs %q", a, answers[0])
 		}
 	}
-	if e.svc.sample.seq() != before {
+	if e.svc.hashed.Load() != before {
 		t.Fatal("an unsolved CAPTCHA must refuse before any hash")
 	}
 	if n := len(e.slept()); n < len(answers) {
@@ -386,13 +386,13 @@ func TestAttemptUsedWithoutACaptchaCannotBeReplayedWithASolve(t *testing.T) {
 	if _, _, need := b.attempt("login"); !need {
 		t.Fatal("the CAPTCHA is required now")
 	}
-	calls, seq := len(fp.calls()), e.svc.sample.seq()
+	calls, seq := len(fp.calls()), e.svc.hashed.Load()
 	// the old attempt again, now with a solve the provider would accept
 	r := e.signInWith(b, dana, goodPassword, tok, "a-valid-solve")
 	if r.Status != 401 || r.code() != "captcha_required" {
 		t.Fatalf("a used attempt must not be replayed with a solve: %d %s", r.Status, r.Body)
 	}
-	if len(fp.calls()) != calls || e.svc.sample.seq() != seq {
+	if len(fp.calls()) != calls || e.svc.hashed.Load() != seq {
 		t.Fatal("the replay is refused before the provider is asked and before any hash")
 	}
 }
@@ -474,9 +474,9 @@ func TestAfterFailuresFiresOnTheNameAtTheSignIn(t *testing.T) {
 		if need || ch != nil {
 			t.Fatal("the attempt knows no name: nothing is drawn for a network without failures")
 		}
-		before := e.svc.sample.seq()
+		before := e.svc.hashed.Load()
 		r := fresh.post("/auth/local/login", map[string]string{"username": name, "password": goodPassword, "code": e.code(alice), "attempt": tok})
-		if r.Status != 401 || r.code() != "captcha_required" || e.svc.sample.seq() != before {
+		if r.Status != 401 || r.code() != "captcha_required" || e.svc.hashed.Load() != before {
 			t.Fatalf("%s: %d %s", name, r.Status, r.Body)
 		}
 		answers = append(answers, r.Body)
@@ -624,9 +624,9 @@ func TestTurnstileSignInChecksActionCdataAndHost(t *testing.T) {
 			tok, ch, _ := b.attempt("login")
 			c := fmt.Sprint(ch["cdata"])
 			fp.setRespond(func(string) (int, any) { return 200, tc.resp(c) })
-			before := e.svc.sample.seq()
+			before := e.svc.hashed.Load()
 			r := e.signInWith(b, alice, goodPassword, tok, "solve")
-			if r.Status != 401 || r.code() != "captcha_required" || e.svc.sample.seq() != before {
+			if r.Status != 401 || r.code() != "captcha_required" || e.svc.hashed.Load() != before {
 				t.Fatalf("%d %s", r.Status, r.Body)
 			}
 			e.svc.capFailed.Flush(e.clk.Now().Add(time.Hour), true)
@@ -806,9 +806,9 @@ func TestProviderOutageFailsClosedWithoutFallback(t *testing.T) {
 			fp.setRespond(respond)
 			b := e.browser(addrA)
 			tok, _, _ := b.attempt("login")
-			before := e.svc.sample.seq()
+			before := e.svc.hashed.Load()
 			r := e.signInWith(b, alice, goodPassword, tok, "s")
-			if r.Status != 503 || r.code() != "captcha_unavailable" || r.Header.Get("Retry-After") == "" || e.svc.sample.seq() != before {
+			if r.Status != 503 || r.code() != "captcha_unavailable" || r.Header.Get("Retry-After") == "" || e.svc.hashed.Load() != before {
 				t.Fatalf("%d %s", r.Status, r.Body)
 			}
 			// the attempt is not spent by an outage: the same attempt works when the provider is back

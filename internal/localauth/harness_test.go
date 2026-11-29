@@ -105,8 +105,8 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.login.Bind(e.authn)
 	so := Options{
 		StateDir: e.dir, Store: e.store, Key: k, Audit: e.log, Login: e.login, Config: e.cfg.Load, BaseURL: testBase, SSO: o.sso, Now: e.clk.Now,
-		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1), SkipCalibration: true,
-		Sleep: func(d time.Duration) { e.mu.Lock(); e.sleeps = append(e.sleeps, d); e.mu.Unlock() },
+		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1),
+		Sleep:  func(d time.Duration) { e.mu.Lock(); e.sleeps = append(e.sleeps, d); e.mu.Unlock() },
 		IsAdmin: func(u string) bool {
 			return e.authn.Evaluate(&auth.Identity{ID: "local:" + u, Method: auth.MethodLocal}).EffectiveRole() == roles.Admin
 		},
@@ -122,10 +122,6 @@ func newEnv(t *testing.T, o envOpts) *env {
 	t.Cleanup(e.svc.Close)
 	e.rev = &fakeRevoker{}
 	e.svc.SetRevoker(e.rev)
-	// a ready sample, so that the budget behaves as it does after the first seconds of a start
-	for i := 0; i < sampleReady; i++ {
-		e.svc.sample.Add(time.Millisecond, "", "")
-	}
 	e.mux = http.NewServeMux()
 	static := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>page</html>")) })
 	e.login.Mount(e.mux, static)
