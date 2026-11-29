@@ -221,7 +221,7 @@ NFKC-normalised; no composition rules (no "must have a digit or a symbol"), no e
 
 - is on the embedded **deny list** of the most common passwords (`internal/accounts/commonpasswords.txt`, a few hundred
   entries; there is no breached-password list), or is such an entry, or the **base word** of one, with a little added: all
-  the digits and symbols before it, after it and between copies, together, are **fewer than max(8, the length of the word)**,
+  the digits and symbols before it, after it and between copies, together, are **fewer than min(max(8, the length of the word), 12)**,
   or the same word repeated (`password1234`, `Password2024!`, `Monkey2024!@`, `!!password`, `passwordpassword`,
   `password password`, `password1234password`). A base word is an entry that is only letters once the digits and symbols at
   its ends are cut off, with at least 4 letters (`password123456` gives `password`; `1q2w3e4r5t6y` gives none). With more
@@ -230,9 +230,10 @@ NFKC-normalised; no composition rules (no "must have a digit or a symbol"), no e
 - is **weak by structure**, rule code `weak`, when any of these holds on the NFKC-folded, case-folded form (characters are
   Unicode characters, never bytes, so `你好世界你好世界` is 8 characters, 4 of them different):
   - it has **fewer than 5 different characters**;
-  - it is **one unit of fewer than 12 characters repeated at least twice**: the unit is at most half the length and the last
-    repetition may be cut short (`abcabcabcabca`, `k7!qZk7!qZk7!qZ`). A unit of 12 or more is itself a password that passes
-    the length rule, so a passphrase or a random string typed twice is accepted;
+  - it is **one unit repeated at least twice, the unit having fewer characters than the configured minimum length** (the
+    `password_min_length` setting, 12 by default, so 11 characters at most, 19 when the minimum is 20): the unit is at most
+    half the length and the last repetition may be cut short (`abcabcabcabca`, `k7!qZk7!qZk7!qZ`). A unit as long as the
+    minimum is itself a password that passes the length rule, so a passphrase or a random string typed twice is accepted;
   - **the same word, three times or more**, with any separators and nothing else (`tiger-7 tiger-93 tiger`; a word is a run
     of at least 3 letters, so `9x!27x#4x@81` is not a repeated word);
   - **runs make up more than half of it**: a run is at least 4 characters that rise or fall by one in the Unicode code point
@@ -242,8 +243,8 @@ NFKC-normalised; no composition rules (no "must have a digit or a symbol"), no e
     `abcwxy9q!m2z` (runs of 3 are not runs) and a passphrase with `abcd` somewhere in it are not;
 - contains the username or the host name (names of three characters or more).
 
-The thresholds (5 different characters, repeated units of fewer than 12 characters and at most half the length, 3 copies of a
-word of 3 letters or more, runs of 4, more than half, padding fewer than max(8, word length), base words of 4 letters) are constants, not settings. They are chosen to refuse what a guessing program tries
+The thresholds (5 different characters, repeated units shorter than the minimum length and at most half the length, 3 copies of a
+word of 3 letters or more, runs of 4, more than half, padding fewer than min(max(8, word length), 12), base words of 4 letters) are constants, not settings. They are chosen to refuse what a guessing program tries
 first and to leave passphrases alone: ordinary words, sentences (also typed twice) and Chinese or other non-Latin text do not come near
 them. Leet-speak variants (`p4ssw0rd`), names, dates and a deny-list word inside a longer phrase are not looked for.
 

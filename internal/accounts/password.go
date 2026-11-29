@@ -382,15 +382,13 @@ const (
 	minRepeatedWord = 3
 	// minPaddingBound and the word's own length set how much padding still makes a password "that word with something
 	// added": the digits and symbols around and between the copies of a word of the deny list, all together, must be fewer
-	// than max(minPaddingBound, the length of the word). A year and a mark ("Password2024!") is padding; four groups of
-	// digits around "hello" is not.
+	// than min(max(minPaddingBound, the length of the word), maxPaddingBound). A year and a mark ("Password2024!") is padding;
+	// four groups of digits around "hello" is not, and a long word does not widen the allowance past maxPaddingBound.
 	minPaddingBound = 8
+	maxPaddingBound = 12
 	// minRepeatedWordLetters is the fewest letters of a word that counts toward minRepeatedWord: single letters between
 	// random digits ("9x!27x#4x@81") are not a repeated word.
 	minRepeatedWordLetters = 3
-	// maxRepeatedUnit is the longest unit, in characters, whose repetition makes a password weak: a unit this long or longer
-	// is itself a password that passes the length rule, and typing one twice is not a weakness (a passphrase twice).
-	maxRepeatedUnit = MinPasswordLenDefault - 1
 	// minBaseLetters is the fewest letters an entry of the deny list must have, when it is made of letters only once the
 	// digits and symbols at its two ends are cut off, to be a base word ("password123456" gives "password").
 	minBaseLetters = 4
@@ -432,11 +430,12 @@ func words(s string) (ws []string, padding int) {
 	return ws, padding
 }
 
-// repeatedUnit says the password is one unit of fewer than maxRepeatedUnit+1 (12) characters repeated at least twice: the unit
-// is at most half the length, and the last repetition may be cut short ("aaaaaaaaaaaa", "abababababab", "k7!qZk7!qZk7!qZ",
-// "abcabcabcabca"). A longer unit is a password of its own, which would pass the length rule alone.
-func repeatedUnit(r []rune) bool {
-	for k := 1; k <= len(r)/2 && k <= maxRepeatedUnit; k++ {
+// repeatedUnit says the password is one unit repeated at least twice, the unit having fewer than minLen characters (minLen is
+// the configured minimum length): the unit is at most half the length, and the last repetition may be cut short
+// ("aaaaaaaaaaaa", "abababababab", "k7!qZk7!qZk7!qZ", "abcabcabcabca"). A unit of minLen characters or more is a password of its
+// own, which would pass the length rule alone, so typing it twice is not a weakness.
+func repeatedUnit(r []rune, minLen int) bool {
+	for k := 1; k <= len(r)/2 && k < minLen; k++ {
 		ok := true
 		for i := k; i < len(r); i++ {
 			if r[i] != r[i-k] {
@@ -519,15 +518,15 @@ func runCovered(r []rune) int {
 
 // weakByStructure says the folded password has too little in it to be a secret: fewer than minDistinct different
 // characters, one unit repeated (repeatedUnit), the same word minRepeatedWord times or more, or runs (see runCovered) that
-// make up more than half of it.
-func weakByStructure(f string) bool {
+// make up more than half of it. minLen is the configured minimum length (see repeatedUnit).
+func weakByStructure(f string, minLen int) bool {
 	r := []rune(f)
 	ws, _ := words(f)
-	return distinct(r) < minDistinct || repeatedUnit(r) || repeatedWord(ws) || 2*runCovered(r) > len(r)
+	return distinct(r) < minDistinct || repeatedUnit(r, minLen) || repeatedWord(ws) || 2*runCovered(r) > len(r)
 }
 
 // commonPadded says the folded password is an entry of the list of common passwords, or a base word of one (once, or the
-// same one repeated, with or without a separator), with fewer than max(minPaddingBound, the word's length) digits or symbols
+// same one repeated, with or without a separator), with fewer than min(max(minPaddingBound, the word's length), maxPaddingBound) digits or symbols
 // before it, after it and between the copies, all together ("password1234", "Password2024!", "!!passwordpassword",
 // "password password", "password1234password"). More padding than that is not "a common password with something added" and
 // is left to the other rules.
@@ -540,7 +539,7 @@ func commonPadded(f string) bool {
 		return false
 	}
 	for unit := range commonBase {
-		if padding >= max(minPaddingBound, utf8.RuneCountInString(unit)) {
+		if padding >= min(max(minPaddingBound, utf8.RuneCountInString(unit)), maxPaddingBound) {
 			continue
 		}
 		all := true
@@ -584,7 +583,7 @@ func CheckPassword(pw string, r PasswordRules) error {
 	if commonPadded(f) {
 		return &PasswordError{Code: PwCommon}
 	}
-	if weakByStructure(f) {
+	if weakByStructure(f, min) {
 		return &PasswordError{Code: PwWeak}
 	}
 	if u := fold(r.Username); len(u) >= minContained && strings.Contains(f, u) {

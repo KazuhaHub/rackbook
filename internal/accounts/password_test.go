@@ -309,6 +309,7 @@ func TestPasswordStrengthRules(t *testing.T) {
 		{"a passphrase typed twice", "correct horse battery staple correct horse battery staple", "", "unit of 29"},
 		{"a random string of 18 typed twice", "x9Lp2Wq7Zm4Rt8Ks3Vx9Lp2Wq7Zm4Rt8Ks3V", "", "unit of 18"},
 		{"a unit of 12 typed twice", "x9Lp2Wq7Zm4Rx9Lp2Wq7Zm4R", "", "12 is not shorter than 12"},
+		{"a long word's padding is capped: digits and a longer word", "482917349921056thisismypassword", "", "15 digits"},
 		{"a unit of 11 typed twice", "x9Lp2Wq7Zm4x9Lp2Wq7Zm4", PwWeak, ""},
 		{"almost repeated", "x9Lp2Wx9Lp2Q", "", "one character differs"},
 		// the same word three times or more, whatever the separators
@@ -410,14 +411,14 @@ func TestEachStructureRuleDecidesOnItsOwn(t *testing.T) {
 	} {
 		r := []rune(c.pw)
 		ws, _ := words(c.pw)
-		got := map[string]bool{"distinct": distinct(r) < minDistinct, "unit": repeatedUnit(r), "word": repeatedWord(ws), "runs": 2*runCovered(r) > len(r)}
+		got := map[string]bool{"distinct": distinct(r) < minDistinct, "unit": repeatedUnit(r, MinPasswordLenDefault), "word": repeatedWord(ws), "runs": 2*runCovered(r) > len(r)}
 		for rule, v := range got {
 			if v != (rule == c.which) {
 				t.Errorf("%s: rule %s = %v", c.name, rule, v)
 			}
 		}
 	}
-	if repeatedUnit([]rune("x9Lp2Wx9Lp2Wq")) || repeatedUnit([]rune("abcdefghijkl")) {
+	if repeatedUnit([]rune("x9Lp2Wx9Lp2Wq"), MinPasswordLenDefault) || repeatedUnit([]rune("abcdefghijkl"), MinPasswordLenDefault) {
 		t.Error("a unit that does not repeat is not a repeated unit")
 	}
 	// only letters count for a base word: the entry with digits inside it is not one
@@ -438,7 +439,7 @@ func TestPasswordStrengthCountsCharactersNotBytes(t *testing.T) {
 	if got := distinct([]rune("你好世界你好世界")); got != 4 {
 		t.Fatalf("distinct = %d, want 4 (not the bytes)", got)
 	}
-	if !repeatedUnit([]rune("你好你好你好你好")) {
+	if !repeatedUnit([]rune("你好你好你好你好"), MinPasswordLenDefault) {
 		t.Fatal("a repeated unit of two Chinese characters is a unit")
 	}
 	// consecutive code points are a run in any script
@@ -482,5 +483,25 @@ func TestStoredParametersAtTheCapAreAccepted(t *testing.T) {
 		if _, err := parsePHC(h); err != nil {
 			t.Errorf("%s: %v", h, err)
 		}
+	}
+}
+
+// The unit that makes a repeat weak is shorter than the configured minimum length.
+func TestRepeatedUnitFollowsTheConfiguredMinimum(t *testing.T) {
+	twice := "x9Lp2Wq7Zm4Rx9Lp2Wq7Zm4R" // a unit of 12, twice (24 characters)
+	if err := CheckPassword(twice, PasswordRules{}); err != nil {
+		t.Fatalf("minimum 12: a unit of 12 typed twice is accepted: %v", err)
+	}
+	var pe *PasswordError
+	if err := CheckPassword(twice, PasswordRules{MinLen: 20}); !errors.As(err, &pe) || pe.Code != PwWeak {
+		t.Fatalf("minimum 20: a unit of 12 is shorter than the minimum, so its repeat is weak: %v", err)
+	}
+	// a unit of 20 typed twice is a password of its own at minimum 20
+	unit := "x9Lp2Wq7Zm4Rt8Ks3VcN"
+	if err := CheckPassword(unit+unit, PasswordRules{MinLen: 20}); err != nil {
+		t.Fatalf("minimum 20: a unit of 20 typed twice is accepted: %v", err)
+	}
+	if err := CheckPassword(unit[:19]+unit[:19], PasswordRules{MinLen: 20}); !errors.As(err, &pe) || pe.Code != PwWeak {
+		t.Fatalf("minimum 20: a unit of 19 typed twice is weak: %v", err)
 	}
 }
