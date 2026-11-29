@@ -227,7 +227,16 @@ func TestPasswordRules(t *testing.T) {
 		}
 		return ""
 	}
-	long := func(n int) string { return strings.Repeat("the quick brown fox jumps over 13 lazy dogs. ", 5)[:n] }
+	// n characters that are varied: no unit repeats (a repeated unit is weak) and no run is long
+	long := func(n int) string {
+		const alphabet = "abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,;"
+		out, x := make([]byte, n), uint32(7)
+		for i := range out {
+			x = x*1103515245 + 12345
+			out[i] = alphabet[(x>>16)%uint32(len(alphabet))]
+		}
+		return string(out)
+	}
 	for _, c := range []struct {
 		name string
 		pw   string
@@ -285,21 +294,27 @@ func TestPasswordStrengthRules(t *testing.T) {
 		want   string
 		reason string
 	}{
-		// fewer than 5 distinct characters
-		{"four distinct characters", "aabbccddaabbccddaabbccdd", PwWeak, "4 distinct"},
-		{"three distinct characters", "abcabcbacbbacabc", PwWeak, "3 distinct"},
-		{"five distinct characters is enough for this rule", "abcdeabdecaebdcbadec", "", "5 distinct"},
-		{"Chinese, four distinct characters", "你好你好好你你好好你你好", PwWeak, "4 distinct"},
-		// one short unit repeated (period 1 to 4)
-		{"period 1", "zzzzzzzzzzzz", PwWeak, ""},
-		{"period 2", "ababababababab", PwWeak, ""},
-		{"period 3, last unit cut short", "abcabcabcabca", PwWeak, ""},
-		{"period 4", "k7!qk7!qk7!qk7!q", PwWeak, ""},
-		{"period 4 in Chinese", "你好世界你好世界你好世界", PwWeak, ""},
-		{"period 4 with upper case folded", "XyZwxYzWXyzwxYzW", PwWeak, ""},
-		{"period 5 is not a short unit", "k7!qZk7!qZk7!qZ", "", ""},
+		// fewer than 5 distinct characters, with no repeated unit and no run, so that only this rule decides
+		{"four distinct characters", "abbacbcaabcbcacb", PwWeak, "4 distinct"},
+		{"three distinct characters", "abbcbcaacbabcbacb", PwWeak, "3 distinct"},
+		{"Chinese, four distinct characters", "你好世好界你世界好你界世好", PwWeak, "4 distinct"},
+		{"five distinct characters is enough for this rule", "abbacbcaabcbcdcbe", "", "5 distinct"},
+		// one unit repeated at least twice (the unit at most half the length), with at least 5 distinct characters, so that
+		// only this rule decides
+		{"unit of 5", "k7!qZk7!qZk7!qZ", PwWeak, "5 distinct, period 5"},
+		{"unit of 6, last repetition cut short", "m3#vRtm3#vRtm3#v", PwWeak, ""},
+		{"unit of half the length", "x9Lp2Wx9Lp2W", PwWeak, "exactly twice"},
+		{"Chinese unit of 6 characters", "今天天气很好今天天气很好", PwWeak, ""},
+		{"a unit of more than half the length is not a repeat", "x9Lp2Wx9Lp2Wq", "", "13 characters, the unit would be 6 with a tail that differs"},
+		{"almost repeated", "x9Lp2Wx9Lp2Q", "", "one character differs"},
+		// the same word three times or more, whatever the separators
+		{"a word three times, different separators", "tiger-7 tiger-93 tiger", PwWeak, ""},
+		{"a base word four times", "love love love love", PwCommon, ""},
+		{"a word three times, with symbols", "tiger-tiger-tiger!", PwWeak, ""},
+		{"a word twice is not enough for this rule", "tiger-tiger-lily", "", ""},
+		{"three different words", "tiger and tiger and lion", "", ""},
 		// runs
-		{"digits ascending", "123456789012", PwCommon, "on the list as well"},
+		{"digits ascending, but on the list", "123456789012", PwCommon, ""},
 		{"digits ascending, not on the list", "345678901234", PwWeak, ""},
 		{"digits descending", "987654321098", PwWeak, ""},
 		{"letters ascending", "cdefghijklmn", PwWeak, ""},
@@ -309,21 +324,34 @@ func TestPasswordStrengthRules(t *testing.T) {
 		{"keyboard row, any case", "AsDfGhJkL;mn", PwWeak, ""},
 		{"azerty row", "azertyuiopqs", PwWeak, ""},
 		{"two runs side by side", "abcdef" + "uvwxyz", PwWeak, ""},
+		{"a run of exactly 4, twice, is eight of twelve", "abcdwxyz9q!m", PwWeak, "boundary"},
+		{"runs of 3 are not runs", "abcwxy9q!m2z", "", "boundary"},
+		{"a single run of 4 in twelve is not most", "abcd9q!m2zxw", "", ""},
 		{"a run with a short tail", "cdefghijklmn" + "9", PwWeak, ""},
 		{"a run of seven in twelve", "abcdefg" + "x9m2q", PwWeak, "7 of 12 is more than half"},
 		{"a run of six in twelve is not most", "abcdef" + "x9m2q!", "", "6 of 12 is half"},
 		{"a run of three is not a run", "abc" + "x9m2q!z4w8", "", ""},
 		{"passphrase with a few runs", "my password is abcd, then wxyz and 1234 again", "", ""},
-		// deny list entry padded with digits or symbols, or repeated
+		// deny list entry padded with digits or symbols (at most 4 in each stretch), or repeated
 		{"entry plus digits", "password1234", PwCommon, ""},
 		{"entry plus symbols", "password!!!!", PwCommon, ""},
-		{"entry, any case, plus digits", "PassWord2024!!", PwCommon, ""},
-		{"digits before the entry", "2024password!!", PwCommon, ""},
+		{"entry, any case, plus digits", "PassWord2024", PwCommon, ""},
+		{"digits before the entry", "2024password", PwCommon, ""},
+		{"entry with padding on both sides", "12password34", PwCommon, ""},
 		{"entry repeated", "passwordpassword", PwCommon, ""},
+		{"entry repeated with a space", "password password", PwCommon, ""},
 		{"entry repeated three times with a tail", "iloveyouiloveyouiloveyou99", PwCommon, ""},
+		{"entry repeated around digits", "password1234password", PwCommon, ""},
+		{"base word repeated with spaces", "summer summer summer", PwCommon, ""},
 		{"entry in full-width form", "ｐａｓｓｗｏｒｄ！！！！", PwCommon, ""},
+		{"five padding characters are too many", "password12345678", "", "8 digits"},
+		{"padding of 5 before is too many", "!!!!!password", "", ""},
+		{"a long run of digits and a word", "4829 1734 9921 0562 hello", "", ""},
+		{"digit groups and a deny-list word", "8301-5527-9946-3318-love", "", ""},
+		{"seventeen digits and a base word", "93847561029384756test", "", ""},
 		{"an entry inside a longer phrase is fine", "my password is not what it was", "", ""},
 		{"an entry plus a word is fine", "password-and-a-giraffe", "", ""},
+		{"an entry twice with another word between", "password giraffe password", "", ""},
 		// passphrases and other realistic secrets are accepted, with no composition rule
 		{"four plain words", "correct horse battery staple", "", ""},
 		{"plain lower case words, no separators", "mytrainleavesatseven", "", ""},
@@ -350,6 +378,39 @@ func TestPasswordStrengthRules(t *testing.T) {
 				t.Fatalf("code = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// Each weak-by-structure rule is exercised by a password that no other rule would refuse, so that none is dead code.
+func TestEachStructureRuleDecidesOnItsOwn(t *testing.T) {
+	for _, c := range []struct {
+		name, pw string
+		which    string // distinct, unit, word or runs
+	}{
+		{"distinct", "abbacbcaabcbcacb", "distinct"},
+		{"unit", "k7!qZk7!qZk7!qZ", "unit"},
+		{"unit of half the length", "x9Lp2Wx9Lp2W", "unit"},
+		{"word", "tiger-7 tiger-93 tiger", "word"},
+		{"runs", "abcdwxyz9q!m", "runs"},
+	} {
+		r := []rune(c.pw)
+		ws, _ := words(c.pw)
+		got := map[string]bool{"distinct": distinct(r) < minDistinct, "unit": repeatedUnit(r), "word": repeatedWord(ws), "runs": 2*runCovered(r) > len(r)}
+		for rule, v := range got {
+			if v != (rule == c.which) {
+				t.Errorf("%s: rule %s = %v", c.name, rule, v)
+			}
+		}
+	}
+	if repeatedUnit([]rune("x9Lp2Wx9Lp2Wq")) || repeatedUnit([]rune("abcdefghijkl")) {
+		t.Error("a unit that does not repeat is not a repeated unit")
+	}
+	// only letters count for a base word: the entry with digits inside it is not one
+	if commonBase["q2w3e4r5t6y"] || commonBase["1q2w3e4r5t6y"] {
+		t.Error("an entry with digits inside is not a base word")
+	}
+	if !commonBase["password"] || !commonBase["love"] {
+		t.Error("base words are missing")
 	}
 }
 

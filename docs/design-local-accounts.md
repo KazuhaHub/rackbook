@@ -220,23 +220,31 @@ sign-in. **Password rules** (NIST SP 800-63B): at least 12 characters (12 to 64,
 NFKC-normalised; no composition rules (no "must have a digit or a symbol"), no expiry. A password is refused if it:
 
 - is on the embedded **deny list** of the most common passwords (`internal/accounts/commonpasswords.txt`, a few hundred
-  entries; there is no breached-password list), or is such an entry with digits or symbols added around it, or repeated
-  (`password1234`, `!!password`, `passwordpassword`), compared case-insensitively on the NFKC-folded form;
-- is **weak by structure**, rule code `weak`, when any of these holds on the folded form (characters are Unicode characters,
-  never bytes, so `你好世界你好世界` counts as 8 characters in 4 different ones):
+  entries; there is no breached-password list), or is such an entry, or the **base word** of one, with a little added: at
+  most **4** digits or symbols before it, after it and between copies (each stretch counted on its own), or the same word
+  repeated (`password1234`, `!!password`, `passwordpassword`, `password password`, `password1234password`). A base word
+  is an entry that is only letters once the digits and symbols at its ends are cut off, with at least 4 letters
+  (`password123456` gives `password`; `1q2w3e4r5t6y` gives none). With more padding than that the password is not "a common
+  password with something added" and this rule leaves it alone (`4829 1734 9921 0562 hello` is accepted), so that long
+  random digits around a word are not refused for the word;
+- is **weak by structure**, rule code `weak`, when any of these holds on the NFKC-folded, case-folded form (characters are
+  Unicode characters, never bytes, so `你好世界你好世界` is 8 characters, 4 of them different):
   - it has **fewer than 5 different characters**;
-  - it is **one unit of 1 to 4 characters repeated** (`abcabcabcabc`; the last repetition may be cut short);
+  - it is **one unit repeated at least twice**: the unit is at most half the length and the last repetition may be cut
+    short (`abcabcabcabca`, `k7!qZk7!qZk7!qZ`);
+  - **the same word, three times or more**, with any separators and nothing else (`tiger-7 tiger-93 tiger`; a word is a run
+    of letters);
   - **runs make up more than half of it**: a run is at least 4 characters that rise or fall by one in the Unicode code point
     order (`1234`, `dcba`) or follow the neighbouring keys of a keyboard row in either direction (`qwer`, `rewq`; rows
-    `1234567890`, `qwertyuiop`, `asdfghjkl`, `zxcvbnm`, and the AZERTY and QWERTZ variants). Runs may be of both kinds
-    and a character in two runs counts once, so `qwertyuiopas` and `abcdef` + `uvwxyz` are refused and a passphrase with
-    `abcd` somewhere in it is not;
+    `1234567890`, `qwertyuiop`, `asdfghjkl`, `zxcvbnm`, and the AZERTY and QWERTZ variants). Runs may be of both kinds and a
+    character in two runs counts once. `ertyuiopasdf` (12 of 12) and `abcdwxyz9q!m` (two runs of 4, 8 of 12) are refused;
+    `abcwxy9q!m2z` (runs of 3 are not runs) and a passphrase with `abcd` somewhere in it are not;
 - contains the username or the host name (names of three characters or more).
 
-The thresholds (5, 4, 4, more than half) are constants, not settings. They are chosen to refuse what a guessing program
-tries first and to leave every passphrase alone: ordinary words, sentences and Chinese or other non-Latin text do not
-come near them. Leet-speak variants (`p4ssw0rd`), names, dates and a deny-list word inside a longer phrase are not
-looked for.
+The thresholds (5 different characters, units up to half the length, 3 copies of a word, runs of 4, more than half, 4 padding
+characters, base words of 4 letters) are constants, not settings. They are chosen to refuse what a guessing program tries
+first and to leave every passphrase alone: ordinary words, sentences and Chinese or other non-Latin text do not come near
+them. Leet-speak variants (`p4ssw0rd`), names, dates and a deny-list word inside a longer phrase are not looked for.
 
 **What the strength rule relies on.** It is not a breached-password check, and does not claim to be. Two other things carry
 the weight: a **second factor is mandatory** for every local account (2.2), so a guessed password alone signs nobody
@@ -1382,5 +1390,4 @@ or the command line), the embedded list stays as a small deny list of its existi
 rules and their thresholds. The `localauth.Options.CommonList`, `AdminEnv.CommonList` and `testCommonList` seams, which
 existed only to run tests with a list of the gate's size, and `login.Options.LocalHidden` were removed. A new rule code
 `weak` is answered as `422 password_rules` with `rule: weak`, and the console shows its message in en-US, zh-CN and
-zh-TW. A deployment that wants a breached-password check can still put it in front of the identity provider (single
-sign-on) or add it later; nothing in the account store depends on the list.
+zh-TW. A breached-password check could be added later; nothing in the account store depends on the list.

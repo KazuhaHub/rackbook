@@ -329,9 +329,9 @@ func (e *PasswordError) Error() string {
 	case PwTooLong:
 		return fmt.Sprintf("the password must have at most %d characters", MaxPasswordLen)
 	case PwCommon:
-		return "that password is on a list of common passwords, or is one of them with digits or symbols added or repeated"
+		return "that password is on a list of common passwords, or is one of them with a few digits or symbols added, or repeated"
 	case PwWeak:
-		return "that password is too easy to guess: it is too repetitive or a plain run of characters"
+		return "that password is too easy to guess: it has too few different characters, repeats itself, or is mostly a plain run of characters"
 	case PwContainsUsername:
 		return "the password must not contain the username"
 	}
@@ -344,8 +344,8 @@ var commonRaw string
 var (
 	commonOnce sync.Once
 	commonSet  map[string]bool
-	// commonBase holds the letters of each entry of the list once the digits and symbols around them are cut off
-	// ("password123456" gives "password"), for entries with at least minBaseLetters letters.
+	// commonBase holds the letters of each entry of the list that is a word once the digits and symbols at its ends are cut
+	// off ("password123456" gives "password"; "1q2w3e4r5t6y" is no word), for entries with at least minBaseLetters letters.
 	commonBase map[string]bool
 )
 
@@ -362,7 +362,7 @@ func common() map[string]bool {
 			l := strings.TrimSpace(sc.Text())
 			if l != "" && !strings.HasPrefix(l, "#") {
 				commonSet[fold(l)] = true
-				if b := letterCore(fold(l)); utf8.RuneCountInString(b) >= minBaseLetters {
+				if b := letterCore(fold(l)); allLetters(b) && utf8.RuneCountInString(b) >= minBaseLetters {
 					commonBase[b] = true
 				}
 			}
@@ -375,13 +375,16 @@ func common() map[string]bool {
 const (
 	// minDistinct is the fewest different characters a password may have.
 	minDistinct = 5
-	// maxPeriod is the longest unit whose repetition makes a password too weak ("abcabcabcabc" is period 3).
-	maxPeriod = 4
 	// minRun is the shortest stretch counted as a run: characters that follow one another in the code point order ("abcd",
 	// "4321") or along a row of the keyboard ("qwer", "rewq").
 	minRun = 4
-	// minBaseLetters is the fewest letters a list entry must keep, once digits and symbols are cut off, to be a base word
-	// that padding or repetition is looked for.
+	// minRepeatedWord is how many times the same word may not appear, whatever the separators ("love love love love").
+	minRepeatedWord = 3
+	// maxPadding is the most digits or symbols that, around or between copies of a word of the deny list, still make a
+	// password "that word with something added": each stretch of non-letters (before, between, after) is counted on its own.
+	maxPadding = 4
+	// minBaseLetters is the fewest letters an entry of the deny list must have, when it is made of letters only once the
+	// digits and symbols at its two ends are cut off, to be a base word ("password123456" gives "password").
 	minBaseLetters = 4
 )
 
@@ -393,10 +396,42 @@ func letterCore(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
 }
 
-// repeatedUnit says the password is one to maxPeriod characters repeated ("aaaaaaaaaaaa", "abababababab"); the last
-// repetition may be cut short ("abcabcabcabca").
+// allLetters says s is made of letters only.
+func allLetters(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return !unicode.IsLetter(r) }) < 0
+}
+
+// words splits s into its runs of letters, and says how long the longest run of other characters is, at the start, between
+// the words or at the end.
+func words(s string) (ws []string, longestGap int) {
+	gap, start := 0, -1
+	for i, r := range s {
+		if unicode.IsLetter(r) {
+			if start < 0 {
+				start = i
+				longestGap = max(longestGap, gap)
+				gap = 0
+			}
+			continue
+		}
+		if start >= 0 {
+			ws = append(ws, s[start:i])
+			start = -1
+		}
+		gap++
+	}
+	if start >= 0 {
+		ws = append(ws, s[start:])
+	} else {
+		longestGap = max(longestGap, gap)
+	}
+	return ws, longestGap
+}
+
+// repeatedUnit says the password is one unit repeated at least twice: the unit is at most half the length, and the last
+// repetition may be cut short ("aaaaaaaaaaaa", "abababababab", "k7!qZk7!qZk7!qZ", "abcabcabcabca").
 func repeatedUnit(r []rune) bool {
-	for k := 1; k <= maxPeriod && k <= len(r)/2; k++ {
+	for k := 1; k <= len(r)/2; k++ {
 		ok := true
 		for i := k; i < len(r); i++ {
 			if r[i] != r[i-k] {
@@ -409,6 +444,19 @@ func repeatedUnit(r []rune) bool {
 		}
 	}
 	return false
+}
+
+// repeatedWord says the same word (a run of letters) appears minRepeatedWord times or more and nothing else is a word.
+func repeatedWord(ws []string) bool {
+	if len(ws) < minRepeatedWord {
+		return false
+	}
+	for _, w := range ws[1:] {
+		if w != ws[0] {
+			return false
+		}
+	}
+	return true
 }
 
 // distinct counts the different characters.
@@ -464,27 +512,35 @@ func runCovered(r []rune) int {
 }
 
 // weakByStructure says the folded password has too little in it to be a secret: fewer than minDistinct different
-// characters, one unit of at most maxPeriod characters repeated, or runs (see runCovered) that make up more than half of it.
+// characters, one unit repeated (repeatedUnit), the same word minRepeatedWord times or more, or runs (see runCovered) that
+// make up more than half of it.
 func weakByStructure(f string) bool {
 	r := []rune(f)
-	return distinct(r) < minDistinct || repeatedUnit(r) || 2*runCovered(r) > len(r)
+	ws, _ := words(f)
+	return distinct(r) < minDistinct || repeatedUnit(r) || repeatedWord(ws) || 2*runCovered(r) > len(r)
 }
 
-// commonPadded says the folded password is an entry of the list of common passwords, or a base word of one, with digits or
-// symbols around it, or one of them repeated ("password1234", "!!passwordpassword").
+// commonPadded says the folded password is an entry of the list of common passwords, or a base word of one (once, or the
+// same one repeated, with or without a separator), with at most maxPadding digits or symbols before it, after it and between
+// the copies ("password1234", "!!passwordpassword", "password password", "password1234password"). More padding than that
+// is not "a common password with something added" and is left to the other rules.
 func commonPadded(f string) bool {
 	if commonSet[f] {
 		return true
 	}
-	core := letterCore(f)
-	if core == "" {
+	ws, gap := words(f)
+	if len(ws) == 0 || gap > maxPadding {
 		return false
 	}
 	for unit := range commonBase {
-		if core == unit {
-			return true
+		all := true
+		for _, w := range ws {
+			if len(w)%len(unit) != 0 || strings.Repeat(unit, len(w)/len(unit)) != w {
+				all = false
+				break
+			}
 		}
-		if n := len(unit); len(core) > n && len(core)%n == 0 && strings.Repeat(unit, len(core)/n) == core {
+		if all {
 			return true
 		}
 	}

@@ -826,16 +826,35 @@ func TestRefundDoesNothingOnceTheWindowHasRolledOver(t *testing.T) {
 
 func TestLocalEndpointsAreNotClosedByTheListOfCommonPasswords(t *testing.T) {
 	e := newEnv(t, envOpts{})
+	// the embedded list alone: an invite, its setup with a passphrase and a second factor, and a later sign-in all work
+	tok := e.invite("dana")
 	b := e.browser(addrA)
-	for _, p := range []string{"/auth/local/login", "/auth/local/attempt", "/auth/local/reauth", "/auth/local/setup/open", "/auth/local/setup/totp", "/auth/local/setup/passkey", "/auth/local/setup/finish"} {
-		r := b.post(p, `{}`)
-		if r.Status == 503 || r.code() == "password_list_incomplete" {
-			t.Errorf("%s: %d %s", p, r.Status, r.Body)
+	if r := e.open(b, tok); r.Status != 200 {
+		t.Fatalf("open: %d %s", r.Status, r.Body)
+	}
+	totp, sec := e.enrolTOTP(b, tok)
+	if fin := b.post("/auth/local/setup/finish", map[string]any{"token": tok, "password": newPassword, "totp": totp}); fin.Status != 200 || fin.json()["signedIn"] != true {
+		t.Fatalf("finish: %d %s", fin.Status, fin.Body)
+	}
+	if a := e.account("dana"); a == nil || a.State != accounts.StateActive {
+		t.Fatalf("the account is not active: %+v", a)
+	}
+	dana := &person{name: "dana", secret: sec}
+	if r := e.login1(e.browser(addrB), dana, newPassword, e.code(dana)); r.Status != 200 {
+		t.Fatalf("sign-in: %d %s", r.Status, r.Body)
+	}
+	// the other commands that were closed answer as commands
+	env := e.svc.AdminEnv()
+	for _, req := range []AdminRequest{{Cmd: "invite", Username: "erin"}, {Cmd: "reset", Username: "dana", Scope: "all"}, {Cmd: "recover", Username: "dana"}} {
+		req.Operator = "ops"
+		if r := env.Do(req); !r.OK || r.Code == "password_list_incomplete" {
+			t.Errorf("%s: %+v", req.Cmd, r)
 		}
 	}
-	// the account commands open accounts with the embedded list alone
-	env := e.svc.AdminEnv()
-	if r := env.Do(AdminRequest{Cmd: "invite", Username: "dana", Operator: "ops"}); !r.OK {
-		t.Errorf("invite: %+v", r)
+	// and no endpoint answers 503 for the list
+	for _, p := range []string{"/auth/local/login", "/auth/local/attempt", "/auth/local/reauth", "/auth/local/setup/open", "/auth/local/setup/totp", "/auth/local/setup/passkey", "/auth/local/setup/finish"} {
+		if r := e.browser(addrA).post(p, `{}`); r.Status == 503 || r.code() == "password_list_incomplete" {
+			t.Errorf("%s: %d %s", p, r.Status, r.Body)
+		}
 	}
 }

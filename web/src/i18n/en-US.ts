@@ -92,8 +92,8 @@ const messages = {
         rules: {
           too_short: 'The password is too short.',
           too_long: 'The password is too long.',
-          common: 'This password is too common. Choose another.',
-          weak: 'This password is too easy to guess: avoid repeats, runs such as 123456 or qwerty, and a common password with digits added. Choose another.',
+          common: 'This password is too common, or is a common password with a few digits or symbols added. Choose another.',
+          weak: 'This password is too easy to guess: it has too few different characters, repeats itself, or is mostly a run such as 123456 or qwerty. Choose another.',
           contains_username: 'The password must not contain your username.',
           contains_host: 'The password must not contain the name of this site.',
         } as Record<string, string>,
