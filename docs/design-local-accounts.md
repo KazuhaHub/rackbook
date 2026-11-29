@@ -1624,7 +1624,11 @@ piece; its fix is not in a release yet.
   other byte; `SetStringList` does the lists. The result is parsed with `rackbook.yml`'s own loader and must say what was asked. The version is a hash of
   the settings. `internal/api/signin_admin.go` is the API (docs/api.md), `cmd/rackbook/signin_backend.go` gives it the account store, `secrets.enc` and the login.
 - **Secrets** (9.3) go through `accounts.Secrets.Apply`, one audited change each, with the issuer and client id the client secret is bound to. The
-  order of a save is the CAPTCHA secret, `rackbook.yml`, then the client secret. `GET` says only `has_captcha_secret`, `has_oidc_client_secret`, where
+  CAPTCHA secret is bound to its **provider** the same way: the console stores one per token provider (`captcha_secret:turnstile`, `:recaptcha`,
+  `:hcaptcha`), and the server uses a stored one only while its provider is the live one (the secret `rackbook accounts captcha-secret set` stores,
+  `captcha_secret`, belongs to no provider and is used for any). So entering the secret of a provider that is not in force yet, whether the save is a pull request
+  that is not merged or its push fails, cannot break the one that is. Enabling or switching to a token provider needs a secret stored for that provider, or
+  entered in the same save. The order of a save is the CAPTCHA secret, `rackbook.yml`, the audit event, then the client secret. `GET` says only `has_captcha_secret`, `has_oidc_client_secret`, where
   the secret in use comes from and whether the console may change it; the tests grep the API answers, the server's log, every file of the state
   directory (`secrets.enc` is ciphertext), the audit log and `rackbook.yml` for the values.
 - **`serve` uses them.** `login.Service` reads `auth.oidc` from the current `rackbook.yml` on every use (`sso.go`) and takes the client secret from the
@@ -1634,18 +1638,27 @@ piece; its fix is not in a release yet.
   The CAPTCHA secret and provider were already read per request: the page's switch takes effect at once (tested through `POST /auth/local/attempt`).
 - **Sessions of a changed provider end:** `readSession` compares the issuer, client id and identity claim the cookie carries with the current ones.
 - **Test sign-in** (`login/ssotrial.go`): the same authorization-code flow and redirect URI with a provider built from the unsaved settings, bound to the
-  administrator who started it; it ends in a result (`Trial`) and never in a session. A save that changes who may sign in through SSO with no local
-  administrator needs a test that succeeded, as an administrator, with settings of the same fingerprint (`config.OIDC.Fingerprint`).
+  administrator who started it; it ends in a result (`Trial`) and never in a session. Its callback is let through while SSO is off (a first setup, a missing
+  secret, a secret bound to another provider: the cases a test is for); any other callback is `404 sso_off` then. A save that changes who may sign in through
+  SSO (or sets a new client secret) with no local administrator needs a test that succeeded, as an administrator, with the same settings **and the same client
+  secret**: the fingerprint is `config.OIDC.Fingerprint()` plus a keyed hash (HMAC under the session key) of the secret, never the secret. A test's provider is
+  fetched through a client that refuses to connect to loopback, link-local, private and unique-local addresses, checked when the connection is made (so a name
+  that resolves there, or a rebinding, is refused too; `Options.TrialAllowPrivate` lifts it for tests). The limit of eight tests is taken under the lock.
 - **Audit.** `settings_changed` once per area after the commit (`RecordSync`), `settings_secret_set` and `settings_secret_cleared`, `settings_problem`
   (`oidc_secret_binding`, `oidc_pin_mismatch` from `login.Service.PollSSO`; `sso_only_without_local_admin` as before). `signinedit.Watcher` writes
-  `settings_changed` with `cause: config` (and the commit) for a change that a pull brought in, including `trusted_issuers`.
+  `settings_changed` with `cause: config` (and the commit) for a change that a pull brought in, including `trusted_issuers`; a save of the console runs inside
+  the watcher's lock (`Do`) and what else differs afterwards (a push the write fetched on its way) is recorded the same way, not taken as seen. The check of single
+  sign-on that writes `settings_problem` runs under the same lock, so it never sees a commit whose secret is not stored yet.
 - **Banners:** `GET /api/admin/signin/banners` lists the `settings_problem` codes that hold, the CAPTCHA outage (`Service.CaptchaOutage()`) and an audit log that
   cannot be written; the page shows them on both tabs and the layout shows them to administrators.
 
 **Where it differs from, or fills in, the text above:**
 
 - **No `ssog` field in the cookie.** The session already carries the issuer, the client id and the identity claim (`Iss`, `Cli`, `Clm`), which is what the
-  generation of 6 hashes; `readSession` compares the three. A cookie that lacks `Cli` or `Clm` is compared on the issuer alone, as before.
+  generation of 6 hashes; `readSession` compares the three. A cookie that lacks `Cli` or `Clm` (made before they were kept) is of an unknown generation and
+  ends with the first start of this version, once; it cannot be told from one that a change of client id should have ended.
+- **One snapshot per callback.** The callback reads the state of single sign-on once (`ssoState`); the exchange, the claims, the tenants and the `Iss`/`Cli`
+  stamp of the session all come from it, so a change of provider during the exchange cannot mix two providers; the session is then of the old generation and ends.
 - **`RACKBOOK_OIDC_CLIENT_SECRET` needs both pins** (9.3), so existing deployments that set only the secret stop at start with a message that names the two values
   to add. A `rackbook.yml` with no `auth.oidc` while the pins are set differs from them and is refused.
 - **A server with local accounts starts without a client secret** (it used to refuse): single sign-on is then "not configured" (2.1), with a warning at start and
@@ -1658,7 +1671,9 @@ piece; its fix is not in a release yet.
   also when the secret of a provider in use is cleared; `secrets_unavailable` without the state key. A pull request still sets a secret at once (the CAPTCHA
   secret is harmless until the file enables it, and the client secret is for the provider in force).
 - **`settings_changed` is written after the commit**, not before, because a commit cannot be audited first; the page checks that the log is writable before it starts
-  and, if the line cannot be written after, answers `503 audit_unavailable` with `committed: true`. A pull request writes none when it is opened; the pull that brings it in
+  and, if the line cannot be written after, answers `503 audit_unavailable` with `committed: true`. The event is written before the client secret is stored; if that
+  fails the answer is `500 secret_failed` with `committed: true` and the commit, and the secret is entered again (SSO is off with a binding banner until then).
+  Whether a save is a pull request is decided when the plan is made under the write lock (`write.mode` of the tip), not by what the caller read earlier. A pull request writes none when it is opened; the pull that brings it in
   writes it with `cause: config`, at the next poll (every five seconds): changes within one interval are one event, and changes made while the server was stopped are
   not reported (the settings at start are the baseline). A deployment with no audit log can still edit the file.
 - **`settings_problem` banners and events cover the three codes of 10 only.** That SSO is off because the secret is missing or `auth.oidc` is invalid shows as

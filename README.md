@@ -1032,7 +1032,7 @@ lives in the data repository, which other people can edit. So a secret never tra
 **Upgrade note.** A deployment that sets only `RACKBOOK_OIDC_CLIENT_SECRET` no longer starts: add `RACKBOOK_OIDC_ISSUER` and
 `RACKBOOK_OIDC_CLIENT_ID`, with the values of `auth.oidc.issuer` and `auth.oidc.client_id` in `rackbook.yml`, in the same change
 that brings this version (the start-up error names the two values). The console's SSO fields are read from `rackbook.yml` on every use, so
-changing them no longer needs a restart.
+changing them no longer needs a restart. SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
 
 `--auth`, `RACKBOOK_AUTH` and the other flags still override the file, so v0.1
 deployments keep working unchanged. `--base-url` is required and must be
@@ -1485,10 +1485,15 @@ use comes from. *Change* takes a new value, a blank field keeps what is stored, 
 never logged, never in an audit event (`settings_secret_set` and `settings_secret_cleared` name it) and never written to `rackbook.yml`.
 An environment secret shows as "set by the deployment", with no *Change* and no *Clear*.
 
+The CAPTCHA secret is stored per token provider and used only while that provider is the live one, so entering the secret of the provider
+you are switching to cannot break the one in force (while a pull request waits, or if a push fails).
+
 **Test sign-in** signs the administrator in at the provider with the settings on the page, saved or not, through the same redirect URI
 (`<base-url>/auth/oidc/callback`), and ends in a result (who signed in, with which role, whether they are an administrator) and never in a session:
 nothing live changes, whether it succeeds or fails. The client secret of a test is the one typed for it, or the one in use when the issuer and
-client id are the ones it is for. A test lives ten minutes in memory.
+client id are the ones it is for. It also works while SSO is off (a first setup, a missing or misbound secret), vouches for the settings **with the secret it was made with**
+(a save that changes who may sign in, or the secret, with no local administrator needs a test for exactly that), and its provider's URLs must not
+resolve to loopback, link-local or private addresses. A test lives ten minutes in memory.
 
 **Banners** tell administrators, until they are resolved: `sso_only_without_local_admin` (sso_only is on and no local administrator exists, so
 it is treated as off), `oidc_secret_binding` and `oidc_pin_mismatch` (SSO is off), a CAPTCHA provider outage, and an audit log that cannot be
