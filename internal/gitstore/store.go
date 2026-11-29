@@ -36,6 +36,10 @@ type Options struct {
 	PullInterval time.Duration // 0 = no periodic pull from Run
 	Via          string        // product name in the Edited-via trailer, default "rackbook"
 	Runner       Runner        // runs git; nil = the real git
+	// ConfigCheck is an extra rule a loaded rackbook.yml must pass, from the deployment (the pins of the OIDC provider,
+	// docs/design-local-accounts.md 9.3). A config that fails it is refused like one that does not load: the last good one
+	// stays, and writes pause. nil = none.
+	ConfigCheck func(*config.Config) error
 
 	// GitHubApp, when set, replaces SSH deploy keys and RACKBOOK_GITHUB_TOKEN:
 	// git talks https with installation tokens narrowed to this repository
@@ -126,6 +130,11 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 	cfg, err := config.Load(o.ConfigPath)
 	if err != nil {
 		return nil, err
+	}
+	if o.ConfigCheck != nil {
+		if err := o.ConfigCheck(cfg); err != nil {
+			return nil, err
+		}
 	}
 	s := &Store{opts: o, log: o.Logger, http: o.HTTPClient, token: o.GitHubToken, app: o.GitHubApp, via: o.Via}
 	if s.log == nil {
@@ -218,6 +227,9 @@ func (s *Store) Config() *config.Config { return s.Ledger().Config }
 // previous ledger stays in place.
 func (s *Store) reload() error {
 	cfg, err := config.Load(s.opts.ConfigPath)
+	if err == nil && s.opts.ConfigCheck != nil {
+		err = s.opts.ConfigCheck(cfg)
+	}
 	if err != nil {
 		msg := err.Error()
 		if old := s.cfgErr.Swap(&msg); old == nil || *old != msg {
@@ -747,4 +759,16 @@ func (s *Store) gitLog(ctx context.Context, tip string, limit int, record string
 		}
 	}
 	return commits, nil
+}
+
+// HeadCommit is the commit the clone is at, or "" without Git or when it cannot be read.
+func (s *Store) HeadCommit(ctx context.Context) string {
+	if !s.git {
+		return ""
+	}
+	h, err := s.repo.Head(ctx)
+	if err != nil {
+		return ""
+	}
+	return h
 }

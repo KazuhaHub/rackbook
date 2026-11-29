@@ -614,11 +614,17 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 	for _, c := range []struct{ name, path, body string }{
 		{"a token", "/api/admin/tokens", `{"name":"stale","scope":"read"}`},
 		{"the roles", "/api/admin/roles", `{"version":"x","roles":{"admin":[],"editor":[],"viewer":[]},"auditors":[]}`},
+		{"the sign-in settings", "/api/admin/signin", `{"version":"x"}`},
+		{"a test sign-in", "/api/admin/signin/sso/test", `{}`},
 	} {
 		r := b.postJSON(c.path, c.body)
 		if r.StatusCode != 403 || !strings.Contains(r.Body, `"reauth_required"`) || !strings.Contains(r.Body, `"reauth":"/auth/local/reauth?return=`) {
 			t.Errorf("%s: %d %s", c.name, r.StatusCode, r.Body)
 		}
+	}
+	// looking at what a save would do changes nothing, and needs no fresh authentication
+	if r := b.postJSON("/api/admin/signin/preview", `{"version":"x"}`); r.StatusCode == 403 {
+		t.Errorf("a preview asked for a re-authentication: %s", r.Body)
 	}
 	// a re-authentication (a new cookie with the time of the full authentication) makes them work again
 	b2 := e.localBrowser("alice")

@@ -77,6 +77,12 @@ func (s *Service) captchaSecret() (accounts.Secret, bool) {
 	return "", false
 }
 
+// HasCaptchaSecret says a CAPTCHA secret is in use, from the environment or from secrets.enc.
+func (s *Service) HasCaptchaSecret() bool {
+	_, ok := s.captchaSecret()
+	return ok
+}
+
 // CaptchaEnvSecretSet says RACKBOOK_CAPTCHA_SECRET is set: the console and the command line then cannot change the secret.
 func (s *Service) CaptchaEnvSecretSet() bool {
 	return strings.TrimSpace(string(s.o.EnvCaptchaSecret)) != ""

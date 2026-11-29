@@ -52,10 +52,15 @@ type Options struct {
 	// Config returns the current rackbook.yml, which changes when the data
 	// repository is pulled. It supplies the sign-in label and branding; nil
 	// = use Login and no branding.
-	Config         func() *config.Config
-	BaseURL        string // public https URL of the console (required)
-	Key            []byte // session signing key, 32 or more bytes
-	ClientSecret   string // RACKBOOK_OIDC_CLIENT_SECRET
+	Config       func() *config.Config
+	BaseURL      string // public https URL of the console (required)
+	Key          []byte // session signing key, 32 or more bytes
+	ClientSecret string // RACKBOOK_OIDC_CLIENT_SECRET; when set it wins over a secret stored in the console (design-local-accounts.md, 9.3)
+	// Secrets is where the console-set client secret is kept (secrets.enc), bound to its issuer and client id; nil = none.
+	Secrets SSOSecrets
+	// Pins are RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: when set, the issuer and client id of rackbook.yml must be exactly
+	// these, and the console does not edit them (9.3).
+	Pins           Pins
 	CAFile         string // extra root CAs for the IdP (private CA); optional
 	HTTPClient     *http.Client
 	Prefs          *prefs.Store   // per-person preferences (the language); nil = in memory only
@@ -99,14 +104,18 @@ type Service struct {
 	redirect       string
 	client         *http.Client
 	authn          *auth.Authenticator
-	// sso says single sign-on is configured (auth.oidc has an issuer). Without it the service is
-	// local accounts alone: no OIDC provider, and /auth/oidc/* answers 404.
-	sso bool
+	// whether single sign-on is on is read from the current rackbook.yml and the secrets on every use (sso.go): without it
+	// the service is local accounts alone, no OIDC provider, and /auth/oidc/* answers 404.
 
 	pmu     sync.Mutex
 	prov    *authoidc.Provider
+	provKey string // what prov was built for
 	provErr error
 	provTry time.Time
+
+	tests    *ssoTrials // test sign-ins of unsaved SSO settings (ssotrial.go)
+	probMu   sync.Mutex
+	probSeen string // the last problem code of SSO that was reported
 
 	limitMu    sync.Mutex
 	limitCache map[string]limitEntry // claimsLimited, per session, claims and config generation
@@ -138,7 +147,7 @@ func New(o Options) (*Service, error) {
 	if err != nil || base.Scheme != "https" || base.Host == "" || (base.Path != "" && base.Path != "/") || base.RawQuery != "" || base.Fragment != "" {
 		return nil, fmt.Errorf("--base-url must be the https origin of the console (e.g. https://ledger.example.com) for --auth oidc, got %q", o.BaseURL)
 	}
-	s := &Service{o: o, log: o.Logger, now: o.Now, base: &url.URL{Scheme: "https", Host: base.Host}, sso: sso}
+	s := &Service{o: o, log: o.Logger, now: o.Now, base: &url.URL{Scheme: "https", Host: base.Host}}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -155,6 +164,7 @@ func New(o Options) (*Service, error) {
 	s.idle, s.absolute = o.Login.Session.IdleOrDefault(), o.Login.Session.AbsoluteOrDefault()
 	s.claimsAbsolute = o.Login.Session.ClaimsAbsoluteOrDefault()
 	s.pending = newPendingStore(s.now)
+	s.tests = &ssoTrials{m: map[string]*trial{}}
 	s.users = newUserRegistry()
 	if s.o.Prefs == nil {
 		s.o.Prefs = &prefs.Store{}
@@ -203,36 +213,41 @@ func (s *Service) Bind(a *auth.Authenticator) { s.authn = a }
 // Warm tries OIDC discovery now and logs the result, so a wrong issuer shows
 // up at startup. It never fails the server.
 func (s *Service) Warm() {
-	if !s.sso {
+	st := s.ssoState()
+	if !st.Active {
 		return
 	}
 	if _, err := s.provider(); err != nil {
-		s.log.Warn("OIDC discovery failed; will retry on the next login", "issuer", s.o.Login.OIDC.Issuer, "err", err)
+		s.log.Warn("OIDC discovery failed; will retry on the next login", "issuer", st.OIDC.Issuer, "err", err)
 		return
 	}
-	s.log.Info("OIDC discovery ok", "issuer", s.o.Login.OIDC.Issuer)
+	s.log.Info("OIDC discovery ok", "issuer", st.OIDC.Issuer)
 }
 
+// provider is the OIDC provider of the settings in force. It is built on first use and again when the issuer, the client id,
+// the scopes or the secret change, so that a change made in the console takes effect at once.
 func (s *Service) provider() (*authoidc.Provider, error) {
-	if !s.sso {
+	st := s.ssoState()
+	if !st.Active {
 		return nil, errNoSSO
 	}
+	key := st.providerKey()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	if s.prov != nil {
+	if s.prov != nil && s.provKey == key {
 		return s.prov, nil
 	}
-	if s.provErr != nil && s.now().Sub(s.provTry) < 5*time.Second {
+	if s.provErr != nil && s.provKey == key && s.now().Sub(s.provTry) < 5*time.Second {
 		return nil, s.provErr
 	}
-	c := s.o.Login.OIDC
+	c := st.OIDC
 	p, err := authoidc.New(s.o.Context, authoidc.Config{
-		IssuerURL: c.Issuer, ClientID: c.ClientID, ClientSecret: s.o.ClientSecret,
+		IssuerURL: c.Issuer, ClientID: c.ClientID, ClientSecret: st.secret,
 		RedirectURL: s.redirect, Scopes: c.Scopes, HTTPClient: s.client,
 	})
-	s.provTry = s.now()
+	s.provTry, s.provKey = s.now(), key
 	if err != nil {
-		s.provErr = err
+		s.prov, s.provErr = nil, err
 		return nil, err
 	}
 	s.prov, s.provErr = p, nil
@@ -246,6 +261,7 @@ func (s *Service) Mount(mux routes.Mux, static http.Handler) {
 	mux.HandleFunc("GET /auth/config", s.publicConfig)
 	mux.HandleFunc("GET /auth/oidc/start", s.oidcStart)
 	mux.HandleFunc("GET /auth/oidc/callback", s.oidcCallback)
+	mux.HandleFunc("GET /auth/oidc/test/start", s.trialStart)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	if s.pk != nil {
 		mux.HandleFunc("POST /auth/passkey/begin", s.pk.loginBegin)
@@ -318,8 +334,9 @@ func (s *Service) readSession(r *http.Request) (session, error) {
 	if err := sess.check(s.now(), s.idle, s.limitOf(sess)); err != nil {
 		return session{}, err
 	}
-	if sess.Method == auth.MethodOIDC && sess.Iss != s.o.Login.OIDC.Issuer {
-		// The issuer changed (or the cookie predates the check): log in again.
+	if sess.Method == auth.MethodOIDC && !s.sameSSOGeneration(sess) {
+		// The issuer, the client id or the identity claim changed (the settings generation of 6; or the cookie predates the
+		// check): log in again.
 		return session{}, errExpired
 	}
 	if sess.Method == auth.MethodPasskey {
@@ -425,8 +442,9 @@ func (s *Service) issue(w http.ResponseWriter, id *auth.Identity, method, cred s
 	sess := session{ID: id.ID, Name: id.Name, Method: method, Issued: now, Seen: now, Cred: cred}
 	if method == auth.MethodOIDC {
 		sess.OIDCAt = now
-		sess.Iss = s.o.Login.OIDC.Issuer
-		sess.Cli = s.o.Login.OIDC.ClientID
+		oc := s.oidcSettings()
+		sess.Iss = oc.Issuer
+		sess.Cli = oc.ClientID
 		sess.Clm, sess.Tid = id.OIDCClaim, id.OIDCTenant
 		// already bounded at sign-in; bounding again keeps the cookie small whatever the caller passes
 		sess.Groups, _ = boundGroups(id.Groups)
@@ -568,9 +586,10 @@ func (s *Service) signIn() config.SignInSettings {
 
 func (s *Service) loginPage(w http.ResponseWriter, r *http.Request, static http.Handler) {
 	code := r.URL.Query().Get("error")
+	sso := s.ssoOn()
 	// sso_redirect goes straight to the provider; ?local=1 shows the form (the way in for administrators when the
 	// provider breaks), and so does any error, so that a failed redirect cannot loop.
-	if code == "" && r.URL.Query().Get("local") != "1" && s.sso && s.signIn().PageMode(s.sso) == config.LoginSSORedirect {
+	if code == "" && r.URL.Query().Get("local") != "1" && sso && s.signIn().PageMode(sso) == config.LoginSSORedirect {
 		if _, err := s.readSession(r); err != nil {
 			to := "/auth/oidc/start"
 			if ret := SafeReturn(r.URL.Query().Get("return")); ret != "/" {
@@ -601,8 +620,9 @@ func (s *Service) loginPage(w http.ResponseWriter, r *http.Request, static http.
 }
 
 func (s *Service) publicConfig(w http.ResponseWriter, r *http.Request) {
+	sso := s.ssoOn()
 	label, name, logo, def := s.o.Login.OIDC.Label, "", false, locale.Default
-	mode := s.signIn().PageMode(s.sso)
+	mode := s.signIn().PageMode(sso)
 	if s.o.Config != nil {
 		cfg := s.o.Config()
 		label, name, logo, def = cfg.Auth.OIDC.Label, cfg.Branding.Name, cfg.BrandLogo() != nil, cfg.DefaultLocale()
@@ -610,7 +630,7 @@ func (s *Service) publicConfig(w http.ResponseWriter, r *http.Request) {
 	// The answer depends on the browser's language, so no cache may reuse it.
 	w.Header().Add("Vary", "Accept-Language")
 	out := map[string]any{
-		"oidc": s.sso, "provider": "oidc", "passkeys": s.pk != nil,
+		"oidc": sso, "provider": "oidc", "passkeys": s.pk != nil,
 		// the sign-in page is shaped by the mode (sso_only is the endpoint's business, not the page's);
 		// local says the local sign-in is offered at all (a state key and a state directory)
 		"mode": mode, "local": s.o.Local != nil,

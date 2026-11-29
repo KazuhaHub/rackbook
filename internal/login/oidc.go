@@ -13,6 +13,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/clientip"
+	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/roles"
 )
 
@@ -25,7 +26,7 @@ func (s *Service) loginFail(w http.ResponseWriter, r *http.Request, code, ret st
 // oidcStart begins the authorization-code flow: it stores the protocol state
 // in memory, binds it to this browser with a cookie, and redirects to the IdP.
 func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
-	if !s.sso {
+	if !s.ssoOn() {
 		writeErr(w, http.StatusNotFound, "sso_off", "single sign-on is not configured")
 		return
 	}
@@ -81,7 +82,7 @@ func oneParam(q url.Values, k string) (string, bool) {
 //  6. a role is required (else 403, logged);
 //  7. the session is issued and the browser goes to the stored return path.
 func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	if !s.sso {
+	if !s.ssoOn() {
 		writeErr(w, http.StatusNotFound, "sso_off", "single sign-on is not configured")
 		return
 	}
@@ -104,8 +105,15 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		// The IdP echoes state: only the matching browser's pending login is
 		// dropped, so a forged link cannot cancel someone else's login.
 		if bindID != "" && state != "" {
-			if _, res := s.pending.take(bindID, state); res != takeBinding {
+			e, res := s.pending.take(bindID, state)
+			if res != takeBinding {
 				clearCookie(w, LoginCookie)
+			}
+			if res == takeOK && e.test != "" {
+				// the provider refused a test sign-in: that is its result
+				s.tests.fail(e.test, "idp_error")
+				http.Redirect(w, r, s.trialPage(e.test, ""), http.StatusSeeOther)
+				return
 			}
 		}
 		s.log.Warn("login failed at the IdP", "error", sanitizeLog(idpErr), "remote", r.RemoteAddr)
@@ -136,6 +144,10 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearCookie(w, LoginCookie) // single use
+	if entry.test != "" {
+		s.trialCallback(w, r, entry, state, code)
+		return
+	}
 	p, err := s.provider()
 	if err != nil {
 		s.log.Error("OIDC provider unavailable", "err", err)
@@ -155,7 +167,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginFail(w, r, "claims", entry.ret)
 		return
 	}
-	if allowed := s.o.Login.OIDC.AllowedTenants; len(allowed) > 0 && !tenantAllowed(allowed, tid) {
+	if allowed := s.oidcSettings().AllowedTenants; len(allowed) > 0 && !tenantAllowed(allowed, tid) {
 		s.log.Warn("login refused: tenant not allowed", "identity", id.ID, "tid", sanitizeLog(tid))
 		s.record(r, audit.Event{Event: "login_refused", Reason: "tenant", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
 		s.loginFail(w, r, "tenant", entry.ret)
@@ -206,7 +218,7 @@ const SubjectPrefix = "oidc:"
 
 // identityFromSubject names the login by the ID token's sub, which the
 // verified token binds to this issuer.
-func (s *Service) identityFromSubject(claims map[string]json.RawMessage, str func(string, bool) (string, error)) (*auth.Identity, string, overage, error) {
+func (s *Service) identityFromSubject(claims map[string]json.RawMessage, str func(string, bool) (string, error), oc config.OIDC) (*auth.Identity, string, overage, error) {
 	sub, err := str("sub", true)
 	if err != nil {
 		return nil, "", overage{}, err
@@ -215,7 +227,7 @@ func (s *Service) identityFromSubject(claims map[string]json.RawMessage, str fun
 	if sub == "" || len(sub) > 255 || !utf8.ValidString(sub) || strings.ContainsFunc(sub, func(r rune) bool { return r <= 0x20 || r == 0x7f || r == '<' || r == '>' }) {
 		return nil, "", overage{}, errors.New("claim sub is empty or not usable as an identity")
 	}
-	_, nameClaim := s.o.Login.OIDC.ClaimsOrDefault()
+	_, nameClaim := oc.ClaimsOrDefault()
 	name, err := str(nameClaim, false)
 	if err != nil {
 		return nil, "", overage{}, err
@@ -232,11 +244,17 @@ func (s *Service) identityFromSubject(claims map[string]json.RawMessage, str fun
 // identityFromClaims decodes the verified ID token's claims with an explicit
 // schema: the identity and name claims must be JSON strings.
 func (s *Service) identityFromClaims(a *authoidc.Assertion) (*auth.Identity, string, overage, error) {
+	return s.identityFromClaimsWith(a, s.oidcSettings())
+}
+
+// identityFromClaimsWith is identityFromClaims under the given OIDC settings: the settings in force, or those of a test
+// sign-in that has not been saved.
+func (s *Service) identityFromClaimsWith(a *authoidc.Assertion, oc config.OIDC) (*auth.Identity, string, overage, error) {
 	var claims map[string]json.RawMessage
 	if err := a.Claims(&claims); err != nil {
 		return nil, "", overage{}, errors.New("claims are not a JSON object")
 	}
-	idClaim, nameClaim := s.o.Login.OIDC.ClaimsOrDefault()
+	idClaim, nameClaim := oc.ClaimsOrDefault()
 	str := func(k string, required bool) (string, error) {
 		raw, ok := claims[k]
 		if !ok {
@@ -251,8 +269,8 @@ func (s *Service) identityFromClaims(a *authoidc.Assertion) (*auth.Identity, str
 		}
 		return v, nil
 	}
-	if s.o.Login.OIDC.BySubject() {
-		return s.identityFromSubject(claims, str)
+	if oc.BySubject() {
+		return s.identityFromSubject(claims, str, oc)
 	}
 	ident, err := str(idClaim, true)
 	if err != nil {

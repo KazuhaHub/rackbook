@@ -43,6 +43,9 @@ type Options struct {
 	Trusted []netip.Prefix
 	// SSO says single sign-on is configured and enabled (never "healthy", 2.1).
 	SSO bool
+	// SSOFunc, when set, is asked instead of SSO each time: the settings and the secrets that make single sign-on usable change
+	// in the console and by a pull, so the server does not fix the answer at start.
+	SSOFunc func() bool
 	// IsAdmin says whether the local account holds the admin role now; nil = nobody does.
 	IsAdmin func(username string) bool
 	// Hasher runs argon2id; nil = the server's (three slots, 64 MiB).
@@ -292,7 +295,7 @@ func (s *Service) settings() config.SignInSettings { return s.o.Config().Auth.Si
 // it is on but no local administrator with a password and a second factor does, it is treated as off and a
 // settings_problem is written once (2.1): the break-glass path must never be lost to a push.
 func (s *Service) ssoOnly(set config.SignInSettings) bool {
-	if !set.SSOOnlyConfigured(s.o.SSO) {
+	if !set.SSOOnlyConfigured(s.sso()) {
 		s.setProblem(false)
 		return false
 	}
@@ -302,6 +305,23 @@ func (s *Service) ssoOnly(set config.SignInSettings) bool {
 	}
 	s.setProblem(true)
 	return false
+}
+
+// sso says single sign-on is configured and enabled now.
+func (s *Service) sso() bool {
+	if s.o.SSOFunc != nil {
+		return s.o.SSOFunc()
+	}
+	return s.o.SSO
+}
+
+// Problems lists the settings_problem codes of the local-account settings that hold now, for the administrators' banner: until
+// they are resolved they stay. It reads memory only.
+func (s *Service) Problems() []string {
+	if s.settings().SSOOnlyConfigured(s.sso()) && !s.localAdminExists() {
+		return []string{"sso_only_without_local_admin"}
+	}
+	return nil
 }
 
 func (s *Service) setProblem(on bool) {
