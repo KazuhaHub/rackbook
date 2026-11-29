@@ -372,22 +372,10 @@ func (s *Service) answerCaptcha(w http.ResponseWriter, f facts, a *capAnswer) {
 	fail(w, a.status, a.code, a.msg)
 }
 
-// recordCaptcha counts a captcha_failed event and writes it in full when it is the first of its account in the bucket this
-// minute (10); the rest is one summary.
+// recordCaptcha counts a refused CAPTCHA for the summary of the interval. It looks nothing up and writes nothing: the name typed is in
+// no record, and a refusal does no I/O (8.8).
 func (s *Service) recordCaptcha(f facts, a *capAnswer) {
-	ident := ""
-	if f.name != "" {
-		if acct := s.store.Lookup(f.name); acct != nil {
-			ident = "local:" + f.name
-		}
-	}
-	if s.capFailed.Note(s.now(), f.bucket, f.addr, ident, a.reason) {
-		e := audit.Event{Event: "captcha_failed", Method: "local", Reason: a.reason, Addr: f.addr, Identity: ident}
-		if len(a.detail) > 0 {
-			e.Detail = append([]string(nil), a.detail...)
-		}
-		s.o.Audit.Record(e)
-	}
+	s.capFailed.Note(s.now(), f.bucket, f.addr, a.reason)
 }
 
 // ---- images

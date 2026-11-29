@@ -421,7 +421,9 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 				var held bool
 				if res, held = s.reserveTOTP(a.Username, res, set); !held {
 					s.store.ProbeTOTP(a.Username, p.Code, now)
-				} else if passed = s.store.UseTOTP(a.Username, p.Code, now, nil) == nil; !passed {
+				} else if step, err := s.store.CheckTOTP(a.Username, p.Code, now); err == nil {
+					passed, su.ProofStep = true, step // recorded in the change that completes the setup, atomically with its replay check
+				} else {
 					tried = true
 				}
 			case len(p.Passkey) > 0:
@@ -488,6 +490,11 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, accounts.ErrAuditUnavailable), errors.Is(err, accounts.ErrStoreFailed):
 			fail(w, http.StatusServiceUnavailable, "audit_unavailable", msgAuditDown)
+		case errors.Is(err, accounts.ErrBadCode): // the code was used between its check and this write
+			f.codeWrong = true
+			reply(w, http.StatusUnauthorized, map[string]string{"error": "sign_in_failed", "message": msgFailed})
+			finished = true
+			s.afterFailure(f, set, tk, res)
 		case errors.Is(err, accounts.ErrNeedsFactor):
 			fail(w, http.StatusUnprocessableEntity, "factor_required", "A second factor is required: an authenticator app or a passkey.")
 		default:
@@ -546,9 +553,7 @@ func (s *Service) signedInAfterSetup(w http.ResponseWriter, r *http.Request, f f
 		x.LastLogin = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
 		withGoodBucket(x, f.bucket, now)
 		return nil
-	}); err == nil {
-		s.goodNets.Add(f.bucket, now)
-	} else {
+	}); err != nil {
 		// the setup is done and audited; only the sign-in could not be written: ask the person to sign in
 		s.log.Error("the login after setup could not be written", "err", err)
 		reply(w, http.StatusOK, map[string]any{"ok": true, "signedIn": false, "reason": "sign_in"})

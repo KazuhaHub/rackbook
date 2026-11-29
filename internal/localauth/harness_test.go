@@ -61,6 +61,8 @@ type env struct {
 	mu     sync.Mutex
 	sleeps []time.Duration
 	rev    *fakeRevoker
+	opsMu  sync.Mutex
+	ops    []string // the write operations of the audit log and the account store, in order (Meter of both)
 }
 
 type envOpts struct {
@@ -82,12 +84,12 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.clk.t.Store(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC).Unix())
 	e.setAuth(o)
 	pin := accounts.NewPin(e.dir, k)
-	e.log, err = audit.Open(e.dir+"/audit", audit.Options{Now: e.clk.Now, Pin: pin, Addr: audit.AddrFull})
+	e.log, err = audit.Open(e.dir+"/audit", audit.Options{Now: e.clk.Now, Pin: pin, Addr: audit.AddrFull, Meter: e.meter})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.log.Close)
-	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now, SlowWrite: o.slowWrite})
+	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now, SlowWrite: o.slowWrite, Meter: e.meter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +109,8 @@ func newEnv(t *testing.T, o envOpts) *env {
 	e.login.Bind(e.authn)
 	so := Options{
 		StateDir: e.dir, Store: e.store, Key: k, Audit: e.log, Login: e.login, Config: e.cfg.Load, BaseURL: testBase, SSO: o.sso, Now: e.clk.Now,
-		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1),
-		Sleep:  func(d time.Duration) { e.mu.Lock(); e.sleeps = append(e.sleeps, d); e.mu.Unlock() },
+		Hasher: accounts.NewHasherCost(accounts.NewSlots(3, 5*time.Second), 64, 1, 1), SkipTicker: true,
+		Sleep: func(d time.Duration) { e.mu.Lock(); e.sleeps = append(e.sleeps, d); e.mu.Unlock() },
 		IsAdmin: func(u string) bool {
 			return e.authn.Evaluate(&auth.Identity{ID: "local:" + u, Method: auth.MethodLocal}).EffectiveRole() == roles.Admin
 		},
@@ -273,6 +275,9 @@ func (e *env) addAccount(name string) *person {
 
 func (e *env) events(name string) []audit.Event {
 	e.t.Helper()
+	if e.svc != nil {
+		e.svc.Tick() // what the interval has to say goes out at the tick
+	}
 	var out []audit.Event
 	if err := e.log.EachEvent("", func(ev audit.Event, _ string) bool {
 		if name == "" || ev.Event == name {
@@ -285,7 +290,8 @@ func (e *env) events(name string) []audit.Event {
 	return out
 }
 
-func (e *env) account(name string) *accounts.Account { return e.store.Lookup(name) }
+// account is the account as the sign-in sees it: the committed account with the failure counters of its cell.
+func (e *env) account(name string) *accounts.Account { return e.svc.account(name) }
 
 func (e *env) login1(b *browser, p *person, password, code string) resp {
 	e.t.Helper()
@@ -299,8 +305,6 @@ var (
 )
 
 var _ = netip.Prefix{}
-
-type auditEvent = audit.Event
 
 func chmod(path string, mode os.FileMode) error { return os.Chmod(path, mode) }
 
@@ -396,4 +400,20 @@ func bigList() *accounts.CommonList {
 		extra[i] = fmt.Sprintf("filler-common-password-%d", i)
 	}
 	return accounts.NewCommonList(extra...)
+}
+
+// meter records one write operation of the audit log or of the account store.
+func (e *env) meter(op string) {
+	e.opsMu.Lock()
+	e.ops = append(e.ops, op)
+	e.opsMu.Unlock()
+}
+
+// trace returns the operations since the last call, and forgets them.
+func (e *env) trace() []string {
+	e.opsMu.Lock()
+	defer e.opsMu.Unlock()
+	out := e.ops
+	e.ops = nil
+	return out
 }

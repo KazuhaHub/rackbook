@@ -156,7 +156,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	if len(in.Passkey) > 0 && in.Attempt != "" {
 		pkOwner, _ = s.pk.VerifyAssertion(ctx, in.Attempt, in.Passkey, false)
 	}
-	acct := s.store.Lookup(name)
+	acct := s.account(name)
 	f.acct = acct
 	passkeyOK := pkOwner != "" && pkOwner == name && acct != nil && acct.Live()
 
@@ -185,7 +185,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	case !passkeyOK && chk.Locked:
 		s.refuseEarly(w, f, "locked")
 		return
-	case !passkeyOK && acct != nil && hasAccountLock(acct, now): // the lock of an account is in the store too, and outlives a restart
+	case !passkeyOK && acct != nil && hasAccountLock(acct, now): // the lock of an account is in its cell, and reaches the store at the tick
 		s.refuseEarly(w, f, "locked")
 		return
 	}
@@ -288,12 +288,10 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		// what was decided at the reservation is decided again here, on the committed state of this very write: an account that
 		// became restricted, passkey-only or out of second-factor attempts while this attempt was running is refused,
 		// whatever was computed
-		if a == nil || !a.Live() || !s.mayCommit(a, factor == "passkey", bucket, set, now, factor) {
+		if a == nil || !a.Live() || !s.mayCommit(name, a, factor == "passkey", bucket, set, now, factor) {
 			return errNotLive
 		}
-		a.ConsecutiveFailures, a.TOTPFailures, a.PasskeyPathFailures, a.ReauthFailures = 0, 0, 0, 0
-		a.TOTPWindowStart, a.PasskeyWindowStart = time.Time{}, time.Time{}
-		a.Locks = nil
+		a.ResetFailures() // zeroes the counters and raises the epoch: the account's cell is zeroed in this very write, under the writer
 		if a.State == accounts.StateRestricted || a.State == accounts.StatePasskeyOnly {
 			a.State = accounts.StateActive
 		}
@@ -317,7 +315,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		s.counterError(w, f, err)
 		return
 	}
-	s.goodNets.Add(bucket, now)
 	s.tables.Refund(tk)
 	res.release()
 	finished = true
@@ -334,24 +331,33 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 
 // mayCommit is the check of a success inside its counter write (8.4): the account's state, the known networks and the
 // second-factor limits, on the committed state.
-func (s *Service) mayCommit(a *accounts.Account, viaPasskey bool, bucket string, set config.SignInSettings, now time.Time, factor string) bool {
-	switch a.State {
-	case accounts.StateRestricted:
-		if !viaPasskey && !inGoodBuckets(a, bucket, now) {
-			return false
+func (s *Service) mayCommit(name string, a *accounts.Account, viaPasskey bool, bucket string, set config.SignInSettings, now time.Time, factor string) bool {
+	ok := true
+	// the counters are the cell's (the settled ones: the attempts in flight are not failures yet); this runs under the writer, and the cells'
+	// mutex is taken after it, as always
+	s.store.Counters(name, func(ov *accounts.Account, c *accounts.Cell) {
+		if ov == nil {
+			ok = false
+			return
 		}
-	case accounts.StatePasskeyOnly:
-		if !viaPasskey {
-			return false
+		switch accounts.StateForCount(a.State, c.Fails, set.NISTCap) {
+		case accounts.StateRestricted:
+			if !viaPasskey && !inGoodBuckets(a, bucket, now) {
+				ok = false
+			}
+		case accounts.StatePasskeyOnly:
+			if !viaPasskey {
+				ok = false
+			}
 		}
-	}
-	if factor == "totp" && totpCount(a, now) >= set.TOTPPerDay {
-		return false
-	}
-	if viaPasskey && passkeyCount(a, now) >= set.PasskeyPathPerHour {
-		return false
-	}
-	return true
+		if factor == "totp" && totpCount(ov, now) >= set.TOTPPerDay {
+			ok = false
+		}
+		if viaPasskey && passkeyCount(ov, now) >= set.PasskeyPathPerHour {
+			ok = false
+		}
+	})
+	return ok
 }
 
 var errNotLive = errors.New("the account cannot sign in")
@@ -448,129 +454,73 @@ func (s *Service) counterError(w http.ResponseWriter, f facts, err error) {
 	reply(w, http.StatusUnauthorized, map[string]string{"error": "sign_in_failed", "message": msgFailed})
 }
 
-// record counts a refusal and writes it in full when it is the first of its account in the bucket this minute.
-func (s *Service) record(f facts) {
-	ident := ""
-	if f.acct != nil {
-		ident = "local:" + f.name
-	}
-	if s.refused.Note(s.now(), f.bucket, f.addr, ident, f.reason) {
-		s.o.Audit.Record(s.refusalEvent(f))
-	}
-}
+// record counts a refusal for the summary of the interval. It is memory only: a refusal does no I/O.
+func (s *Service) record(f facts) { s.refused.Note(s.now(), f.bucket, f.addr, f.reason) }
 
-func (s *Service) refusalEvent(f facts) audit.Event {
-	e := audit.Event{Event: "login_refused", Method: "local", Reason: f.reason, Addr: f.addr}
-	if f.acct != nil {
-		e.Identity = "local:" + f.name
-	}
-	return e
-}
-
-// afterFailure is everything a failed attempt costs once its answer has been sent (8.6): the counters of an existing account in
-// the store, with the attempt's audit line appended by RecordSync in the same write, and the release of the place the attempt
-// reserved, in the same critical section as the write. The memory tables were counted when the attempt began (tk). If the
-// write fails the answer already sent stands, and the service is degraded: it refuses every attempt, right or wrong alike,
-// until a write works again.
+// afterFailure is everything a failed attempt costs once its answer has been sent (8.6): the failure moves from the place the attempt
+// reserved to the settled count in the account's cell, in one critical section, and the transitions it makes take effect in memory at
+// once. Nothing is written: the counters reach the store at the next tick, and the events of the transitions go out with it, so a failed
+// attempt does the same I/O (none) whether or not the name is an account.
 func (s *Service) afterFailure(f facts, set config.SignInSettings, tk ticket, res *resv) {
-	if endFor := s.settleFailure(f, set, tk, res); endFor != nil {
-		// the third failed re-authentication ends the account's sessions: a change of its own, made after the counter write and
-		// outside the account's lock, which it does not need (the sessions are ended by renewing the session id, whatever other
-		// attempts are in flight)
-		if err := s.store.EndSessions(accounts.Self(f.name, endFor.Name, f.addr), f.name, "reauth_failed", s.now()); err != nil {
+	if end, display := s.settleFailure(f, set, tk, res); end {
+		// the third failed re-authentication ends the account's sessions: a change of its own, by the account that is signed in
+		if err := s.store.EndSessions(accounts.Self(f.name, display, f.addr), f.name, "reauth_failed", s.now()); err != nil {
 			s.degrade(err)
 		}
 	}
 }
 
-// settleFailure writes the counters of a failed attempt and releases its reservation. The account's lock is held for the counter
-// decision and the write, and for nothing else: the release of the place has to be one critical section with the write that
-// replaces it, or another attempt could see the place both held and counted (or neither). Only attempts at the same account wait
-// for it. It returns the account when its sessions are now to be ended.
-func (s *Service) settleFailure(f facts, set config.SignInSettings, tk ticket, res *resv) *accounts.Account {
+// settleFailure counts the failure of an attempt and gives back its place, and queues the events of the transitions. It reports whether
+// the sessions of the account are now to be ended.
+func (s *Service) settleFailure(f facts, set config.SignInSettings, tk ticket, res *resv) (endSessions bool, display string) {
 	now := s.now()
-	ident := ""
-	if f.acct != nil {
-		ident = "local:" + f.name
-	}
-	full := s.refused.Note(now, f.bucket, f.addr, ident, f.reason)
-	// the write lock of the account, which no step before an answer takes (the reservation stripe is only held for a moment, never across
-	// the write), so that the next request does not wait for this write: that would show by its time that the account exists
-	defer s.wguard.lock(f.name)()
-	defer res.release() // after the write has landed: for that moment a place may be counted twice (the stored count and the place), which is the safe way
-	cur := s.store.Lookup(f.name)
-	live := cur != nil && (cur.Live() || f.proof && cur.State == accounts.StateResetPending)
-	touches := live && (f.passwordWrong || f.codeWrong || tk.AccountLock() || f.reauth)
-	if !touches {
-		// Every refusal does the same work after its answer: a write of the account store, with the audit line when it is the first of its
-		// account in the network this minute. For a refusal that counts against nothing (an unknown name, an account that cannot sign in, a
-		// non-administrator's right password under sso_only) the write changes nothing; it is the same encryption, file write and fsync, taken
-		// under the same lock, as the write of a wrong password. Work done after an answer only for the accounts that exist would be seen by
-		// whatever else the machine is doing (another request's hash, on a loaded one), and would tell the two apart (8.8).
-		var ev *audit.Event
-		if full {
-			p := s.refusalEvent(f)
-			ev = &p
+	s.record(f)
+	ident := "local:" + f.name
+	s.store.Counters(f.name, func(a *accounts.Account, c *accounts.Cell) {
+		if a != nil {
+			display = a.Name
 		}
-		if err := s.store.Counter(ev, func(*accounts.State) error { return nil }); err != nil {
-			s.degrade(err)
+		if res != nil {
+			res.give(c) // the place of the attempt is given back in the same critical section that counts its failure
 		}
-		return nil
-	}
-	// the event this write carries: a transition outranks the plain refusal
-	var ev *audit.Event
-	plain := s.refusalEvent(f)
-	if f.reauth {
-		plain.Code = "reauth"
-	}
-	switch {
-	case f.passwordWrong && cur.Live() && stateForCount(cur.State, cur.ConsecutiveFailures+1, set.NISTCap) != cur.State:
-		st := stateForCount(cur.State, cur.ConsecutiveFailures+1, set.NISTCap)
-		ev = &audit.Event{Event: "account_restricted", Identity: ident, Method: "local", Code: st, Addr: f.addr, Detail: []string{"failures:" + itoa(cur.ConsecutiveFailures+1)}}
-	case f.codeWrong && totpAfter(cur, set, now) >= set.TOTPPerDay && totpCount(cur, now) < set.TOTPPerDay:
-		ev = &audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "totp", Addr: f.addr, Detail: []string{"failures:" + itoa(totpAfter(cur, set, now))}}
-	case tk.AccountLock():
-		ev = &audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "account", Addr: f.addr, Detail: []string{"until:" + now.Add(set.LockDuration).UTC().Format(time.RFC3339)}}
-	case full:
-		ev = &plain
-	}
-	if ev != nil && full && ev != &plain {
-		s.o.Audit.Record(plain)
-	}
-	err := s.store.Counter(ev, func(st *accounts.State) error {
-		a := st.Accounts[f.name]
-		if a == nil || !(a.Live() || f.proof && a.State == accounts.StateResetPending) {
-			return nil
+		if a == nil {
+			c.Fails++ // the dummy cell: nobody reads it
+			return
 		}
+		live := a.Live() || f.proof && a.State == accounts.StateResetPending
+		if !live || !(f.passwordWrong || f.codeWrong || tk.AccountLock() || f.reauth) {
+			return
+		}
+		before := accounts.StateForCount(a.State, c.Fails, set.NISTCap)
+		totpBefore := totpCount(a, now)
 		if f.passwordWrong {
-			a.ConsecutiveFailures++
-			if a.Live() { // an account waiting for its setup is counted, and has no state to restrict
-				a.State = stateForCount(a.State, a.ConsecutiveFailures, set.NISTCap)
-			}
+			c.Fails++
 			if f.viaPasskey {
-				incWindow(&a.PasskeyPathFailures, &a.PasskeyWindowStart, now, time.Hour)
+				incWindow(&c.PasskeyFails, &c.PasskeyStart, now, time.Hour)
 			}
 		}
 		if f.codeWrong {
-			incWindow(&a.TOTPFailures, &a.TOTPWindowStart, now, 24*time.Hour)
-			a.LastSecondFactorFailure = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
+			incWindow(&c.TOTPFails, &c.TOTPStart, now, 24*time.Hour)
+			c.LastFactorFailure = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
 		}
 		if f.reauth {
-			a.ReauthFailures++
+			c.ReauthFails++
+			endSessions = c.ReauthFails >= MaxReauthFailures
 		}
 		if tk.AccountLock() {
-			a.Locks = append(liveLocks(a.Locks, now), accounts.Lock{Scope: config.LockScopeAccount, Until: now.Add(set.LockDuration).UTC()})
+			c.Locks = append(liveLocks(c.Locks, now), accounts.Lock{Scope: config.LockScopeAccount, Until: now.Add(set.LockDuration).UTC()})
+			s.queue(audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "account", Addr: f.addr, Detail: []string{"until:" + now.Add(set.LockDuration).UTC().Format(time.RFC3339)}})
 		}
-		return nil
+		if f.passwordWrong && a.Live() {
+			if after := accounts.StateForCount(a.State, c.Fails, set.NISTCap); after != before {
+				s.queue(audit.Event{Event: "account_restricted", Identity: ident, Method: "local", Code: after, Addr: f.addr, Detail: []string{"failures:" + itoa(c.Fails)}})
+			}
+		}
+		if f.codeWrong && totpBefore < set.TOTPPerDay && c.TOTPFails >= set.TOTPPerDay {
+			s.queue(audit.Event{Event: "account_locked", Identity: ident, Method: "local", Code: "totp", Addr: f.addr, Detail: []string{"failures:" + itoa(c.TOTPFails)}})
+		}
 	})
-	if err != nil {
-		s.degrade(err)
-		return nil
-	}
-	if f.reauth && cur.ReauthFailures+1 >= MaxReauthFailures {
-		return cur
-	}
-	return nil
+	return endSessions, display
 }
 
 func liveLocks(in []accounts.Lock, now time.Time) []accounts.Lock {
@@ -589,27 +539,6 @@ func incWindow(n *int, start *time.Time, now time.Time, length time.Duration) {
 		*n, *start = 0, now.UTC()
 	}
 	*n++
-}
-
-func totpAfter(a *accounts.Account, set config.SignInSettings, now time.Time) int {
-	if a.TOTPWindowStart.IsZero() || !now.Before(a.TOTPWindowStart.Add(24*time.Hour)) {
-		return 1
-	}
-	return a.TOTPFailures + 1
-}
-
-// stateForCount is the state an account is in after count consecutive failed password checks (8.4): restricted at cap-1,
-// passkey_only at cap. The state only moves forward.
-func stateForCount(state string, count, cap int) string {
-	switch {
-	case state == accounts.StatePasskeyOnly:
-		return state
-	case count >= cap:
-		return accounts.StatePasskeyOnly
-	case count >= cap-1:
-		return accounts.StateRestricted
-	}
-	return state
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

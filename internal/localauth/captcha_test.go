@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,10 +165,17 @@ func (e *env) imageAnswer(attempt string) string {
 	return t.Img
 }
 
+// reasons lists the reasons of the captcha_failed summaries written so far, in order (each summary carries a histogram "reasons:a=1,b=2").
 func reasons(e *env) []string {
 	var out []string
 	for _, ev := range e.events("captcha_failed") {
-		out = append(out, ev.Reason)
+		for _, d := range ev.Detail {
+			if v, ok := strings.CutPrefix(d, "reasons:"); ok {
+				for _, kv := range strings.Split(v, ",") {
+					out = append(out, strings.SplitN(kv, "=", 2)[0])
+				}
+			}
+		}
 	}
 	return out
 }
@@ -221,8 +229,8 @@ func TestImageAttemptIsSingleUseAndOneGuess(t *testing.T) {
 	if r := e.signInWith(b, alice, goodPassword, tok, ans); r.Status != 401 || r.code() != "captcha_required" {
 		t.Fatalf("one image, one guess: %d %s", r.Status, r.Body)
 	}
-	e.svc.capFailed.Flush(e.clk.Now().Add(2*time.Minute), true)
-	if got := reasons(e.env); len(got) < 2 || got[0] != "wrong_answer" || got[1] != "binding" {
+	e.svc.Tick()
+	if got := strings.Join(reasons(e.env), ","); !strings.Contains(got, "wrong_answer") || !strings.Contains(got, "binding") {
 		t.Fatalf("a wrong answer, then the right answer to a used image: %v", got)
 	}
 	// a new attempt works, and then cannot be replayed
@@ -275,12 +283,8 @@ func TestAttemptTokenBinding(t *testing.T) {
 	if r := e.signInWith(a, alice, goodPassword, tok3, ans3); r.Status != 401 || r.code() != "captcha_required" {
 		t.Fatalf("an expired attempt: %d %s", r.Status, r.Body)
 	}
-	e.svc.capFailed.Flush(e.clk.Now(), true)
-	found := false
-	for _, ev := range e.events("captcha_failed") {
-		found = found || ev.Reason == "expired"
-	}
-	if !found {
+	e.svc.Tick()
+	if !slices.Contains(reasons(e.env), "expired") {
 		t.Fatalf("expired is audited: %v", reasons(e.env))
 	}
 }
@@ -629,20 +633,9 @@ func TestTurnstileSignInChecksActionCdataAndHost(t *testing.T) {
 			if r.Status != 401 || r.code() != "captcha_required" || e.svc.hashed.Load() != before {
 				t.Fatalf("%d %s", r.Status, r.Body)
 			}
-			e.svc.capFailed.Flush(e.clk.Now().Add(time.Hour), true)
-			var last audit.Event
-			for _, ev := range e.events("captcha_failed") {
-				if ev.Reason == tc.reason && ev.Code == "" {
-					last = ev
-				}
-			}
-			if last.Event == "" {
+			e.svc.Tick()
+			if !slices.Contains(reasons(e.env), tc.reason) {
 				t.Fatalf("captcha_failed with reason %s: %v", tc.reason, reasons(e.env))
-			}
-			if tc.reason == "rejected" {
-				if strings.Join(last.Detail, ",") != "timeout-or-duplicate" {
-					t.Fatalf("only the plain provider codes are kept: %v", last.Detail)
-				}
 			}
 			// refused, so the attempt is not spent by it: nothing was recorded as solved
 			if e.svc.spent.Has(attemptNonce(e.env, tok)) {
@@ -819,7 +812,7 @@ func TestProviderOutageFailsClosedWithoutFallback(t *testing.T) {
 			if r := e.signInWith(b, alice, goodPassword, tok2, "s"); r.Status != 200 {
 				t.Fatalf("%d %s", r.Status, r.Body)
 			}
-			e.svc.capFailed.Flush(e.clk.Now().Add(time.Hour), true)
+			e.svc.Tick()
 			if got := reasons(e.env); len(got) == 0 || got[0] != "unavailable" {
 				t.Fatalf("captcha_failed unavailable: %v", got)
 			}
@@ -1044,7 +1037,7 @@ func TestHostIsPinnedToBaseURL(t *testing.T) {
 			t.Errorf("%s: %d %s", name, r.Status, r.Body)
 		}
 	}
-	e.svc.capFailed.Flush(e.clk.Now().Add(time.Hour), true)
+	e.svc.Tick()
 	if got := reasons(e.env); len(got) == 0 || got[0] != "hostname_mismatch" {
 		t.Fatalf("%v", got)
 	}
@@ -1083,7 +1076,7 @@ func TestCaptchaSecretNeverAppears(t *testing.T) {
 	e.mux.ServeHTTP(cfgResp, httptest.NewRequest("GET", "/auth/config", nil))
 	out.WriteString(cfgResp.Body.String())
 	e.svc.probeOnce(context.Background())
-	e.svc.capFailed.Flush(e.clk.Now().Add(time.Hour), true)
+	e.svc.Tick()
 	e.svc.Close()
 
 	var events strings.Builder
@@ -1584,10 +1577,12 @@ func TestSolvedSetFullRefusesTheSpend(t *testing.T) {
 	if !e.svc.spent.Has("n0") || !e.svc.spent.Has(attemptNonce(e.env, tok)) {
 		t.Fatal("evicted")
 	}
-	e.svc.refused.Flush(e.clk.Now().Add(time.Hour), true)
+	e.svc.Tick()
 	found := false
 	for _, ev := range e.events("login_refused") {
-		found = found || ev.Reason == "quota"
+		for _, d := range ev.Detail {
+			found = found || strings.Contains(d, "quota=")
+		}
 	}
 	if !found {
 		t.Fatal("quota is audited")

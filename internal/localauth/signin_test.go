@@ -94,6 +94,7 @@ func (e *env) makeStates(t *testing.T) map[string]*person {
 		out[n] = e.addAccount(n)
 		if err := e.store.Counter(nil, func(s *accounts.State) error {
 			s.Accounts[n].ConsecutiveFailures, s.Accounts[n].State = 9, st
+			s.Accounts[n].CounterEpoch++ // the account's cell follows
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -497,11 +498,11 @@ func TestRefusalsAreAggregatedPerBucketAndMinute(t *testing.T) {
 			full++
 		}
 	}
-	if full != 2 { // the first of alice and the first of an unknown name
-		t.Fatalf("%d full events in a minute, want 2", full)
+	if full != 0 { // refusals leave summaries only: no per-attempt line, for any name
+		t.Fatalf("%d full events in a minute, want 0", full)
 	}
 	e.clk.Advance(2 * time.Minute)
-	e.svc.refused.Flush(e.clk.Now(), false)
+	e.svc.Tick()
 	var sum []string
 	for _, ev := range e.events("login_refused") {
 		if ev.Code == "summary" {
@@ -511,25 +512,30 @@ func TestRefusalsAreAggregatedPerBucketAndMinute(t *testing.T) {
 			}
 		}
 	}
-	if len(sum) == 0 || sum[0] != "count:23" || !strings.Contains(sum[1], "bad_credentials=19") || !strings.Contains(sum[1], "unknown_account=4") {
+	if len(sum) == 0 || sum[0] != "count:25" || !strings.Contains(sum[1], "bad_credentials=20") || !strings.Contains(sum[1], "unknown_account=5") {
 		t.Fatalf("%v", sum)
 	}
 }
 
 func TestBeyond100BucketsFoldIntoOneSummaryWithoutAddr(t *testing.T) {
-	var got []string
-	a := newAggregator("login_refused", func(e auditEvent) { got = append(got, fmt.Sprint(e.Addr, e.Detail)) })
+	a := newAggregator("login_refused")
 	now := time.Unix(1_800_000_000, 0)
 	for i := 0; i < 150; i++ {
-		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "", "unknown_account") // the first of each bucket: full
-		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "", "unknown_account") // counted
+		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "unknown_account")
+		a.Note(now, fmt.Sprintf("b%d", i), fmt.Sprintf("10.0.0.%d", i), "bad_credentials")
 	}
-	a.Flush(now.Add(2*time.Minute), false)
+	var got []string
+	for _, e := range a.Drain() {
+		got = append(got, fmt.Sprint(e.Addr, e.Detail))
+	}
 	if len(got) != 101 {
-		t.Fatalf("%d summaries, want 100 buckets and one folded", len(got))
+		t.Fatalf("%d summaries, want 100 networks and one folded", len(got))
 	}
-	if !strings.HasPrefix(got[len(got)-1], "[count:") && !strings.Contains(got[len(got)-1], "count:50") {
+	if !strings.Contains(got[len(got)-1], "count:100") || strings.HasPrefix(got[len(got)-1], "10.") {
 		t.Fatalf("%q", got[len(got)-1])
+	}
+	if len(a.Drain()) != 0 {
+		t.Fatal("a drained aggregator is empty")
 	}
 }
 
@@ -623,7 +629,7 @@ func TestNoPasswordOrCodeIsLoggedOrAudited(t *testing.T) {
 		raw, _ := json.Marshal(ev)
 		all.Write(raw)
 	}
-	e.svc.refused.Flush(e.clk.Now(), true)
+	e.svc.Tick()
 	for _, ev := range e.events("") {
 		ev.Prev = "" // a hash chain is random hex: a six-digit code can sit in it by chance
 		raw, _ := json.Marshal(ev)

@@ -70,7 +70,7 @@ func TestDeadEndsAndWrongPasswordsLeaveTheSameState(t *testing.T) {
 		ra = append(ra, e.login1(a, ghost, goodPassword, "123456"))
 		rb = append(rb, e.login1(b, alice, "wrong wrong wrong", "123456"))
 	}
-	e.svc.refused.Flush(e.clk.Now().Add(2*time.Minute), true)
+	e.svc.Tick()
 	for i := range ra {
 		if ra[i].Status != rb[i].Status || ra[i].Body != rb[i].Body {
 			t.Fatalf("attempt %d: %d %q against %d %q", i, ra[i].Status, ra[i].Body, rb[i].Status, rb[i].Body)
@@ -124,7 +124,7 @@ func TestDeadEndsAndWrongPasswordsLeaveTheSameState(t *testing.T) {
 	}
 	fa, sa := count(bucketA)
 	fb, sb := count(bucketB)
-	if fa != fb || sa != sb || fa == 0 {
+	if fa != fb || sa != sb || fa != 0 || sa == 0 {
 		t.Errorf("audit lines per network: %d+%d against %d+%d", fa, sa, fb, sb)
 	}
 	// no account state was made for the unknown name, and the real one's own counters are its own

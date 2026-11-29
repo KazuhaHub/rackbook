@@ -145,16 +145,17 @@ func TestAnAccountThatBecameRestrictedIsNotSignedInByAnOlderCheck(t *testing.T) 
 	if err := e.store.Counter(nil, func(st *accounts.State) error {
 		a := st.Accounts["alice"]
 		a.ConsecutiveFailures, a.State = 10, accounts.StatePasskeyOnly
+		a.CounterEpoch++ // the account's cell follows
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	set := e.svc.settings()
 	a := e.account("alice")
-	if e.svc.mayCommit(a, false, addrA, set, e.clk.Now(), "totp") {
+	if e.svc.mayCommit("alice", a, false, addrA, set, e.clk.Now(), "totp") {
 		t.Fatal("a password and a code must not sign in a passkey-only account")
 	}
-	if !e.svc.mayCommit(a, true, addrA, set, e.clk.Now(), "passkey") {
+	if !e.svc.mayCommit("alice", a, true, addrA, set, e.clk.Now(), "passkey") {
 		t.Fatal("the passkey path stays open")
 	}
 	_ = alice
@@ -282,7 +283,7 @@ func TestParallelProofsOnAResetLinkCountAgainstTheAccountLimit(t *testing.T) {
 
 // ---- finding 7
 
-func TestAFailedCounterWriteLatchesEveryAttemptUntilAWriteWorks(t *testing.T) {
+func TestAFailedTickLatchesEveryAttemptUntilAWriteWorks(t *testing.T) {
 	logs := &syncBuf{}
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(logs, nil)) }})
 	alice := e.addAccount("alice")
@@ -291,12 +292,17 @@ func TestAFailedCounterWriteLatchesEveryAttemptUntilAWriteWorks(t *testing.T) {
 		t.Skip(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
-	// a wrong password: its answer is the usual one, and the counter write after it fails
+	// a wrong password: its answer is the usual one, and nothing is written for it
 	if r := e.login1(e.browser(addrA), alice, "wrong wrong wrong", ""); r.Status != 401 {
 		t.Fatalf("%d", r.Status)
 	}
+	if e.svc.degraded.Load() {
+		t.Fatal("a refusal writes nothing: only the tick can find that the store cannot be written")
+	}
+	// the tick writes the store, finds it cannot, and latches the service
+	e.svc.Tick()
 	if !e.svc.degraded.Load() {
-		t.Fatal("a failed counter write must latch the service")
+		t.Fatal("a failed tick must latch the service")
 	}
 	// now right and wrong credentials alike get the same 503, and the right ones get no session
 	b := e.browser(addrB)
@@ -309,14 +315,14 @@ func TestAFailedCounterWriteLatchesEveryAttemptUntilAWriteWorks(t *testing.T) {
 	if ev := e.events("sign_in_degraded"); len(ev) != 1 || ev[0].Code != "start" {
 		t.Fatalf("%+v", ev)
 	}
-	// the store works again, but the next probe is a backoff away
+	// the store works again: the next tick is the probe, and says so
 	os.Chmod(dir, 0o700)
 	if r := e.login1(e.browser(addrB), alice, "wrong wrong wrong", ""); r.Status != 503 {
-		t.Fatalf("inside the backoff: %d", r.Status)
+		t.Fatalf("before the tick: %d", r.Status)
 	}
-	e.clk.Advance(probeBackoff + time.Second)
+	e.svc.Tick()
 	if r := e.login1(e.browser(addrB), alice, goodPassword, e.code(alice)); r.Status != 200 {
-		t.Fatalf("after the backoff: %d %s", r.Status, r.Body)
+		t.Fatalf("after the tick: %d %s", r.Status, r.Body)
 	}
 	if ev := e.events("sign_in_degraded"); len(ev) != 2 || ev[1].Code != "end" {
 		t.Fatalf("%+v", ev)
@@ -423,7 +429,7 @@ func TestTheTOTPSeedIsNeverLoggedOrAudited(t *testing.T) {
 		raw, _ := json.Marshal(ev)
 		all.Write(raw)
 	}
-	e.svc.refused.Flush(e.clk.Now(), true)
+	e.svc.Tick()
 	for _, ev := range e.events("") {
 		ev.Prev = "" // a hash chain is random hex: a six-digit code can sit in it by chance
 		raw, _ := json.Marshal(ev)
@@ -650,7 +656,7 @@ func TestABurstOfRefusalsDoesNotGrowTheStoreOrTheAuditLogPerAttempt(t *testing.T
 		return e.login1(e.browser(fmt.Sprintf("198.51.%d.%d", i/200+1, i%200+1)), bob, "wrong wrong wrong", "")
 	})
 	e.clk.Advance(2 * time.Minute)
-	e.svc.refused.Flush(e.clk.Now(), false)
+	e.svc.Tick()
 	seq1, _ := e.log.Head()
 	if lines := seq1 - seq0; lines > 2*maxAggBuckets+2 {
 		t.Fatalf("%d audit lines for %d refusals", lines, attempts)
@@ -664,7 +670,7 @@ func TestABurstOfRefusalsDoesNotGrowTheStoreOrTheAuditLogPerAttempt(t *testing.T
 		e.login1(e.browser("203.0.113.9"), bob, "wrong wrong wrong", "")
 	}
 	e.clk.Advance(2 * time.Minute)
-	e.svc.refused.Flush(e.clk.Now(), false)
+	e.svc.Tick()
 	seq1, _ = e.log.Head()
 	if seq1-seq0 > 3 {
 		t.Fatalf("%d audit lines for 150 refusals from one network", seq1-seq0)

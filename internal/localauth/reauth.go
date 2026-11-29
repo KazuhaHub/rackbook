@@ -2,6 +2,7 @@ package localauth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
@@ -104,6 +105,7 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hashed.Add(1)
 	factor := ""
+	var totpStep int64
 	switch {
 	case !ok:
 		f.passwordWrong = true
@@ -118,8 +120,8 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 		var held bool
 		if res, held = s.reserveTOTP(name, res, set); !held {
 			s.store.ProbeTOTP(name, in.Code, now)
-		} else if s.store.UseTOTP(name, in.Code, now, nil) == nil {
-			factor = "totp"
+		} else if step, err := s.store.CheckTOTP(name, in.Code, now); err == nil {
+			factor, totpStep = "totp", step // checked against the committed state: the step is recorded, a replay refused, in the success write below
 		} else {
 			f.codeWrong = true
 		}
@@ -133,12 +135,24 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	ev := audit.Event{Event: "reauth", Identity: "local:" + name, Name: acct.Name, Method: "local", Addr: addr, Detail: []string{"factor:" + factor}}
 	if err := s.store.Counter(&ev, func(st *accounts.State) error {
 		a := st.Accounts[name]
-		if a == nil || !a.Live() || !s.mayCommit(a, factor == "passkey", bucket, set, now, factor) {
+		if a == nil || !a.Live() || !s.mayCommit(name, a, factor == "passkey", bucket, set, now, factor) {
 			return errNotLive
 		}
+		if factor == "totp" {
+			if a.TOTP == nil || totpStep <= a.TOTP.LastStep {
+				return errTOTPReplay
+			}
+			a.TOTP.LastStep = totpStep
+		}
 		a.ReauthFailures = 0
+		a.ReauthEpoch++ // the account's cell is zeroed in this write
 		return nil
 	}); err != nil {
+		if errors.Is(err, errTOTPReplay) {
+			f.codeWrong = true
+			denied()
+			return
+		}
 		s.counterError(w, f, err)
 		return
 	}
