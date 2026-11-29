@@ -231,7 +231,27 @@ var Bounds = map[string]Bound{
 type FieldError struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
+	// Code and Params are what the console words in the person's language; Message is the English text, for logs and other clients.
+	Code   string         `json:"code,omitempty"`
+	Params map[string]any `json:"params,omitempty"`
 }
+
+// Codes of a FieldError.
+const (
+	FieldOutOfRange     = "out_of_range"      // min, max, value
+	FieldNotOneOf       = "not_one_of"        // choices, value
+	FieldBadDuration    = "bad_duration"      // value
+	FieldDurationRange  = "duration_range"    // min, max, value
+	FieldSiteKeyTooLong = "site_key_too_long" // max
+	FieldSiteKeyChars   = "site_key_chars"
+	FieldSiteKeyNeeded  = "site_key_needed" // provider
+	FieldNotBuilt       = "not_built"
+	FieldIssuerNeeded   = "issuer_needed"
+	FieldClientIDNeeded = "client_id_needed"
+	FieldIssuerNotHTTPS = "issuer_not_https"
+	FieldLabelTooLong   = "label_too_long" // max
+	FieldLoader         = "loader"         // detail: what rackbook.yml's loader said (English, a technical detail)
+)
 
 func (e FieldError) Error() string { return e.Field + ": " + e.Message }
 
@@ -239,31 +259,32 @@ func (e FieldError) Error() string { return e.Field + ": " + e.Message }
 // It is the page's check; the file's loader checks the same again on the new text.
 func (s Settings) Validate() []FieldError {
 	var errs []FieldError
-	bad := func(field, msg string, a ...any) {
-		errs = append(errs, FieldError{Field: field, Message: fmt.Sprintf(msg, a...)})
+	bad := func(field, code string, params map[string]any, msg string, a ...any) {
+		errs = append(errs, FieldError{Field: field, Code: code, Params: params, Message: fmt.Sprintf(msg, a...)})
 	}
 	oneOf := func(field, v string, choices ...string) {
 		if !slices.Contains(choices, v) {
-			bad(field, "must be %s, got %q", strings.Join(choices, ", "), v)
+			bad(field, FieldNotOneOf, map[string]any{"choices": choices, "value": v}, "must be %s, got %q", strings.Join(choices, ", "), v)
 		}
 	}
 	oneOf("login.mode", s.Login.Mode, config.LoginDual, config.LoginSSOFirst, config.LoginSSORedirect, config.LoginLocalOnly)
 	if s.Local.Passwordless != "off" {
-		bad("local.passwordless", "only off is available: passwordless sign-in is not built yet")
+		bad("local.passwordless", FieldNotBuilt, nil, "only off is available: passwordless sign-in is not built yet")
 	}
 	num := func(field string, v int) {
 		if b := Bounds[field]; int64(v) < b.Min || int64(v) > b.Max {
-			bad(field, "must be between %d and %d, got %d", b.Min, b.Max, v)
+			bad(field, FieldOutOfRange, map[string]any{"min": b.Min, "max": b.Max, "value": v}, "must be between %d and %d, got %d", b.Min, b.Max, v)
 		}
 	}
 	dur := func(field, v string) {
 		d, err := config.ParseDuration(v)
 		if err != nil {
-			bad(field, "is not a duration (for example 15m, 24h or 7d): %q", v)
+			bad(field, FieldBadDuration, map[string]any{"value": v}, "is not a duration (for example 15m, 24h or 7d): %q", v)
 			return
 		}
 		if b := Bounds[field]; d < time.Duration(b.Min)*time.Second || d > time.Duration(b.Max)*time.Second {
-			bad(field, "must be between %s and %s, got %s", FormatDuration(time.Duration(b.Min)*time.Second), FormatDuration(time.Duration(b.Max)*time.Second), v)
+			lo, hi := FormatDuration(time.Duration(b.Min)*time.Second), FormatDuration(time.Duration(b.Max)*time.Second)
+			bad(field, FieldDurationRange, map[string]any{"min": lo, "max": hi, "value": v}, "must be between %s and %s, got %s", lo, hi, v)
 		}
 	}
 	num("local.password_min_length", s.Local.PasswordMinLength)
@@ -274,16 +295,16 @@ func (s Settings) Validate() []FieldError {
 	oneOf("captcha.trigger", s.Captcha.Trigger, config.CaptchaAlways, config.CaptchaAfterFailures)
 	num("captcha.threshold", s.Captcha.Threshold)
 	if len(s.Captcha.SiteKey) > config.MaxSiteKeyLen {
-		bad("captcha.site_key", "is longer than %d characters", config.MaxSiteKeyLen)
+		bad("captcha.site_key", FieldSiteKeyTooLong, map[string]any{"max": config.MaxSiteKeyLen}, "is longer than %d characters", config.MaxSiteKeyLen)
 	}
 	for _, r := range s.Captcha.SiteKey {
 		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
-			bad("captcha.site_key", "may hold only letters, digits, - and _")
+			bad("captcha.site_key", FieldSiteKeyChars, nil, "may hold only letters, digits, - and _")
 			break
 		}
 	}
 	if s.Captcha.Enabled && config.TokenProvider(s.Captcha.Provider) && s.Captcha.SiteKey == "" {
-		bad("captcha.site_key", "is needed by the %s provider", s.Captcha.Provider)
+		bad("captcha.site_key", FieldSiteKeyNeeded, map[string]any{"provider": s.Captcha.Provider}, "is needed by the %s provider", s.Captcha.Provider)
 	}
 	num("throttle.max", s.Throttle.Max)
 	dur("throttle.window", s.Throttle.Window)
@@ -297,17 +318,17 @@ func (s Settings) Validate() []FieldError {
 	switch {
 	case o.Issuer == "" && o.ClientID == "":
 	case o.Issuer == "":
-		bad("oidc.issuer", "is required with a client id")
+		bad("oidc.issuer", FieldIssuerNeeded, nil, "is required with a client id")
 	case o.ClientID == "":
-		bad("oidc.client_id", "is required with an issuer")
+		bad("oidc.client_id", FieldClientIDNeeded, nil, "is required with an issuer")
 	default:
 		if err := s.OIDCConfig().Check(); err != nil {
-			bad("oidc.issuer", "%s", strings.TrimPrefix(err.Error(), "auth.oidc.issuer "))
+			bad("oidc.issuer", FieldIssuerNotHTTPS, nil, "%s", strings.TrimPrefix(err.Error(), "auth.oidc.issuer "))
 		}
 	}
 	oneOf("oidc.identity", o.Identity, config.IdentityClaim, config.IdentitySubject)
 	if len(o.Label) > 120 {
-		bad("oidc.label", "is longer than 120 characters")
+		bad("oidc.label", FieldLabelTooLong, map[string]any{"max": 120}, "is longer than 120 characters")
 	}
 	return errs
 }

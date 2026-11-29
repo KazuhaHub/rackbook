@@ -65,7 +65,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
         <p className="text-sm text-muted-foreground">{view.local.available ? L.local.available : L.local.unavailable}</p>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label={L.local.passwordless} htmlFor="si-pwless" help={L.local.passwordlessNotBuilt}>
-            <Input id="si-pwless" value="off" disabled readOnly />
+            <Input id="si-pwless" value={L.local.off} disabled readOnly />
           </Field>
           <NumberField id="si-minlen" label={L.local.minLength} help={L.local.minLengthHelp} value={draft.local.password_min_length} bounds={bounds} keyName="local.password_min_length" problems={problems} disabled={locked} onChange={(v) => set('local.password_min_length', v)} />
           <DurationField id="si-invite" label={L.local.inviteTtl} help={L.local.durationHelp} value={draft.local.invite_ttl} bounds={bounds} keyName="local.invite_ttl" problems={problems} disabled={locked} onChange={(v) => set('local.invite_ttl', v)} />

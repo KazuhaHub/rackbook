@@ -906,3 +906,33 @@ func TestSignInNamedSecretSetIsRefusedAndTheAnswerListsWhatWasDone(t *testing.T)
 		t.Fatalf("%v", r["secrets"])
 	}
 }
+
+// What the console shows is worded from codes and parameters: the identity-claim warning and every field error carry them (the English
+// text goes along for other clients), and a deployment with no single sign-on has no such warning.
+func TestSignInWarningsAndFieldErrorsCarryCodes(t *testing.T) {
+	t.Parallel()
+	e, _ := newSignInEnv(t, rolesOpts{})
+	m := e.signinRead(t)
+	w, _ := m["oidcWarning"].(map[string]any)
+	if w == nil || w["code"] != "identity_claim" || nested(w, "params", "claim") != "preferred_username" || w["message"] == "" {
+		t.Fatalf("%v", m["oidcWarning"])
+	}
+	set := settingsOf(m)
+	set["throttle"].(map[string]any)["max"] = 5000
+	set["local"].(map[string]any)["invite_ttl"] = "soon"
+	set["captcha"].(map[string]any)["site_key"] = "a b"
+	_, p, _ := e.do(t, "POST", "/api/admin/signin/preview", signinBody(m["version"].(string), set), as(adminU))
+	ref := p["refusal"].(map[string]any)
+	codes := map[string]map[string]any{}
+	for _, f := range ref["fields"].([]any) {
+		fm := f.(map[string]any)
+		if fm["code"] == nil || fm["message"] == "" {
+			t.Fatalf("%v", fm)
+		}
+		codes[fm["field"].(string)] = fm
+	}
+	if codes["throttle.max"]["code"] != "out_of_range" || nested(codes["throttle.max"], "params", "max") != float64(1000) ||
+		codes["local.invite_ttl"]["code"] != "bad_duration" || codes["captcha.site_key"]["code"] != "site_key_chars" {
+		t.Fatalf("%v", codes)
+	}
+}

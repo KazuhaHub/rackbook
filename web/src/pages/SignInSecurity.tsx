@@ -228,7 +228,7 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
           <AlertTitle>{L.degradedTitle}</AlertTitle>
           <AlertDescription>
             {L.degradedBody}
-            {view.problem && <code className="mt-1 block font-mono text-xs break-all">{view.problem}</code>}
+            {view.problem && <code className="mt-1 block font-mono text-xs break-all" data-server-detail>{view.problem}</code>}
           </AlertDescription>
         </Alert>
       )}
@@ -332,7 +332,8 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
                       <li key={f.field + f.message} className="text-xs break-words">
                         <code className="font-mono">{f.field}</code>
                         {t.common.colon}
-                        {f.message}
+                        {L.fieldErrors[f.code ?? '']?.(f.params ?? {}) ?? f.message}
+                        {f.code === 'loader' && typeof f.params?.detail === 'string' && <code className="mt-0.5 block font-mono break-all" data-server-detail>{f.params.detail}</code>}
                       </li>
                     ))}
                   </ul>

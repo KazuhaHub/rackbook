@@ -246,7 +246,7 @@ func (s *server) signinView(r *http.Request) map[string]any {
 		// the page changes how people sign in; with auth none nobody does
 		"auditAvailable": s.o.Audit == nil || s.o.Audit.Writable(),
 		"trustedIssuers": trustedIssuers(cfg),
-		"oidcWarning":    cfg.Auth.Login.OIDC.IdentityClaimWarning(),
+		"oidcWarning":    oidcWarning(cfg),
 	}
 	if problem != "" {
 		out["problem"] = problem
@@ -294,6 +294,20 @@ func (s *server) signinBannerList() []map[string]string {
 		out = append(out, map[string]string{"code": "audit_unavailable", "kind": "audit"})
 	}
 	return out
+}
+
+// oidcWarning is the warning about the identity claim as a code and its parameters, which the console words in the person's language
+// (null when there is none); the English text goes along for other clients and is not what the console shows.
+func oidcWarning(cfg *config.Config) any {
+	o := cfg.Auth.Login.OIDC
+	if o.Issuer == "" && o.ClientID == "" {
+		return nil
+	}
+	claim, risky := o.IdentityClaimRisk()
+	if !risky {
+		return nil
+	}
+	return map[string]any{"code": "identity_claim", "params": map[string]any{"claim": claim}, "message": o.IdentityClaimWarning()}
 }
 
 func trustedIssuers(cfg *config.Config) []map[string]any {

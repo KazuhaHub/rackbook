@@ -101,7 +101,7 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
         {view.oidcWarning && (
           <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
             <TriangleAlert className="mt-px size-3.5 shrink-0" />
-            <span className="min-w-0 break-words">{view.oidcWarning}</span>
+            <span className="min-w-0 break-words">{L.identityClaimWarning(view.oidcWarning.params.claim)}</span>
           </p>
         )}
         <Alert>

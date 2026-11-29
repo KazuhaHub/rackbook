@@ -149,9 +149,9 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
     authMode: 'oidc',
     auditAvailable: !has('audit-down'),
     trustedIssuers: [{ issuer: 'https://mcphub.example.com/', alias: 'mcphub', kind: 'mcphub', audience: 'https://ledger.example.com/mcp', introspection: false }],
-    oidcWarning: settings.oidc.identity === 'claim' && settings.oidc.identity_claim === 'preferred_username' && settings.oidc.allowed_tenants.length === 0
-      ? 'auth.oidc.identity_claim "preferred_username" must be controlled by the identity provider, not editable by users or tenants you do not trust; set auth.oidc.allowed_tenants (Entra), use email (verified), or set auth.oidc.identity: subject'
-      : '',
+    oidcWarning: settings.oidc.issuer && settings.oidc.identity === 'claim' && settings.oidc.identity_claim === 'preferred_username' && settings.oidc.allowed_tenants.length === 0
+      ? { code: 'identity_claim', params: { claim: 'preferred_username' }, message: 'English text for other clients, never shown by the console' }
+      : null,
     local: { available: stateKey, adminExists: localAdmin },
     secrets: { available: stateKey, captcha: { ...secretView(secrets.captcha, envCaptcha), providers: secrets.captcha ? [settings.captcha.provider !== 'image' ? settings.captcha.provider : 'turnstile'] : [] }, oidc: secretView(secrets.oidc, envOIDC) },
     has_captcha_secret: secrets.captcha,
@@ -185,10 +185,10 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
     ]
     const has2 = (n: string) => secretActions.some((s) => s.name === n && s.action === 'set')
     const out: Plan = { changes, next, notes: [], secretActions, diff: '' }
-    const fields: { field: string; message: string }[] = []
+    const fields: { field: string; message: string; code: string; params: Record<string, unknown> }[] = []
     for (const [k, { Min, Max }] of Object.entries(BOUNDS)) {
       const v = b[k]
-      if (typeof v === 'number' && (v < Min || v > Max)) fields.push({ field: k, message: `must be between ${Min} and ${Max}, got ${v}` })
+      if (typeof v === 'number' && (v < Min || v > Max)) fields.push({ field: k, code: 'out_of_range', params: { min: Min, max: Max, value: v }, message: `must be between ${Min} and ${Max}, got ${v}` })
     }
     const refuse = (code: string, message: string, field?: string) => (out.refusal ??= { code, message, ...(field ? { field } : {}) })
     if (fields.length) out.refusal = { code: 'invalid_settings', message: `${fields[0].field}: ${fields[0].message}`, field: fields[0].field, fields }

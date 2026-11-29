@@ -143,7 +143,6 @@ const (
 	NoteSessionsEnd   = "sso_sessions_end"
 	NoteSSOUntested   = "sso_untested"
 	NoteIdentityClaim = "identity_claim"
-	NoteSecretClears  = "oidc_secret_cleared"
 	// NoteCaptchaEnvSecret: the provider changes while RACKBOOK_CAPTCHA_SECRET is set, which serves whichever provider is live.
 	NoteCaptchaEnvSecret = "captcha_env_secret"
 )
@@ -235,7 +234,7 @@ func Build(cfg *config.Config, req Request) (*Plan, error) {
 		if rest, ok := strings.CutPrefix(msg, "auth."); ok {
 			field, _, _ = strings.Cut(rest, " ")
 		}
-		return refuse(&Refusal{Code: CodeInvalid, Message: msg, Field: field, Fields: []FieldError{{Field: field, Message: msg}}}), nil
+		return refuse(&Refusal{Code: CodeInvalid, Message: msg, Field: field, Fields: []FieldError{{Field: field, Message: msg, Code: FieldLoader, Params: map[string]any{"detail": msg}}}}), nil
 	}
 	if got := FromConfig(chk); len(Diff(got, next)) > 0 {
 		return nil, fmt.Errorf("%w: the edit would not give the settings you asked for; change them in rackbook.yml by hand", yamledit.ErrUnsupported)

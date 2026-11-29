@@ -208,17 +208,27 @@ func (o OIDC) Fingerprint() string {
 // or "" when it is fine: identity: subject, email (which must be verified),
 // or Entra's upn / preferred_username with allowed_tenants set.
 func (o OIDC) IdentityClaimWarning() string {
-	if o.BySubject() {
-		return ""
-	}
-	claim, _ := o.ClaimsOrDefault()
-	switch {
-	case claim == "email":
-		return ""
-	case (claim == "upn" || claim == "preferred_username") && len(o.AllowedTenants) > 0:
+	claim, ok := o.IdentityClaimRisk()
+	if !ok {
 		return ""
 	}
 	return fmt.Sprintf("auth.oidc.identity_claim %q must be controlled by the identity provider, not editable by users or tenants you do not trust; set auth.oidc.allowed_tenants (Entra), use email (verified), or set auth.oidc.identity: subject", claim)
+}
+
+// IdentityClaimRisk says the identity claim may be user-controlled (the case IdentityClaimWarning words) and names the claim, so that a
+// console can word the warning in its own language.
+func (o OIDC) IdentityClaimRisk() (claim string, risky bool) {
+	if o.BySubject() {
+		return "", false
+	}
+	claim, _ = o.ClaimsOrDefault()
+	switch {
+	case claim == "email":
+		return "", false
+	case (claim == "upn" || claim == "preferred_username") && len(o.AllowedTenants) > 0:
+		return "", false
+	}
+	return claim, true
 }
 
 // ClaimsOrDefault returns the identity and name claims.

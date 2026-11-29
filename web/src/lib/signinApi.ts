@@ -49,7 +49,8 @@ export type SignInView = {
   authMode: string
   auditAvailable: boolean
   trustedIssuers: TrustedIssuer[]
-  oidcWarning: string
+  /** the identity-claim warning as a code and parameters, worded by the console (null = none) */
+  oidcWarning: { code: string; params: { claim: string } } | null
   local: { available: boolean; adminExists: boolean }
   secrets: { available: boolean; captcha?: SecretView; oidc?: SecretView }
   has_captcha_secret: boolean
@@ -63,7 +64,7 @@ export type SecretIntent = { set: Partial<Record<SecretName, string>>; clear: Se
 
 export type Change = { path: string; area: string; from: string; to: string }
 export type Note = { code: string; message: string }
-export type FieldError = { field: string; message: string }
+export type FieldError = { field: string; message: string; code?: string; params?: Record<string, unknown> }
 export type Refusal = { code: string; message: string; field?: string; fields?: FieldError[] }
 
 export type SignInPreview = {
