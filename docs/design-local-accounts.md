@@ -380,15 +380,15 @@ wrong, so a guess never learns that the password alone was right.
 5. **The name is looked up** (an in-memory read). A lock of scope `account` is checked now, from the store for an
    existing account and from the name table for any other name, with the same answer and fixed delay as step 3.
    Unknown, `invited`, `reset_pending`, `disabled` or `removed`, or an account whose `restricted` or `passkey_only`
-   state refuses this attempt: a **dummy argon2id** while the dummy-hash budget allows, otherwise an equal wait
-   (8.6), then the same answer as a wrong password. Here the timing would otherwise show the account's state.
+   state refuses this attempt: a **dummy argon2id, always** (8.6), in the same slot and with the same parameters as a
+   real check, then the same answer as a wrong password. Here the timing would otherwise show the account's state.
    Otherwise the password, by argon2id, in a slot (8.7), and then the code.
 6. **`sso_only`** (2.1), when active, is checked only **after** the password and the second factor verified. Until
    then every outcome, for unknown names, non-admins and admins alike, is the same `403 sso_required` ("use your
    organisation's sign-in"): a wrong password, an unknown name and a non-admin's correct credentials cannot be told
    apart. Only an admin whose credentials verified is let through. The cost of this order: under `sso_only` every
-   local attempt costs one argon2id run (no cheap refusal for non-admins), bounded by the throttle, the dummy-hash
-   budget and the CAPTCHA; an admin who mistypes sees "use your organisation's sign-in" rather than "wrong
+   local attempt costs one argon2id run (no cheap refusal for non-admins), bounded by the throttle, the hashing slots
+   and the CAPTCHA; an admin who mistypes sees "use your organisation's sign-in" rather than "wrong
    password"; and non-admins' attempts count as guesses toward their counters like any other.
 7. Any other failure: `401 sign_in_failed`, "username, password or code is wrong", whatever failed. It adds to the
    counters of 8.2–8.5.
@@ -520,8 +520,8 @@ A local sign-in passes, in order:
    throttle (8.2); the locks of scope `ip` and `ip_account` (8.3). A verified passkey assertion, verified at this
    point when given, goes past the throttle and the locks.
 2. **The name is looked up**: the lock of scope `account` (same answer and delay as step 1), then the account's state
-   and the restriction states (8.4), with a dummy argon2id, or past the budget an equal wait (8.6), wherever the
-   answer would otherwise come faster for an account that cannot sign in.
+   and the restriction states (8.4), with a dummy argon2id, always (8.6), wherever the answer would otherwise
+   come faster for an account that cannot sign in.
 3. The password and the second factor.
 4. `sso_only`, only after step 3 succeeded (5.6).
 
@@ -624,7 +624,6 @@ Matched to PSP (`psp/internal/ports/repos.go:1270-1295`) and RP (`rp/internal/ap
 | locks of scope `ip` (by bucket) and `ip_account` (in the pair table) | memory, for every typed name | the lock duration |
 | locks of scope `account` for **existing** accounts, `consecutive_failures`, `totp_failures`, `passkey_path_failures` | the store | 8.3, 8.4 |
 | locks of scope `account` for names that do **not** exist | memory, the name table | the lock duration |
-| dummy hashes | memory | 60 per minute for the server, 2 per minute per bucket |
 
 CAPTCHA triggers read only the memory tables, which treat existing and unknown names alike, so whether a CAPTCHA
 appears never says whether a name exists. Bounds: the pair table 100 000 rows, at most 1 000 per bucket; the name
@@ -641,67 +640,77 @@ names and then fill the name table (some 250 buckets for an hour at 200 new rows
 learn whether a username exists. Usernames are not secret here (they are in `auth.roles`), so this residual is
 accepted.
 
-**The dummy-hash budget.** Dummy argon2id runs (5.6 step 5) are limited to **60 a minute for the server and 2 a
-minute per bucket**, in both CAPTCHA modes, so the buckets that spend the budget are the ones that run out of it.
-Past either limit, an unknown or non-active name is answered after **sleeping** instead of hashing. The sleeper
-joins the slot queue like a real check and, when its turn comes, releases the slot at once, so it waits the queue
-time **of this moment**; then it sleeps until the rest of a real check's time, drawn from the **service-time ring**
-(below): what a real wrong-password check took from the start of its handler to its answer, less its own wait for a slot,
-so it includes the lookups, the reservations, the hash, the comparison and the bookkeeping and not only the hash. Its
-total therefore has its own queue wait plus a real check's whole service time, median and jitter. It never answers
-`busy`, and real accounts keep hashing in their slots.
+**Every name that cannot sign in is hashed, always (owner's decision of 2026-11-28).** An unknown, `invited`, `reset_pending`,
+`disabled` or `removed` name, and an account whose `restricted` or `passkey_only` state refuses the attempt, is answered after a real
+argon2id run (`deadEnd`) in **the same slot and with the same parameters as a real check**: the slot class of a real check from the same
+network (the reserved slot for a known network), against a fixed dummy hash made with the server's parameters. There is no budget, no
+sample of durations, no ring of recent service times, no sleep and no estimate of anything: the answer's time is whatever a real check's
+is, under whatever load there is, because it is the same work. The first version of this design limited dummy hashes to 60 a minute for
+the server and 2 for a bucket and answered past the limit after a sleep drawn from a sample of real runs. Three rounds of review showed
+what that costs, and the owner chose to stop emulating:
 
-**The service-time ring** is a second ring of 256 entries, each a service time with the queue wait that went with it, fed by
-every real failed password or code check at the point where the answer is sent. What it records is **server-side work only**:
-the clock starts **when the request body has been read**, for real checks and sleepers alike, so a client that sends its body slowly
-is in no sample. An entry is **clamped to 3 times the median of the hash-only sample**, and **one network holds at most 4 entries**
-(its older ones go first), so neither a stalled check nor one network can steer it. A sleeper draws the service time of one of the 16
-entries whose queue wait is closest to its own: waiting and service time grow together under load, and drawing them independently
-made the sleepers' times less spread than the real checks'. The ring is **filled before local sign-in opens**: at start the service
-runs the real sign-in path 16 times on names that are no account (one network each, nothing counted, audited or kept) and the
-endpoints under `/auth/local/` answer `503 busy` with `Retry-After: 1` until it is done; the fallback to the hash-only sample remains
-only as a guard. A sleeper takes off the time it has already
-spent outside the queue, and a running estimate of the **median** lateness of a timer on this machine now (a median,
-because the lateness has a long tail and its mean would make most answers early), so that its median answer comes when it
-was drawn to. The correction is capped at 2 ms and at half of the sleep, so nobody who loads the machine can make the sleepers
-answer early.
+- **Emulation cannot be sound against load the attacker shapes.** The time of a real check is the wait for a slot plus the hash under
+  the CPU and memory contention of the moment, and the attacker's own traffic sets both. Any model of that time (a sample, a ring of recent
+  checks, an estimate of the timer's lateness) lags the machine and can be steered: slow request bodies poisoned the ring, a sample taken in
+  a quiet minute misjudged a loaded one, and the sleepers' shape differed from a real check's however the draw was made.
+- **Refusing the bucket leaks exactly.** The only alternative to a hash or an emulation is a refusal that takes none, and a refusal that
+  takes no hash is distinguishable from a check that does, which is the existence of the name.
+- **The slots and the throttle already bound the CPU.** At most two general slots and one reserved one run argon2id at any moment, and the
+  throttle, the flood ceiling and the CAPTCHA bound how many attempts reach a slot. Hashing every dead end adds no CPU that an attempt
+  with a real name did not already add.
 
-**The hash-only sample** is a ring of 256 durations:
+The cost is the residual risk of "Hashing capacity under attack" below, which the owner accepted.
 
-- **Seeded at start** by 16 calibration hashes run in the background on a fixed input, through the slots.
-- **Before it holds 16 durations** (the first seconds after start), the budget does not switch to sleeping:
-  unknown and non-active names run a real dummy hash, as within the budget. Sign-in is not delayed by the
-  calibration.
-- **Bounded per source:** one bucket, and one account, may hold at most 16 entries; a further duration from them
-  replaces their own oldest entry, so no bucket or account can steer the distribution. Calibration entries are
-  replaced as real ones arrive.
+**The rule.** *No state may be changed only by dead-end names if that state later changes what any request sees.* A dead end counts in the
+memory tables exactly as a wrong password does (the network's row, the pair's, the name's), writes the same aggregated audit events, takes
+the same slot and the same writer, and creates nothing that a name that is an account would not: no account state, no username record, no
+used-attempt entry, no budget. The test `TestDeadEndsAndWrongPasswordsLeaveTheSameState` holds every counter and set that decides a later
+answer equal after unknown-name attempts and after wrong-password attempts.
 
 **Counter writes are off the response path.** A failed attempt's store updates (`consecutive_failures`,
 `totp_failures`, `passkey_path_failures`, an `account` lock) are written **after the answer has been sent**, through
 the single writer (4.3), with their audit line appended by `RecordSync`, so an existing account's failure takes
 no longer to answer than an unknown name's. If that write or its audit append fails, the answer already sent stands;
 the server enters the fail-closed state of section 10, and it is the **next** attempt that is refused with
-`503 audit_unavailable`. Changes (4.3) still write before they answer; only these counters move. So nobody can exhaust the budget to block others: the cost of a made-up name past the budget is a sleeping
-goroutine, bounded by the flood ceiling and the throttle, and the answer is the same as before the budget ran out.
+`503 audit_unavailable`. Changes (4.3) still write before they answer; only these counters move.
 
-**What this guarantees, and what it does not.** An unknown or non-active name past the budget is answered after the queue wait of this
-moment plus a service time drawn from the ring of real checks, then the same answer as a wrong password. So its response time has the
-distribution of a real check's queue wait plus a real check's service time (the hash and the work around it), **to within how well the
-ring follows the machine**: the ring follows a change in CPU speed (thermal throttling, a noisy neighbour) only as fast as real checks
-arrive, while the queue part is always current, and **to within the timer's lateness**, whose median is taken off. Timing only the hash, as
-the first version did, left out the work around it. It does not make the two indistinguishable to an observer who can take thousands of samples with a better clock than the noise;
-the bound is "the variance of one argon2id run" (8.8), and the test asserts exactly that: against a baseline of real checks measured
-against each other under the same conditions (interleaved in random order, more workers than hashing slots so that the queue wait is in
-every sample, 1 500 samples each, the real checks spread over accounts so that none is restricted and none becomes a sleeper itself), the
-sleepers' **median** (not shifted) must be within 3% or 0.5 ms of the real checks', whichever is larger, and their **shape**, with the
-location taken out, may differ no more than the real checks differ among themselves plus 0.05. One run, no retry. Measured: medians within
-1.5% (0.17 ms) of the real checks', and KS D of 0.013 to 0.024 for the sleepers against 0.022 to 0.041 for the real checks among themselves.
-The strict test cannot run under the race detector, which slows the populations unevenly: `make test-timing` runs it, in its own CI step
-on every change to Go code; the `-race` run has a light version (200 per population) that checks only that the sleepers draw from the ring.
-A second test sends real checks with bodies that take 150 ms from 40 networks and asserts the sleepers stay as fast as before. (The design asked
-for 500 samples with the real parameters; the test uses cheap ones.) Under `sso_only` the same holds for a refusal against an
-administrator's success: it waits for a time drawn around the running estimate of the write the success makes (5.6), and nobody who is
-not an administrator reaches a second-factor check, whether the password was right or wrong.
+**What this guarantees, and what it does not.** A name that cannot sign in is answered after one argon2id run in the slot of its class,
+then the same answer as a wrong password, so its response time has the distribution of a real check's: the same wait for a slot, the same
+hash, the same work around it (the lookups, the reservations, the code check, 8.8). What differs is microseconds of bookkeeping (a real
+account's reservation under its lock) against a hash of tens of milliseconds. It does not make the two indistinguishable to an observer who
+can take thousands of samples with a better clock than the noise; the bound is "the variance of one argon2id run" (8.8). Three tests assert
+it, each in three phases, **quiet; under a concurrent load from many networks that an attacker shapes (eight in flight beside six
+measuring workers, on three slots); and quiet right after the load**, with 500 requests per population per phase interleaved in random order
+and more workers than slots: an unknown name against a wrong password on a real account, and, under `sso_only`, a non-administrator's right
+password against an administrator's right password with a wrong code. In every phase the populations' **medians, not shifted**, must be
+within 3% or 0.5 ms, whichever is larger, and their **shapes**, with the location taken out, must differ no more than the baseline's own two
+halves differ plus 0.05. One run, no retry. The strict tests cannot run under the race detector, which slows the populations unevenly:
+`make test-timing` runs them, in their own CI step on every change to Go code; the `-race` run has light versions (80 per population) that
+check what holds in any build: every request hashed exactly once, every `sso_only` refusal the same 403, and the populations of the same
+order in all three phases. `TestEveryDeadEndAttemptHashesExactlyOnce` asserts that the number of argon2id runs equals the number of
+attempts that reach the hashing step (200 attempts, 200 runs, from one network and from many, at any time).
+
+#### Hashing capacity under attack
+
+With every dead end hashed, an attacker can fill the hashing slots, and that is the residual risk. The numbers (argon2id at 64 MiB, t = 3,
+p = 4, which takes roughly 50 to 100 ms in a slot):
+
+- **Capacity:** two general slots (the third is reserved), so roughly **20 to 40 hashes a second** for everyone together.
+- **With the CAPTCHA off,** a network that reaches the throttle is refused with no hash, so one network causes at most `max` hashes (10 by
+  default) per window (15 minutes): about 0.011 a second. Saturating 20 to 40 a second takes **about 2 000 to 4 000 networks** (IPv4
+  addresses, IPv6 /48s), each sending ten attempts in a quarter of an hour.
+- **With the image CAPTCHA,** every attempt past the threshold needs a solved CAPTCHA, and a network may hold 30 solves in the solved set at
+  a time (5 minutes): 0.1 a second. At about 24 hashes a second that is **about 240 networks**, each with OCR software for the images (the
+  console warns that the image provider is weak, 8.5).
+- **With a third-party provider,** the solves are paid for: at an order of one to three dollars a thousand, 24 hashes a second is
+  about 2 million solves a day, **roughly 2 000 to 6 000 dollars a day**, and the provider bears the abuse detection.
+
+What the attack achieves: while the general slots are full, a new network's sign-in waits in the queue and, after 5 seconds, answers `503
+busy` (real users from networks the account does not know, and every dead end alike). What it does not: **the reserved slot still serves
+known networks** (an attempt from a network in the account's `good_buckets`) **and re-authentication**, so the people who are signed in and
+the usual networks of the account holders keep a hash that a flood cannot take; single sign-on does not use the slots at all, so an
+administrator can still get in at `/auth/login?local=1` through the provider; and `rackbook accounts recover` works offline. The test
+`TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes` holds the general slots with long hashes and asserts exactly this.
 
 ### 8.7 Attempts, sets and capacity (when the CAPTCHA is enabled)
 
@@ -735,11 +744,31 @@ busy`. The CAPTCHA and a passkey assertion are verified before a caller queues.
 ### 8.8 Uniform answers
 
 Unknown, invited, reset-pending, disabled and removed accounts, and refusals by `restricted` or `passkey_only`, get
-exactly the answers an existing account gets, after one argon2id run against a fixed dummy hash, or past the budget
-a sleep with the same distribution (8.6). Refusals taken before the name is looked up (flood, CAPTCHA, throttle, `ip`
+exactly the answers an existing account gets, after one argon2id run against a fixed dummy hash, always, in the slot and with the
+parameters of a real check (8.6). Refusals taken before the name is looked up (flood, CAPTCHA, throttle, `ip`
 and `ip_account` locks), and the `account` lock right after it, take no hash, a fixed delay, and the same answer for
-every name. Under `sso_only` every failure is `sso_required` (5.6). The residual is the
-variance of one argon2id run.
+every name. Under `sso_only` every failure is `sso_required` (5.6). The residual is the variance of one argon2id run.
+
+**Every `sso_only` refusal path, and the real work each does before its answer.** Under `sso_only` the timing is not imitated either: the
+same work is done, with no state changed (`ProbeTOTP` takes the account writer and checks the code against the account's secret, or a dummy
+one when there is no account, and drops the result: no step is stored, no counter moves).
+
+| Case | Work before the `403 sso_required` |
+|---|---|
+| Unknown, `invited`, `reset_pending`, `disabled`, `removed`, or `restricted` or `passkey_only` without a way in | the throttle's reservation; one dummy argon2id in the slot of its class; `ProbeTOTP` when a code was sent |
+| Any account, **wrong password** | the reservation; the argon2id check; `ProbeTOTP` when a code was sent |
+| **Non-administrator, right password**, a code sent | the reservation; the argon2id check; `ProbeTOTP` (the code is checked and the result dropped) |
+| Non-administrator, right password, no code | the reservation; the argon2id check (there is no code to check, as for an administrator with none) |
+| **Administrator, right password, wrong code** | the reservation; the argon2id check; the reservation of a code attempt; `UseTOTP` (the account writer, the code against the secret, which fails): the same writer and the same check as `ProbeTOTP` |
+| Administrator, right password, no code | the reservation; the argon2id check |
+| Administrator, right password, the code's limit spent | the reservation; the argon2id check; `ProbeTOTP` |
+| **Administrator, right credentials** | the check, the code or the passkey, then the audited write of the sign-in and the session: `200`, not `403` |
+
+The rows in bold are the ones the strict test compares (non-administrator against administrator with a wrong code). What differs between
+the first seven rows is microseconds of bookkeeping (a reservation under the account's lock, the reservation of a code attempt): nothing
+that load can stretch. The last row differs from all the others by its **status code** (`200` against `403`) and, with it, by the audited
+write it makes before answering; the status already says which it is, so there is nothing to hide, and nothing is done to disguise it.
+Refusals before the name is looked up take no hash and are the same for every name whether or not `sso_only` is on.
 
 ### 8.9 What the holder of a local account can count on
 
@@ -814,7 +843,7 @@ auth:
 ```
 
 Constants, not settings: argon2id parameters, TOTP parameters, the flood ceiling, the set and table sizes, the
-dummy-hash budget, the hashing slots, the image budget, the probe.
+hashing slots, the image budget, the probe.
 
 ### 9.3 Secrets
 
@@ -1033,8 +1062,8 @@ Each ships with a demo in three languages before merge.
    pipe) and the online CLI including `recover`. **Built (2026-11-28): see "As built, piece 4".**
 5. **CAPTCHA:** authcore's `TokenVerifier` and `ImageGenerator` as RP uses them, with the sealing `Store`; attempt
    tokens, the replay and solved sets, budgets, the hostname rule, concurrency, the outage probe. authcore/captcha
-   brings `github.com/mojocn/base64Captcha` and its image libraries into `go.sum` for the first time; this PR reviews
-   them. **Built (2026-11-28): see "As built, piece 5".**
+   first brought `github.com/mojocn/base64Captcha` and its image libraries into `go.sum`; with authcore#44 it does not (see "As built,
+   piece 5"). **Built (2026-11-28): see "As built, piece 5".**
 6. **The Sign-in & security page:** the Security and SSO tabs, `yamledit` commits with diff preview, secrets with
    `has_*` and *Change*/*Clear*, the environment override, the OIDC test sign-in, `settings_changed`.
 7. **My account, re-authentication and Users administration**, with revocation and `pending_revocations`.
@@ -1050,7 +1079,7 @@ store (one writer, audit first, the start sequence of 4.3, the gap rules of 4.4)
 the OIDC binding, the three username records, argon2id with three slots (one reserved), the password rules, TOTP,
 the checkpoint (4.6) and the offline commands `rackbook accounts list | rekey | accept-restore | discard-store`. Nothing is
 reachable from HTTP: `rackbook serve` neither takes `--state-key-file` nor reads `RACKBOOK_STATE_KEY`. Not built here: sign-in,
-sessions, the `local` method, pages, the CAPTCHA, the throttle, the counter tables, the dummy-hash budget and its sample (8.6),
+sessions, the `local` method, pages, the CAPTCHA, the throttle, the counter tables,
 and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disable`, `enable` and `end-sessions` (piece 4).
 
 **Where it differs from, or fills in, the text above:**
@@ -1224,7 +1253,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **The one-step sign-in (5.6)** in the order of 8.1: flood ceiling (600 a minute per /48 or IPv4 address, `429`); a passkey
   assertion verified before any hash; the throttle and the `ip` and `ip_account` locks (fixed 250 ms, no hash, the same for every
   name); the name lookup; the `account` lock (from the store for an account, from the name table otherwise); a dummy argon2id
-  (or, past the budget, an equal wait) for every name that cannot sign in; the password in a slot (the reserved one from a known
+  (always, from the rebuild of 2026-11-28, see "As built, piece 5") for every name that cannot sign in; the password in a slot (the reserved one from a known
   network); the code or the passkey; `sso_only` only after both verified; the audit line (`login`, `RecordSync`) before the
   session. The failure counters of an answered attempt are written after the answer (`Content-Length` known, `Flush`ed first); if
   that write fails the next attempt is the one refused with `503 audit_unavailable`.
@@ -1236,9 +1265,8 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **Counters (8.6):** the bucket table (throttle), the pair table and the name table, keyed by HMAC under a key made at start,
   bounded as 8.6 says (100 000 pair rows, 1 000 per bucket, 50 000 name rows, 200 new name rows per bucket and hour; the rows
   with the fewest failures go first, locked ones too), a name or pair without a row gets the throttle only; the store's
-  `consecutive_failures`, `totp_failures`, `passkey_path_failures` and `account` locks. The dummy-hash budget (60 a minute, 2 per
-  bucket), the hash-only sample (256 entries, at most 16 per bucket and per account, 16 calibration runs in the background at
-  start, no sleeping before it holds 16) and the sleeper (queue wait of the moment, then a drawn duration). `clientip.Bucket` and
+  `consecutive_failures`, `totp_failures`, `passkey_path_failures` and `account` locks. (Piece 4 also built a dummy-hash budget, a
+  sample of hash durations and a sleeper; all three were removed on 2026-11-28, see "As built, piece 5".) `clientip.Bucket` and
   `clientip.Addr`. Aggregated `login_refused` events (first per account per bucket and minute in full, a `summary` after, beyond
   100 buckets one summary without `addr`).
 - **Links and setup (5.1 to 5.5, 5.8):** `accounts.Store.Invite`, `OpenLink` (the 30-minute hold bound to a browser by a cookie
@@ -1340,11 +1368,9 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **Smaller changes:** the local-admin guard counts `restricted` and `passkey_only` administrators; a repeated open of a link keeps
   the first 30-minute hold; the flood ceiling is checked before any body is read; the passkey user handle has its own subkey
   (`rackbook passkey handle v1`); the admin socket is made in a private directory and moved to its name (no process-wide umask);
-  a wrong password takes the account writer like a right one (`Store.ProbeTOTP`); under `sso_only` a non-admin's right credentials
-  make the same synced audit write an administrator's sign-in does; `reauth_failures` is cleared when the sessions end and on a full
-  sign-in; under `sso_only` every refusal waits for a time drawn around the running estimate of what an administrator's success
-  spends writing before its answer (nothing is written for it, no lock is held while it sleeps, the waiters are bounded to 64 for the
-  whole server and past that the answer is the `503 busy` of the hashing slots, and the refusals stay aggregated per network and minute); the current password that proves a second-factor reset is reserved against the account's
+  a wrong password takes the account writer like a right one (`Store.ProbeTOTP`); `reauth_failures` is cleared when the sessions end and
+  on a full sign-in; under `sso_only` every refusal first waited for a time drawn around the running estimate of what an administrator's
+  success spends writing (removed on 2026-11-28: under `sso_only` the same work is done instead, see 8.8); the current password that proves a second-factor reset is reserved against the account's
   persistent counter; a ticket of the tables gives back only into the window it was counted in; the offline `disable` and `remove` apply the last-administrator guard when `--config` names rackbook.yml; `remove`,
   `disable` and `reset --all` ask for confirmation (`--yes` skips it).
 - **Administrators act through the command line only.** The `/api/admin/accounts` endpoints and the Users screens are piece 7;
@@ -1358,7 +1384,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   that confirms the factor would fail, so nothing wrong is ever stored).
 - **Throttle on setup proofs.** The existing password or factor a reset link asks for is checked in the reserved slot and counts
   in the memory tables like a sign-in; ten failures kill the link (in memory, forgotten at a restart).
-- **Tests of timing** run the Kolmogorov-Smirnov comparison with cheap argon2id parameters and 150 samples each (`accounts.NewHasherCost`
+- **Tests of timing** (the first version; replaced on 2026-11-28 by the three-phase tests of 8.6) run the Kolmogorov-Smirnov comparison with cheap argon2id parameters and 150 samples each (`accounts.NewHasherCost`
   is the seam; the server never calls it), with a critical value at alpha = 0.00001 because the machine is shared.
 - **zh-TW** uses 通行密鑰 for a passkey, as the console already did.
 - **`piece4SignInBuilt` is true, and the full list is still missing.** The full common-password list (at least 10 000 entries) is not in
@@ -1446,17 +1472,23 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   and the settings page that writes `auth.captcha` (piece 6), and any audio alternative.
 - **The sources of the CSP** are the ones the providers publish for a content-security policy; they have not been run against a live
   widget, because no real key was used. Check them once, with the real Turnstile key, before relying on them.
-- **`golang.org/x/image` is required at v0.45.0, above the v0.23.0 that base64Captcha asks for,** because v0.23.0 carries nine published
-  advisories (GO-2026-4815, -4961, -4962, -5031, -5032, -5061, -5062, -5066, -6222); the code never reaches them (the digit driver
-  draws with its own bitmaps), but a module that is required and affected is a finding of its own.
+- **The rebuild of 2026-11-28 (owner's decision: unknown names always get a real hash).** The dummy-hash budget, the hash-only sample, the
+  sleeper, the service-time ring and everything built around them (calibration, the 503 while calibrating, `sleepFor`, the lateness
+  estimate, `ssoDelay` and its estimate) are gone; every name that cannot sign in is hashed in the slot of a real check (8.6), and under
+  `sso_only` the refusals do the same real work (8.8). Piece 5's earlier timing work in this section is superseded by it.
+- **authcore is at `252b064`** (authcore#44): its captcha package no longer imports `github.com/mojocn/base64Captcha`. It draws the digit
+  image with a package of its own, derived from that library's digit driver, with no fonts. So Rackbook's binary links none of
+  base64Captcha, freetype, `golang.org/x/image` or the fonts (`go list -deps ./... | grep -c base64Captcha` prints 0), the requirement of
+  `x/image` at v0.45.0 that an earlier round of this piece added is gone with them, and the open item about the embedded fonts is closed.
+  `THIRD_PARTY_NOTICES` credits the derived digit code (Apache-2.0, Copyright 2017 Eric Zhou, 2019 Eric) as authcore's NOTICE asks.
 
-**Third-party notices** (FreeType License attribution for `golang/freetype`, and the others) are in `THIRD_PARTY_NOTICES`.
+**PR notes: the dependency.** authcore moves to `v0.6.3-0.20261129005549-252b06487329` (commit 252b064, authcore#44, on top of
+authcore#40's `VerifyExpect`; Apache-2.0). It adds no module to `go.sum` and removes none that Rackbook used before this piece: with
+authcore#44 the image CAPTCHA needs no third-party image library. `govulncheck` (`go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`, as
+CI runs it): no vulnerability is reachable; the one module-level advisory left, GO-2026-5932 in `golang.org/x/crypto@v0.57.0`, was there
+before this piece, and its fix is not in a release yet.
 
-**PR notes: what the dependency brought in.** authcore moves to `v0.6.3-0.20261123100511-727a978ab139` (commit 727a978, authcore#40:
-`VerifyExpect`, `Result.Action/CData/ActionMismatch/CDataMismatch`; Apache-2.0). New to `go.sum` and the build:
-
-| Module | Version | Licence | Role |
-|---|---|---|---|
+---|---|---|---|
 | `github.com/mojocn/base64Captcha` | v1.3.8 | Apache-2.0 | the image drivers behind authcore's `ImageGenerator` |
 | `github.com/golang/freetype` | v0.0.0-20170609003504-e2365dfdc4a0 | FreeType License (FTL) **or** GPL-2.0-or-later, at the user's choice; FTL is the one that applies here | TrueType rendering for base64Captcha (an old, unmaintained pseudo-version) |
 | `golang.org/x/image` | v0.45.0 | BSD-3-Clause | fonts and image types for base64Captcha (raised from its v0.23.0, above) |

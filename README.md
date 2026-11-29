@@ -1264,10 +1264,12 @@ auth:
   `restricted` (a password check only from one of its ten most recent known networks, or after a passkey) and at `cap`
   `passkey_only`. **Second-factor limits:** ten wrong codes behind a right password in 24 hours stop TOTP for the account; ten
   wrong passwords after a verified passkey in an hour stop the passkey path.
-- **Hashing.** argon2id (64 MiB, t=3, p=4) in three slots, one reserved for re-authentication and known networks. Unknown
-  and non-active names are answered after a dummy hash too; past 60 dummy hashes a minute for the server or 2 per network,
-  the answer sleeps as long as a real check took (drawn from a sample of real runs) instead, so the budget cannot be
-  exhausted to block others and the timing does not show which names exist.
+- **Hashing.** argon2id (64 MiB, t=3, p=4) in three slots, one reserved for re-authentication and known networks. Every name that cannot
+  sign in (unknown, invited, reset-pending, disabled, removed, restricted) is answered after a real hash too, in the same slot and with the
+  same parameters as a real check, always: there is no budget and nothing imitates timing, so load cannot tell the two apart. The cost is
+  that an attacker with enough networks can fill the two general slots (roughly 20 to 40 hashes a second): new networks then get `503 busy`,
+  while known networks and re-authentication keep the reserved slot (design, "Hashing capacity under attack"). Under `sso_only` the
+  refusals do the same real work too (the code is checked and the result dropped).
 - **Aggregated audit events.** Per network and minute the first refusal of each account is a `login_refused` event; the rest
   are one `login_refused` with `code: summary` and the counts. Nothing a person typed, no password, code or link, and no
   typed name that is not an account, is ever logged or audited.
