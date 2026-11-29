@@ -51,7 +51,7 @@ func consoleSecretEnv(t *testing.T, o options) (*env, *fakeSecrets) {
 	e := newEnv(t, o)
 	fs := &fakeSecrets{}
 	fs.put(e.idpS.URL, clientID, clientSecret)
-	e.svc.o.ClientSecret, e.svc.o.Secrets = "", fs
+	e.svc.o.ClientSecret, e.svc.o.Secrets, e.svc.o.TrialAllowPrivate = "", fs, true
 	return e, fs
 }
 
@@ -254,10 +254,15 @@ func TestTrialSucceedsEndsInAResultAndChangesNothing(t *testing.T) {
 		t.Fatalf("%d %q", r.StatusCode, r.Loc())
 	}
 	got, ok := e.svc.TrialResult(tr.ID, e.adminIdentity())
-	if !ok || got.State != TrialOK || got.Identity != "kazuha@kazuha.org" || got.Role != "admin" || !got.Admin || got.Fingerprint != oc.Fingerprint() {
+	if !ok || got.State != TrialOK || got.Identity != "kazuha@kazuha.org" || got.Role != "admin" || !got.Admin || got.Fingerprint != e.svc.TrialFingerprint(oc, "") {
 		t.Fatalf("%+v %v", got, ok)
 	}
-	if !e.svc.TrialPassed(oc.Fingerprint(), e.adminIdentity()) || e.svc.TrialPassed("another", e.adminIdentity()) || e.svc.TrialPassed(oc.Fingerprint(), &auth.Identity{ID: "ed@kazuha.org"}) {
+	other := oc
+	other.Label = "x"
+	otherClaim := oc
+	otherClaim.NameClaim = "other"
+	if !e.svc.TrialPassed(oc, "", e.adminIdentity()) || !e.svc.TrialPassed(other, "", e.adminIdentity()) || e.svc.TrialPassed(otherClaim, "", e.adminIdentity()) ||
+		e.svc.TrialPassed(oc, "", &auth.Identity{ID: "ed@kazuha.org"}) {
 		t.Fatal("TrialPassed")
 	}
 	// someone else cannot read it
@@ -298,13 +303,13 @@ func TestTrialFailsWithoutTouchingTheLiveSettings(t *testing.T) {
 	b.login("admin", "")
 	session := b.cookie(SessionCookie).Value
 	live := e.svc.SSO()
-	check := func(name, reason string, tr Trial) {
+	check := func(name, reason string, tr Trial, oc config.OIDC, typed string) {
 		t.Helper()
 		got, ok := e.svc.TrialResult(tr.ID, e.adminIdentity())
 		if !ok || got.State != TrialFailed || got.Reason != reason || got.Admin {
 			t.Errorf("%s: %+v", name, got)
 		}
-		if e.svc.TrialPassed(got.Fingerprint, e.adminIdentity()) {
+		if e.svc.TrialPassed(oc, typed, e.adminIdentity()) {
 			t.Errorf("%s: a failed test counts as passed", name)
 		}
 	}
@@ -314,25 +319,25 @@ func TestTrialFailsWithoutTouchingTheLiveSettings(t *testing.T) {
 	if r.StatusCode != 303 {
 		t.Fatalf("%d %q", r.StatusCode, r.Loc())
 	}
-	check("wrong secret", "idp_error", tr)
+	check("wrong secret", "idp_error", tr, good, "not-the-secret")
 	// a tenant that is not the administrator's
 	bad := good
 	bad.AllowedTenants = []string{"99999999-0000-0000-0000-000000000000"}
 	tr, _ = e.runTrial(b, e.adminIdentity(), bad, "", "admin")
-	check("tenant", "tenant", tr)
+	check("tenant", "tenant", tr, bad, "")
 	// a claim the token does not carry
 	bad = good
 	bad.IdentityClaim = "no_such_claim"
 	tr, _ = e.runTrial(b, e.adminIdentity(), bad, "", "admin")
-	check("claims", "claims", tr)
+	check("claims", "claims", tr, bad, "")
 	// somebody signed in as someone else cannot finish another's test
 	other := e.browser()
 	other.login("editor", "")
 	tr, _ = e.runTrial(other, e.adminIdentity(), good, "", "admin")
-	check("another person's session", "session", tr)
+	check("another person's session", "session", tr, good, "")
 	// no session at all
 	tr, _ = e.runTrial(e.browser(), e.adminIdentity(), good, "", "admin")
-	check("no session", "session", tr)
+	check("no session", "session", tr, good, "")
 	// an unknown or expired test goes back to the page with error=expired
 	if r := b.get(TrialStartPath("nope")); r.StatusCode != 303 || !strings.Contains(r.Loc(), "error=expired") {
 		t.Fatalf("%d %q", r.StatusCode, r.Loc())
@@ -389,5 +394,189 @@ func TestTrialNeedsASecretForThatProviderAndIsBounded(t *testing.T) {
 	e.clk.Advance(trialTTL + 1)
 	if _, err := e.svc.StartTrial(e.adminIdentity(), oc, ""); err != nil {
 		t.Fatalf("after the expiry: %v", err)
+	}
+}
+
+// ---- a test sign-in while single sign-on is off (a first setup, a fix)
+
+func TestTrialWorksWhileSSOIsOff(t *testing.T) {
+	t.Parallel()
+	for name, prep := range map[string]func(e *env, fs *fakeSecrets){
+		"no secret stored":           func(e *env, fs *fakeSecrets) { fs.mu.Lock(); fs.set = false; fs.mu.Unlock() },
+		"a secret of another client": func(e *env, fs *fakeSecrets) { fs.put(e.idpS.URL, "another-client", clientSecret) },
+	} {
+		e, fs := consoleSecretEnv(t, options{})
+		b := e.browser()
+		b.login("admin", "") // signed in while SSO still works
+		prep(e, fs)
+		if v := e.svc.SSO(); v.Active {
+			t.Fatalf("%s: SSO is on: %+v", name, v)
+		}
+		if r := e.browser().get("/auth/oidc/start"); r.StatusCode != 404 {
+			t.Fatalf("%s: a real sign-in start while SSO is off: %d", name, r.StatusCode)
+		}
+		oc := e.svc.oidcSettings()
+		// no secret for it: one must be typed
+		if _, err := e.svc.StartTrial(e.adminIdentity(), oc, ""); err != ErrTrialNoSecret {
+			t.Fatalf("%s: %v", name, err)
+		}
+		session := b.cookie(SessionCookie).Value
+		tr, r := e.runTrial(b, e.adminIdentity(), oc, clientSecret, "admin")
+		if r.StatusCode != 303 || r.Loc() != "/admin/signin/sso?sso_test="+tr.ID {
+			t.Fatalf("%s: %d %q", name, r.StatusCode, r.Loc())
+		}
+		got, ok := e.svc.TrialResult(tr.ID, e.adminIdentity())
+		if !ok || got.State != TrialOK || !got.Admin {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		// still off, nothing issued
+		if e.svc.SSO().Active || b.cookie(SessionCookie).Value != session {
+			t.Fatalf("%s: the test changed something live", name)
+		}
+	}
+	// a real callback while SSO is off is still refused
+	e, _ := consoleSecretEnv(t, options{})
+	e.svc.o.Secrets = &fakeSecrets{}
+	if r := e.browser().get("/auth/oidc/callback?state=x&code=y"); r.StatusCode != 404 {
+		t.Fatalf("%d", r.StatusCode)
+	}
+}
+
+func TestTrialWithTheWrongSecretFailsWhileSSOIsOff(t *testing.T) {
+	t.Parallel()
+	e, fs := consoleSecretEnv(t, options{})
+	b := e.browser()
+	b.login("admin", "")
+	fs.mu.Lock()
+	fs.set = false
+	fs.mu.Unlock()
+	tr, _ := e.runTrial(b, e.adminIdentity(), e.svc.oidcSettings(), "not-the-secret", "admin")
+	if got, _ := e.svc.TrialResult(tr.ID, e.adminIdentity()); got.State != TrialFailed || got.Reason != "idp_error" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// ---- one snapshot per callback
+
+func TestACallbackIsOfOneProviderWhateverChangesDuringTheExchange(t *testing.T) {
+	t.Parallel()
+	e, _ := consoleSecretEnv(t, options{})
+	// while the provider issues the token, rackbook.yml is pushed with another client id: the sign-in was begun and exchanged for the old one
+	changed := false
+	e.idp.Mutate = func(c map[string]any) {
+		if !changed {
+			changed = true
+			e.setOIDC("client_id: "+clientID, "client_id: another-client")
+		}
+	}
+	b := e.browser()
+	if r := b.login("admin", ""); r.Loc() != "/" {
+		t.Fatalf("%q", r.Loc())
+	}
+	// the session is stamped with the client the exchange used, so under the new settings it is of the old generation and ends
+	if code, _ := b.meta(); code != 401 {
+		t.Fatalf("a login that mixed two providers works: %d", code)
+	}
+}
+
+// ---- the fingerprint covers the secret
+
+func TestTrialVouchesForTheSecretItWasMadeWith(t *testing.T) {
+	t.Parallel()
+	e, _ := consoleSecretEnv(t, options{})
+	b := e.browser()
+	b.login("admin", "")
+	oc := e.svc.oidcSettings()
+	tr, _ := e.runTrial(b, e.adminIdentity(), oc, "", "admin") // with the stored secret
+	if got, _ := e.svc.TrialResult(tr.ID, e.adminIdentity()); got.State != TrialOK {
+		t.Fatalf("%+v", got)
+	}
+	if !e.svc.TrialPassed(oc, "", e.adminIdentity()) {
+		t.Fatal("the secret in use is the one tested")
+	}
+	if !e.svc.TrialPassed(oc, clientSecret, e.adminIdentity()) {
+		t.Fatal("typing the same secret is the same secret")
+	}
+	if e.svc.TrialPassed(oc, "a-different-secret", e.adminIdentity()) {
+		t.Fatal("a different secret at save time is not vouched for")
+	}
+	if e.svc.TrialFingerprint(oc, "a-different-secret") == e.svc.TrialFingerprint(oc, "") {
+		t.Fatal("the fingerprint ignores the secret")
+	}
+	if strings.Contains(e.svc.TrialFingerprint(oc, "a-different-secret"), "a-different-secret") {
+		t.Fatal("the secret is in the fingerprint")
+	}
+}
+
+// ---- a test does not connect to private addresses
+
+func TestTrialRefusesPrivateAddresses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{nogit: true})
+	for _, issuer := range []string{e.idpS.URL, "https://169.254.169.254/", "https://10.1.2.3/", "https://[::1]:1/", "https://[fd00::1]/", "https://192.168.1.1/"} {
+		oc := e.svc.oidcSettings()
+		oc.Issuer = issuer
+		_, err := e.svc.StartTrial(e.adminIdentity(), oc, "typed")
+		if err == nil {
+			t.Errorf("%s: a test reached a private address", issuer)
+		}
+	}
+	// the same provider is reached when the guard is lifted (so the refusal above is the guard's)
+	e.svc.o.TrialAllowPrivate = true
+	oc := e.svc.oidcSettings()
+	if _, err := e.svc.StartTrial(e.adminIdentity(), oc, "typed"); err != nil {
+		t.Fatalf("with the guard lifted: %v", err)
+	}
+	e.svc.tests.mu.Lock()
+	for id := range e.svc.tests.m {
+		delete(e.svc.tests.m, id)
+	}
+	e.svc.tests.mu.Unlock()
+	if n := len(e.svc.tests.m); n != 0 {
+		t.Errorf("%d refused tests kept their slot", n)
+	}
+}
+
+// ---- the limit holds under concurrency
+
+func TestTrialLimitHoldsConcurrently(t *testing.T) {
+	t.Parallel()
+	e, _ := consoleSecretEnv(t, options{})
+	oc := e.svc.oidcSettings()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for range maxTrial * 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := e.svc.StartTrial(e.adminIdentity(), oc, ""); err == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != maxTrial {
+		t.Fatalf("%d tests started, the limit is %d", ok, maxTrial)
+	}
+}
+
+// ---- an old cookie
+
+func TestACookieWithoutTheClientEndsWhenTheProviderIsKnownToHaveChanged(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{nogit: true})
+	for name, sess := range map[string]session{
+		"no client id": {ID: "kazuha@kazuha.org", Method: "oidc", Iss: e.idpS.URL, Clm: "preferred_username"},
+		"no claim":     {ID: "kazuha@kazuha.org", Method: "oidc", Iss: e.idpS.URL, Cli: clientID},
+	} {
+		if e.svc.sameSSOGeneration(sess) {
+			t.Errorf("%s: survives", name)
+		}
+	}
+	if !e.svc.sameSSOGeneration(session{Iss: e.idpS.URL, Cli: clientID, Clm: "preferred_username"}) {
+		t.Error("a whole cookie of the provider in force ends")
 	}
 }

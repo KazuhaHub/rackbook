@@ -125,19 +125,11 @@ func (s *Service) SSO() SSOView { return s.ssoState().SSOView }
 func identityClaim(o config.OIDC) string { return o.SessionClaim() }
 
 // sameSSOGeneration says the session was issued under the issuer, client id and identity claim in force now (the settings
-// generation of design 6). A field the cookie does not carry (empty) is not compared.
+// generation of design 6). A cookie that lacks the client id or the claim (one made before they were kept) is of an unknown
+// generation and ends too: it could not be told from one of the provider before a change.
 func (s *Service) sameSSOGeneration(sess session) bool {
 	o := s.oidcSettings()
-	if sess.Iss != o.Issuer {
-		return false
-	}
-	if sess.Cli != "" && sess.Cli != o.ClientID {
-		return false
-	}
-	if sess.Clm != "" && sess.Clm != identityClaim(o) {
-		return false
-	}
-	return true
+	return sess.Iss == o.Issuer && sess.Cli != "" && sess.Cli == o.ClientID && sess.Clm != "" && sess.Clm == identityClaim(o)
 }
 
 // PollSSO writes settings_problem once when single sign-on stops being usable for a reason of the secret or the

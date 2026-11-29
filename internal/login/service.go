@@ -60,15 +60,17 @@ type Options struct {
 	Secrets SSOSecrets
 	// Pins are RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: when set, the issuer and client id of rackbook.yml must be exactly
 	// these, and the console does not edit them (9.3).
-	Pins           Pins
-	CAFile         string // extra root CAs for the IdP (private CA); optional
-	HTTPClient     *http.Client
-	Prefs          *prefs.Store   // per-person preferences (the language); nil = in memory only
-	Files          StateFiles     // nil = no passkeys
-	ReadOnly       bool           // refuse passkey changes
-	TrustedProxies []netip.Prefix // --trusted-proxy CIDRs
-	Logger         *slog.Logger
-	Audit          *audit.Log // sign-ins, sign-outs and refusals; nil = none
+	Pins Pins
+	// TrialAllowPrivate lets a test sign-in connect to loopback and private addresses; for tests that run the provider on 127.0.0.1 only.
+	TrialAllowPrivate bool
+	CAFile            string // extra root CAs for the IdP (private CA); optional
+	HTTPClient        *http.Client
+	Prefs             *prefs.Store   // per-person preferences (the language); nil = in memory only
+	Files             StateFiles     // nil = no passkeys
+	ReadOnly          bool           // refuse passkey changes
+	TrustedProxies    []netip.Prefix // --trusted-proxy CIDRs
+	Logger            *slog.Logger
+	Audit             *audit.Log // sign-ins, sign-outs and refusals; nil = none
 	// Infra is the --infra-admins and --infra-auditors lists (nil = no /infra). The login
 	// only asks them how a person is an infra administrator, for the login event and the
 	// account page; it never decides /infra access.
@@ -227,7 +229,11 @@ func (s *Service) Warm() {
 // provider is the OIDC provider of the settings in force. It is built on first use and again when the issuer, the client id,
 // the scopes or the secret change, so that a change made in the console takes effect at once.
 func (s *Service) provider() (*authoidc.Provider, error) {
-	st := s.ssoState()
+	return s.providerFor(s.ssoState())
+}
+
+// providerFor is provider for the given state of single sign-on.
+func (s *Service) providerFor(st ssoState) (*authoidc.Provider, error) {
 	if !st.Active {
 		return nil, errNoSSO
 	}
@@ -433,6 +439,12 @@ func (s *Service) setSession(w http.ResponseWriter, sess session) (session, bool
 
 // issue starts a session for id and returns it.
 func (s *Service) issue(w http.ResponseWriter, id *auth.Identity, method, cred string) (session, overage, error) {
+	return s.issueUnder(w, id, method, cred, nil)
+}
+
+// issueUnder is issue with the OIDC settings the sign-in was made under (the snapshot of its callback) stamped into the
+// session; nil takes the settings in force now.
+func (s *Service) issueUnder(w http.ResponseWriter, id *auth.Identity, method, cred string, under *config.OIDC) (session, overage, error) {
 	if method == auth.MethodLocal {
 		// A local session needs the account's session id and a verified sign-in; this path has neither, and
 		// no route may create one (the sign-in of local accounts is a later piece).
@@ -443,6 +455,9 @@ func (s *Service) issue(w http.ResponseWriter, id *auth.Identity, method, cred s
 	if method == auth.MethodOIDC {
 		sess.OIDCAt = now
 		oc := s.oidcSettings()
+		if under != nil {
+			oc = *under
+		}
 		sess.Iss = oc.Issuer
 		sess.Cli = oc.ClientID
 		sess.Clm, sess.Tid = id.OIDCClaim, id.OIDCTenant

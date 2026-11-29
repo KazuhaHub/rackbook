@@ -82,15 +82,17 @@ func oneParam(q url.Values, k string) (string, bool) {
 //  6. a role is required (else 403, logged);
 //  7. the session is issued and the browser goes to the stored return path.
 func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	if !s.ssoOn() {
-		writeErr(w, http.StatusNotFound, "sso_off", "single sign-on is not configured")
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
 	var bindID string
 	if c, err := r.Cookie(LoginCookie); err == nil {
 		bindID = c.Value
 	}
+	// A test sign-in is how a first setup or a fix is checked while single sign-on is still off (no secret yet, a secret bound to
+	// another provider): its callback is let through, and it never issues a session. Any other callback needs single sign-on on.
+	if !s.ssoOn() && !s.pending.isTest(bindID) {
+		writeErr(w, http.StatusNotFound, "sso_off", "single sign-on is not configured")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
 
 	q := r.URL.Query()
 	state, ok1 := oneParam(q, "state")
@@ -148,7 +150,14 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.trialCallback(w, r, entry, state, code)
 		return
 	}
-	p, err := s.provider()
+	// One snapshot of single sign-on for the whole callback: the exchange, the claims, the tenants and the stamp of the session are
+	// all of the provider the exchange was made with, whatever changes meanwhile.
+	st := s.ssoState()
+	if !st.Active {
+		writeErr(w, http.StatusNotFound, "sso_off", "single sign-on is not configured")
+		return
+	}
+	p, err := s.providerFor(st)
 	if err != nil {
 		s.log.Error("OIDC provider unavailable", "err", err)
 		s.loginFail(w, r, "idp_unavailable", entry.ret)
@@ -160,14 +169,14 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginFail(w, r, "idp_error", entry.ret)
 		return
 	}
-	id, tid, ov, err := s.identityFromClaims(assertion)
+	id, tid, ov, err := s.identityFromClaimsWith(assertion, st.OIDC)
 	if err != nil {
 		s.log.Warn("login failed: claims", "reason", err.Error(), "subject", sanitizeLog(assertion.Subject))
 		s.record(r, audit.Event{Event: "login_refused", Reason: "claims", Method: auth.MethodOIDC})
 		s.loginFail(w, r, "claims", entry.ret)
 		return
 	}
-	if allowed := s.oidcSettings().AllowedTenants; len(allowed) > 0 && !tenantAllowed(allowed, tid) {
+	if allowed := st.OIDC.AllowedTenants; len(allowed) > 0 && !tenantAllowed(allowed, tid) {
 		s.log.Warn("login refused: tenant not allowed", "identity", id.ID, "tid", sanitizeLog(tid))
 		s.record(r, audit.Event{Event: "login_refused", Reason: "tenant", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
 		s.loginFail(w, r, "tenant", entry.ret)
@@ -187,7 +196,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginFail(w, r, "no_role", "")
 		return
 	}
-	sess, cut, err := s.issue(w, id, auth.MethodOIDC, "")
+	sess, cut, err := s.issueUnder(w, id, auth.MethodOIDC, "", &st.OIDC)
 	if err != nil {
 		// even without its groups and roles the session does not fit a cookie: say so, never loop
 		s.log.Error("login refused: the session does not fit a cookie", "identity", id.ID, "err", err)

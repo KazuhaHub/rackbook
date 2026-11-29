@@ -1,12 +1,18 @@
 package login
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sync"
+	"syscall"
 	"time"
 
 	authoidc "github.com/KazuhaHub/authcore/oidc"
@@ -102,6 +108,7 @@ func (s *Service) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (
 		return Trial{}, err
 	}
 	id := base64.RawURLEncoding.EncodeToString(rb[:])
+	// the slot is taken under the lock, before the provider is built (that talks to the network), so that the limit holds
 	s.tests.mu.Lock()
 	now := s.now()
 	s.tests.sweep(now)
@@ -109,20 +116,73 @@ func (s *Service) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (
 		s.tests.mu.Unlock()
 		return Trial{}, ErrTrialBusy
 	}
+	t := &trial{by: by.ID, oidc: oc}
+	t.ID, t.State, t.Fingerprint, t.Expires = id, TrialPending, s.trialFingerprint(oc, secret), now.Add(trialTTL)
+	s.tests.m[id] = t
 	s.tests.mu.Unlock()
 	prov, err := authoidc.New(s.o.Context, authoidc.Config{
 		IssuerURL: oc.Issuer, ClientID: oc.ClientID, ClientSecret: secret,
-		RedirectURL: s.redirect, Scopes: oc.Scopes, HTTPClient: s.client,
+		RedirectURL: s.redirect, Scopes: oc.Scopes, HTTPClient: s.trialClient(),
 	})
-	if err != nil {
-		return Trial{}, err
-	}
-	t := &trial{by: by.ID, oidc: oc, prov: prov}
-	t.ID, t.State, t.Fingerprint, t.Expires = id, TrialPending, oc.Fingerprint(), now.Add(trialTTL)
 	s.tests.mu.Lock()
 	defer s.tests.mu.Unlock()
-	s.tests.m[id] = t
+	if err != nil {
+		delete(s.tests.m, id)
+		return Trial{}, err
+	}
+	t.prov = prov
 	return t.Trial, nil
+}
+
+// trialFingerprint names the settings under test and the client secret they are tried with (a keyed hash of it, never the
+// secret): a test vouches for those settings with that secret and for nothing else.
+func (s *Service) trialFingerprint(oc config.OIDC, secret string) string {
+	m := hmac.New(sha256.New, s.o.Key)
+	m.Write([]byte("rackbook.sso.trial.secret\x00" + secret))
+	return oc.Fingerprint() + "." + hex.EncodeToString(m.Sum(nil)[:8])
+}
+
+// TrialFingerprint is the fingerprint a test of oc has with the secret typed for it, or, when none is typed, the secret in use
+// for that issuer and client id (the fingerprint of no secret when there is none).
+func (s *Service) TrialFingerprint(oc config.OIDC, typed string) string {
+	if typed == "" {
+		typed, _ = s.secretFor(oc)
+	}
+	return s.trialFingerprint(oc, typed)
+}
+
+// trialClient is the HTTP client of a test: the one of the login, but one that refuses to connect to a loopback, link-local,
+// private or unique-local address, checked when the connection is made (so a name that resolves there is refused too, and so is
+// a rebinding), because the provider of a test is a URL that an administrator typed and the server then fetches it.
+func (s *Service) trialClient() *http.Client {
+	if s.o.TrialAllowPrivate {
+		return s.client
+	}
+	var tr *http.Transport
+	if s.client != nil {
+		if t, ok := s.client.Transport.(*http.Transport); ok {
+			tr = t.Clone()
+		}
+	}
+	if tr == nil {
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	d := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return err
+		}
+		if ip = ip.Unmap(); ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() {
+			return errors.New("a test sign-in does not connect to loopback, link-local or private addresses")
+		}
+		return nil
+	}}
+	tr.DialContext, tr.Proxy = d.DialContext, nil
+	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
 }
 
 // secretFor is the client secret of the settings in use when oc names the same issuer and client id.
@@ -131,10 +191,7 @@ func (s *Service) secretFor(oc config.OIDC) (string, bool) {
 		if s.o.Pins.Set() && oc.Issuer == s.o.Pins.Issuer && oc.ClientID == s.o.Pins.ClientID {
 			return s.o.ClientSecret, true
 		}
-		cur := s.oidcSettings()
-		if oc.Issuer == cur.Issuer && oc.ClientID == cur.ClientID && s.ssoState().Source == SourceEnv {
-			return s.o.ClientSecret, true
-		}
+		// (the environment secret always comes with its pins; this never reads rackbook.yml, which the save that asks holds locked)
 		return "", false
 	}
 	if s.o.Secrets != nil {
@@ -161,10 +218,11 @@ func (s *Service) TrialResult(id string, by *auth.Identity) (Trial, bool) {
 // TrialPassed says the administrator by has signed in successfully under settings with this fingerprint, and that the
 // identity they signed in as is an administrator under the roles in force: the proof that they will still be one after the
 // settings are saved.
-func (s *Service) TrialPassed(fingerprint string, by *auth.Identity) bool {
+func (s *Service) TrialPassed(oc config.OIDC, typed string, by *auth.Identity) bool {
 	if by == nil {
 		return false
 	}
+	fingerprint := s.TrialFingerprint(oc, typed)
 	s.tests.mu.Lock()
 	defer s.tests.mu.Unlock()
 	s.tests.sweep(s.now())
@@ -206,7 +264,7 @@ func (s *Service) trialStart(w http.ResponseWriter, r *http.Request) {
 	t := s.tests.m[id]
 	var prov *authoidc.Provider
 	var by string
-	if t != nil && t.State == TrialPending && s.now().Before(t.Expires) {
+	if t != nil && t.prov != nil && t.State == TrialPending && s.now().Before(t.Expires) {
 		prov, by = t.prov, t.by
 	}
 	s.tests.mu.Unlock()

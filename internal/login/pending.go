@@ -84,6 +84,17 @@ func (p *pendingStore) tag(id, test string) {
 	}
 }
 
+// isTest says the pending login the cookie names is the one of a test sign-in.
+func (p *pendingStore) isTest(id string) bool {
+	if id == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.items[id]
+	return e != nil && e.test != "" && p.now().Before(e.expires)
+}
+
 type takeResult int
 
 const (
