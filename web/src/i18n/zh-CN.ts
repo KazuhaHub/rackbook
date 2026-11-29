@@ -1948,6 +1948,7 @@ const messages = {
       noteCodes: {
         sso_sessions_end: '所有通过 SSO 登录的人都会被登出；由 SSO 条目匹配的角色将跟随新的提供方。',
         sso_untested: '这些设置尚未测试。请先使用“测试登录”。',
+        captcha_env_secret: '服务器环境中设置了 RACKBOOK_CAPTCHA_SECRET，无论哪个提供者生效都会使用它：它将被发送给新的提供者。请确认它是该提供者的密钥。',
         identity_claim: '身份声明可能被你不信任的人控制。请设置允许的租户、使用已验证的邮箱，或按 subject 识别人。',
       } as Record<string, string>,
       message: '提交说明（可选）',

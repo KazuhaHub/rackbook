@@ -1947,6 +1947,7 @@ const messages = {
       noteCodes: {
         sso_sessions_end: '所有透過 SSO 登入的人都會被登出；由 SSO 項目比對的角色將改為跟隨新的提供者。',
         sso_untested: '這些設定尚未測試。請先使用「測試登入」。',
+        captcha_env_secret: '伺服器環境中設定了 RACKBOOK_CAPTCHA_SECRET，無論哪個提供者生效都會使用它：它將被傳送給新的提供者。請確認它是該提供者的私密金鑰。',
         identity_claim: '身分宣告可能被你不信任的人控制。請設定允許的租用戶、使用已驗證的電子郵件，或改以 subject 識別使用者。',
       } as Record<string, string>,
       message: '提交說明（選填）',

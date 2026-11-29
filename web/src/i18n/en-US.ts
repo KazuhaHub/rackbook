@@ -1953,6 +1953,7 @@ const messages = {
       noteCodes: {
         sso_sessions_end: 'Everyone signed in through SSO will be signed out; roles matched by SSO entries will follow the new provider.',
         sso_untested: 'These settings have not been tested. Use Test sign-in first.',
+        captcha_env_secret: 'RACKBOOK_CAPTCHA_SECRET is set for the server and is used for whichever provider is live: it will be sent to the new provider. Make sure it is that provider\'s secret.',
         identity_claim: 'The identity claim may be controlled by people you do not trust. Set allowed tenants, use a verified email, or identify people by subject.',
       } as Record<string, string>,
       message: 'Commit message (optional)',

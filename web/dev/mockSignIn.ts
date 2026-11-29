@@ -205,6 +205,7 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
     if (!stateKey && secretActions.length) refuse('secrets_unavailable', 'secrets cannot be stored without the state key', 'captcha_secret')
     const repoint = ['oidc.issuer', 'oidc.client_id', 'oidc.identity_claim', 'oidc.identity'].some((k) => show(a[k]) !== show(b[k]))
     if (repoint && pr) refuse('pr_mode_repoint', 'the identity provider cannot be changed through a pull request', 'oidc.issuer')
+    if (envCaptcha && next.captcha.provider !== settings.captcha.provider && next.captcha.provider !== 'image') out.notes.push({ code: 'captcha_env_secret', message: 'RACKBOOK_CAPTCHA_SECRET is used for whichever provider is live' })
     if (repoint) out.notes.push({ code: 'sso_sessions_end', message: 'everyone signed in through SSO will be signed out' })
     if (repoint && !passed.has(fingerprint(next))) out.notes.push({ code: 'sso_untested', message: 'these settings have not been tested' })
     const ssoChanged = fingerprint(next) !== fingerprint(settings)

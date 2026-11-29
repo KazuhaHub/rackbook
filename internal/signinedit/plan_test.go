@@ -354,3 +354,60 @@ func TestACaptchaSecretBelongsToAProvider(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestAProviderChangeWithTheEnvironmentSecretWarns(t *testing.T) {
+	cfg := load(t, baseBlock)
+	f := facts()
+	f.CaptchaSecretEnv, f.CaptchaSecretSet = true, true
+	r := req(cfg, func(s *Settings) {
+		s.Captcha.Enabled, s.Captcha.Provider, s.Captcha.SiteKey = true, "hcaptcha", "site-key"
+	}, f)
+	p, err := Build(cfg, r)
+	if err != nil || p.Refusal != nil {
+		t.Fatalf("%v %+v", err, p.Refusal)
+	}
+	found := false
+	for _, n := range p.Notes {
+		found = found || n.Code == NoteCaptchaEnvSecret
+	}
+	if !found {
+		t.Fatalf("%+v", p.Notes)
+	}
+	// no warning when the provider stays, or without an environment secret
+	for _, g := range []Facts{f, facts()} {
+		r := req(cfg, func(s *Settings) { s.Throttle.Max = 3 }, g)
+		if p, _ := Build(cfg, r); p != nil {
+			for _, n := range p.Notes {
+				if n.Code == NoteCaptchaEnvSecret {
+					t.Fatalf("a warning without a provider change: %+v", p.Notes)
+				}
+			}
+		}
+	}
+	h := facts()
+	r = req(cfg, func(s *Settings) {
+		s.Captcha.Enabled, s.Captcha.Provider, s.Captcha.SiteKey = true, "hcaptcha", "site-key"
+	}, h)
+	r.Secrets = SecretIntent{Set: []string{SecretCaptcha}}
+	if p, _ := Build(cfg, r); p != nil {
+		for _, n := range p.Notes {
+			if n.Code == NoteCaptchaEnvSecret {
+				t.Fatal("a warning with no environment secret")
+			}
+		}
+	}
+}
+
+func TestANamedCaptchaSecretCannotBeSet(t *testing.T) {
+	cfg := load(t, baseBlock)
+	r := refusal(t, cfg, func(s *Settings) {
+		s.Captcha.Enabled, s.Captcha.Provider, s.Captcha.SiteKey = true, "hcaptcha", "site-key"
+	}, facts(), SecretIntent{Set: []string{SecretCaptchaFor("hcaptcha")}})
+	if r == nil || r.Code != CodeInvalid || r.Field != "captcha_secret:hcaptcha" {
+		t.Fatalf("%+v", r)
+	}
+	// a named one can be cleared
+	if r := refusal(t, cfg, func(*Settings) {}, facts(), SecretIntent{Clear: []string{SecretCaptchaFor("hcaptcha")}}); r != nil {
+		t.Fatalf("%+v", r)
+	}
+}

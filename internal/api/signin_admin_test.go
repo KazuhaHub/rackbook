@@ -877,3 +877,32 @@ func TestSignInListsProvidersWithASecretAndClearRemovesAll(t *testing.T) {
 		t.Fatalf("%v", fb.values)
 	}
 }
+
+// A named secret cannot be set (only the bare name is applied), and the answer lists what was really done, not what was asked.
+func TestSignInNamedSecretSetIsRefusedAndTheAnswerListsWhatWasDone(t *testing.T) {
+	t.Parallel()
+	e, fb := newSignInEnv(t, rolesOpts{})
+	m := e.signinRead(t)
+	set := settingsOf(m)
+	c := set["captcha"].(map[string]any)
+	c["enabled"], c["provider"], c["site_key"] = true, "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
+	code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"captcha_secret:turnstile": "a-generated-secret-value"}}), as(adminU))
+	if code != 422 || r["error"] != "invalid_settings" || len(fb.applied) != 0 || strings.Contains(e.serverFile(t), "turnstile") {
+		t.Fatalf("%d %v %v", code, r, fb.applied)
+	}
+	code, r, _ = e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"captcha_secret": "a-generated-secret-value", "oidc_client_secret": "   "}}), as(adminU))
+	if code != 200 {
+		t.Fatalf("%d %v", code, r)
+	}
+	// the blank client secret kept what was stored and was not done: only the CAPTCHA secret is listed
+	got := r["secrets"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["name"] != "captcha_secret" || got[0].(map[string]any)["action"] != "set" {
+		t.Fatalf("%v", got)
+	}
+	// nothing asked, nothing listed
+	m = e.signinRead(t)
+	_, r, _ = e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), settingsOf(m)), as(adminU))
+	if len(r["secrets"].([]any)) != 0 {
+		t.Fatalf("%v", r["secrets"])
+	}
+}

@@ -385,6 +385,13 @@ func (s *server) trialTested(r *http.Request, oc config.OIDC, typed string) bool
 	return b != nil && oc.Issuer != "" && b.TrialPassed(oc, typed, s.who(r))
 }
 
+func nonNilActions(a []map[string]string) []map[string]string {
+	if a == nil {
+		return []map[string]string{}
+	}
+	return a
+}
+
 func nonNilChanges(c []signinedit.Change) []signinedit.Change {
 	if c == nil {
 		return []signinedit.Change{}
@@ -430,8 +437,9 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 	b := s.o.SignIn
 	provider := plan.After.Captcha.Provider
 	var res *gitstore.WriteResult
-	var werr, serr error // serr: a secret that could not be stored after the file was committed
-	var stored []string  // the secrets whose change was made: names only
+	var werr, serr error        // serr: a secret that could not be stored after the file was committed
+	var stored []string         // the secrets whose change was made: names only
+	var did []map[string]string // what was really done: {name, action}
 	var saved *signinedit.Plan
 	s.o.SignInWatch.Do(func() []signinedit.Change {
 		// The CAPTCHA secret, before the file that may enable the provider. It is stored for the provider the save leaves live, and the
@@ -456,6 +464,12 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			stored = append(stored, signinedit.SecretCaptcha)
+			if set {
+				did = append(did, map[string]string{"name": signinedit.SecretCaptcha, "action": "set"})
+			}
+			for _, n := range u.Clear {
+				did = append(did, map[string]string{"name": n, "action": "clear"})
+			}
 		}
 		res, werr = s.o.Store.WriteFunc(r.Context(), func(cfg *config.Config) (*edit.Result, error) {
 			p, rs, err := signinedit.ApplyPlan(cfg, sr.req)
@@ -499,6 +513,12 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 			if len(u.Set)+len(u.Clear) > 0 {
 				if serr = b.ApplySecrets(u, actor); serr == nil {
 					stored = append(stored, signinedit.SecretOIDCClient)
+					if len(u.Set) > 0 {
+						did = append(did, map[string]string{"name": signinedit.SecretOIDCClient, "action": "set"})
+					}
+					if len(u.Clear) > 0 {
+						did = append(did, map[string]string{"name": signinedit.SecretOIDCClient, "action": "clear"})
+					}
 				}
 			}
 		}
@@ -520,7 +540,7 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("sign-in settings changed", "by", who.ID, "commit", res.Commit, "pullRequest", res.PullRequest, "changed", res.Changed(), "secrets", len(sr.set)+len(sr.req.Secrets.Clear))
-	out := map[string]any{"changed": res.Changed(), "pullRequest": res.PullRequest, "subject": res.Subject(), "file": "rackbook.yml", "secrets": secretActions(sr.req.Secrets)}
+	out := map[string]any{"changed": res.Changed(), "pullRequest": res.PullRequest, "subject": res.Subject(), "file": "rackbook.yml", "secrets": nonNilActions(did)}
 	if res.PullRequest {
 		out["pullRequestUrl"] = res.Commit // in pr mode nothing changes until the pull request is merged
 	} else {

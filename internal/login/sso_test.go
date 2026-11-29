@@ -3,6 +3,7 @@ package login
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -527,9 +528,12 @@ func TestTheProviderPolicyRefusesMetadataAndLinkLocalAndAllowsTheRest(t *testing
 	t.Parallel()
 	for ip, refused := range map[string]bool{
 		"169.254.169.254": true, "169.254.0.1": true, "fe80::1": true, "fd00:ec2::254": true, "100.100.100.200": true, "192.0.0.192": true,
-		"168.63.129.16": true, "::ffff:169.254.169.254": true, "0.0.0.0": true, "224.0.0.1": true,
+		"168.63.129.16": true, "::ffff:169.254.169.254": true,
+		// an IPv4 address behind a gateway form is the IPv4 address: NAT64, 6to4 and the IPv4-compatible form
+		"64:ff9b::a9fe:a9fe": true, "2002:a9fe:a9fe::1": true, "::169.254.169.254": true, "64:ff9b::6464:64c8": true, "2002:6464:64c8::1": true, "0.0.0.0": true, "224.0.0.1": true,
 		// a LAN, a tailnet, the host itself and a unique-local network are ordinary homes of an identity provider
 		"10.1.2.3": false, "192.168.1.1": false, "172.16.0.9": false, "100.64.1.1": false, "100.101.102.103": false, "127.0.0.1": false, "::1": false, "fd00::1": false, "8.8.8.8": false,
+		"64:ff9b::808:808": false, "2002:808:808::1": false, "::10.0.0.1": false, "2001:db8::1": false,
 	} {
 		addr, err := netip.ParseAddr(ip)
 		if err != nil {
@@ -617,4 +621,39 @@ func TestACookieWithoutTheClientEndsWhenTheProviderIsKnownToHaveChanged(t *testi
 	if !e.svc.sameSSOGeneration(session{Iss: e.idpS.URL, Cli: clientID, Clm: "preferred_username"}) {
 		t.Error("a whole cookie of the provider in force ends")
 	}
+}
+
+// A redirect that leaves https, or points at a metadata address, is refused: with a proxy only the proxy is checked when the connection is made.
+func TestRedirectsOutOfHTTPSOrToMetadataAreRefused(t *testing.T) {
+	t.Parallel()
+	for name, target := range map[string]string{
+		"plain http": "http://example.com/.well-known/openid-configuration", "a metadata literal": "https://169.254.169.254/latest/meta-data/",
+		"a metadata literal over IPv6": "https://[fd00:ec2::254]/", "NAT64 metadata": "https://[64:ff9b::a9fe:a9fe]/",
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target, http.StatusFound) }))
+		defer srv.Close()
+		c := guardedClient(srv.Client())
+		resp, err := c.Get(srv.URL)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Errorf("%s: the redirect was followed", name)
+		}
+	}
+	// a redirect that stays on https and on an allowed address is followed
+	var final *httptest.Server
+	final = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, final.URL+"/end", http.StatusFound)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))
+	defer final.Close()
+	resp, err := guardedClient(final.Client()).Get(final.URL + "/start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }

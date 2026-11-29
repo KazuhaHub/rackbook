@@ -144,6 +144,8 @@ const (
 	NoteSSOUntested   = "sso_untested"
 	NoteIdentityClaim = "identity_claim"
 	NoteSecretClears  = "oidc_secret_cleared"
+	// NoteCaptchaEnvSecret: the provider changes while RACKBOOK_CAPTCHA_SECRET is set, which serves whichever provider is live.
+	NoteCaptchaEnvSecret = "captcha_env_secret"
 )
 
 // Plan is what a change would do.
@@ -288,6 +290,9 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 		}
 	}
 	for _, n := range sec.Set {
+		if isProviderSecret(n) {
+			return &Refusal{Code: CodeInvalid, Message: "set the CAPTCHA secret as captcha_secret: it is stored for the provider this save leaves live (a named secret can only be cleared)", Field: n}
+		}
 		if sec.clears(n) {
 			return &Refusal{Code: CodeInvalid, Message: "a secret cannot be set and cleared in the same save", Field: n}
 		}
@@ -398,6 +403,9 @@ func firstSecret(i SecretIntent) string {
 // notes are the warnings of a change that is allowed.
 func notes(cur, next Settings, req Request, p *Plan) []Note {
 	var out []Note
+	if req.Facts.CaptchaSecretEnv && cur.Captcha.Provider != next.Captcha.Provider && config.TokenProvider(next.Captcha.Provider) {
+		out = append(out, Note{Code: NoteCaptchaEnvSecret, Message: "RACKBOOK_CAPTCHA_SECRET is set for the server and is used for whichever provider is live: it will be sent to " + next.Captcha.Provider + ". Make sure it is that provider's secret"})
+	}
 	if p.Repoints && cur.OIDC.Issuer != "" {
 		out = append(out, Note{Code: NoteSessionsEnd, Message: "everyone signed in through SSO will be signed out; roles matched by SSO entries will follow the new provider"})
 		if !req.Facts.LocalAdminExists && (req.Facts.TrialPassed == nil || !req.Facts.TrialPassed(next.OIDCConfig())) {
