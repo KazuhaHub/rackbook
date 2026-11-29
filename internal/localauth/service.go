@@ -304,7 +304,7 @@ func (s *Service) setProblem(on bool) {
 	s.problemSeen = on
 	s.problemMu.Unlock()
 	if changed && on {
-		s.o.Audit.Record(audit.Event{Event: "settings_problem", Code: "sso_only_without_local_admin", Area: "security"})
+		s.queue(audit.Event{Event: "settings_problem", Code: "sso_only_without_local_admin", Area: "security"}) // at the tick: a request does no I/O
 		s.log.Warn("auth.login.sso_only is on but no active local administrator with a second factor exists: it is treated as off")
 	}
 }

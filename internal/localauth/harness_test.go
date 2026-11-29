@@ -409,11 +409,17 @@ func (e *env) meter(op string) {
 	e.opsMu.Unlock()
 }
 
-// trace returns the operations since the last call, and forgets them.
+// trace returns the operations since the last call, and forgets them. The lines of one batch (audit.line) are the content of a record,
+// which the rule leaves out (8.8): what counts is the lock, the one append, the one fsync, the head.
 func (e *env) trace() []string {
 	e.opsMu.Lock()
 	defer e.opsMu.Unlock()
-	out := e.ops
+	var out []string
+	for _, op := range e.ops {
+		if op != "audit.line" {
+			out = append(out, op)
+		}
+	}
 	e.ops = nil
 	return out
 }

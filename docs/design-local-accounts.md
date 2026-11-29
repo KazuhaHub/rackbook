@@ -809,6 +809,20 @@ and background work. Exempt: CPU-only bookkeeping of microseconds, transient all
   restricted or reset between the check and the success write, or the code was just used) is answered `401` after the writer (`errNotLive`,
   `ErrNotCounterOnly`, `errTOTPReplay`). It needs the right password and a valid code, so it is not an oracle for anyone who lacks them.
 
+`TestTraceEquivalenceOverTheScripts` runs each of these twice, with names that are accounts and with names that are not, and compares the whole
+trace of operations (the lock, the append, the `fsync`, the head; the number of lines in a batch is record content and is left out): many names
+in one bucket; minute, tick and hour boundaries; wrong, junk and missing CAPTCHA answers; throttled and locked refusals; the transitions
+(restricted, `passkey_only`, the second factor's limit); and, under `sso_only`, a non-administrator's right and wrong password.
+`TestTraceIsTheSameForEveryDeadEndState` holds every state in which a name cannot sign in to the trace of an unknown name, and
+`TestTraceIsTheSameForBusyRefusals` does the same with the general slots held. The one-time `settings_problem` of an `sso_only` without a
+local administrator is queued for the tick like every other event: a request never writes it (this was found by these tests).
+Other tests: `TestRetainedMemoryIsBounded` (10^5 refusals with random names: the throttle's tables, the aggregators, the queue of events and
+the cells stay within their bounds), `TestACrashBetweenTicksLosesAtMostOneInterval`, `TestSuccessZeroesTheCountersAndAFlushKeepsThemZero`,
+the accounts tests `TestEveryFlushIsAccepted`, `TestUnlockZeroesTheCountersAndAFlushDoesNotBringThemBack` and
+`TestUnlockFlushAndFailuresRace`, and `TestTOTPReplayUnderConcurrency` (twelve requests with one right code: one gets through, for the
+sign-in, the re-authentication and the proof of a reset). That an offline command refuses while `serve` holds `rackbook.lock` is
+`TestAccountsOfflineCommandsNeedTheServerStopped`.
+
 `TestRefusalsDoNoIO` asserts that refusals of every shape leave the meters of the audit log and the store empty, with and without `sso_only`;
 `TestTraceDoesNotSayWhichNamesExist` runs the same refusals for names that exist and for names that do not, through two ticks, and compares the
 whole trace of operations; `TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite` and `TestTheSecondRequestOfAPairDoesNotDependOnTheFirst`
