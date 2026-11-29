@@ -228,8 +228,13 @@ write always encrypts the last *committed* state and can never persist an unaudi
 as `*.tmp`, `fsync`ed, renamed into place, and the directory `fsync`ed, so a named file is always complete.
 
 - **Counters** (failure counts, locks, `good_buckets`, `last_login`, `last_second_factor_failure`) keep the store's
-  current `change` and `audit_seq` and carry no `change:` id. A failed attempt's counters are written after its
-  answer is sent, with the attempt's audit line appended by `RecordSync` (8.6).
+  current `change` and `audit_seq` and carry no `change:` id. A failed attempt writes **nothing**: its counters live in
+  memory (the cells of 8.6) and the store takes them, as absolute values, at a fixed tick (5 seconds), in one write, with
+  the interval's audit records appended in one `Audit.RecordBatch` (one write, one `fsync`). A change that moves a
+  counter (a sign-in, an unlock, a reset) zeroes the account's cell inside the same write (epochs, 8.6). The durability
+  window of a counter is therefore one tick; a restart inside it loses at most that interval's failures, and never
+  invents any. Only one process may own `accounts/` at a time: `rackbook.lock`, held by `serve` and by every offline
+  command, is what guarantees it, and the in-memory counters rely on it (there is no second lock on the directory).
 - **Changes** are the events of section 10 that carry `change:`. Each:
   1. builds the new state with a fresh random `change` id and writes it to `accounts.enc.pending`;
   2. appends its audit event, carrying `detail: ["change:<id>"]` and the ids needed to re-apply it, with
@@ -622,7 +627,7 @@ Matched to PSP (`psp/internal/ports/repos.go:1270-1295`) and RP (`rp/internal/ap
 | failures per (name, bucket), for every typed name | memory, the **pair table**, keyed by (HMAC(per-start key, name), bucket) | consecutive, cleared on success |
 | failures per name, all buckets | memory, the **name table**, keyed by HMAC(name) | the throttle window |
 | locks of scope `ip` (by bucket) and `ip_account` (in the pair table) | memory, for every typed name | the lock duration |
-| locks of scope `account` for **existing** accounts, `consecutive_failures`, `totp_failures`, `passkey_path_failures` | the store | 8.3, 8.4 |
+| locks of scope `account` for **existing** accounts, `consecutive_failures`, `totp_failures`, `passkey_path_failures` | the account's **cell** in memory (authoritative), flushed to the store at every tick | 8.3, 8.4 |
 | locks of scope `account` for names that do **not** exist | memory, the name table | the lock duration |
 
 CAPTCHA triggers read only the memory tables, which treat existing and unknown names alike, so whether a CAPTCHA
@@ -667,12 +672,23 @@ the same slot and the same writer, and creates nothing that a name that is an ac
 used-attempt entry, no budget. The test `TestDeadEndsAndWrongPasswordsLeaveTheSameState` holds every counter and set that decides a later
 answer equal after unknown-name attempts and after wrong-password attempts.
 
-**Counter writes are off the response path.** A failed attempt's store updates (`consecutive_failures`,
-`totp_failures`, `passkey_path_failures`, an `account` lock) are written **after the answer has been sent**, through
-the single writer (4.3), with their audit line appended by `RecordSync`, so an existing account's failure takes
-no longer to answer than an unknown name's. If that write or its audit append fails, the answer already sent stands;
-the server enters the fail-closed state of section 10, and it is the **next** attempt that is refused with
-`503 audit_unavailable`. Changes (4.3) still write before they answer; only these counters move.
+**Counters are in memory, and refusals do no I/O.** The failure counters of an account (`consecutive_failures`, `totp_failures`,
+`passkey_path_failures`, the windows and the `account` lock) are authoritative in a **cell** in memory, one per account and a
+shared dummy cell for every name that is not an account, so a refusal does the same bookkeeping for both and touches no file.
+A cell has two parts: the **settled** counters (what the last flush wrote) and the **in-flight** places (attempts that reserved and
+have not finished); a decision reads their sum, and the restriction state (`restricted`, `passkey_only`) is **derived** from the count
+with `StateForCount`, forward only. Lock order is the writer (`wmu`) and then the cell's mutex; the request path takes only the cell's.
+A write that must reset the counters (a successful sign-in, an unlock, a reset, setup, disabling, removing, ending sessions, a
+successful re-authentication) bumps the account's **epoch** (`CounterEpoch`, `ReauthEpoch`) inside the write, and `reconcile`, called
+as the new state becomes current, zeroes the cell when its epoch is behind, so a counter can neither survive a reset nor be lowered by a
+late flush. The **tick** (`Service.Tick`, `DefaultTick` = 5 s, and once more in `Close`) drains the aggregators and the queued
+transition events, writes the store once (`FlushCounters`: absolute values, **always**, whether or not anything moved, never moving an
+epoch) and appends all the interval's audit records in one `RecordBatch`. If either fails, sign-in latches the degraded state of section 10
+until a tick succeeds (the probe is the tick; `available()` reads two atomic flags and does no I/O). The transitions
+(`account_restricted`, `account_locked`) are queued and written at the tick, so they can be up to one tick late.
+
+**Re-authentication, setup and reset proofs** check a code with `CheckTOTP` (a read of the committed state) and record its step in the
+write that succeeds (`errTOTPReplay`, `Setup.ProofStep`, `ErrBadCode`), so a refused attempt writes nothing and a code cannot be used twice.
 
 **What this guarantees, and what it does not.** A name that cannot sign in is answered after one argon2id run in the slot of its class,
 then the same answer as a wrong password, so its response time has the distribution of a real check's: the same wait for a slot, the same
@@ -754,7 +770,7 @@ and `ip_account` locks), and the `account` lock right after it, take no hash, a 
 every name. Under `sso_only` every failure is `sso_required` (5.6). The residual is the variance of one argon2id run.
 
 **Every `sso_only` refusal path, and the real work each does before its answer.** Under `sso_only` the timing is not imitated either: the
-same work is done, with no state changed (`ProbeTOTP` takes the account writer and checks the code against the account's secret, or a dummy
+same work is done, with no state changed (`ProbeTOTP` reads the committed state and checks the code against the account's secret, or a dummy
 one when there is no account, and drops the result: no step is stored, no counter moves).
 
 | Case | Work before the `403 sso_required` |
@@ -763,7 +779,7 @@ one when there is no account, and drops the result: no step is stored, no counte
 | Any account, **wrong password** | the reservation; the argon2id check; `ProbeTOTP` when a code was sent |
 | **Non-administrator, right password**, a code sent | the reservation; the argon2id check; `ProbeTOTP` (the code is checked and the result dropped) |
 | Non-administrator, right password, no code | the reservation; the argon2id check (there is no code to check, as for an administrator with none) |
-| **Administrator, right password, wrong code** | the reservation; the argon2id check; the reservation of a code attempt; `UseTOTP` (the account writer, the code against the secret, which fails): the same writer and the same check as `ProbeTOTP` |
+| **Administrator, right password, wrong code** | the reservation; the argon2id check; the reservation of a code attempt; `CheckTOTP` (the committed state read, the code against the secret, which fails): the same read and the same check as `ProbeTOTP` |
 | Administrator, right password, no code | the reservation; the argon2id check |
 | Administrator, right password, the code's limit spent | the reservation; the argon2id check; `ProbeTOTP` |
 | **Administrator, right credentials** | the check, the code or the passkey, then the audited write of the sign-in and the session: `200`, not `403` |
@@ -774,57 +790,39 @@ that load can stretch. The last row differs from all the others by its **status 
 write it makes before answering; the status already says which it is, so there is nothing to hide, and nothing is done to disguise it.
 Refusals before the name is looked up take no hash and are the same for every name whether or not `sso_only` is on.
 
-**What each refusal writes after its answer, and why that does not leak.** Every refusal that reaches the hashing step does the same work after
-its answer: one write of the account store (the state encrypted, the file written, fsynced and renamed, under the account's write lock), with
-the audit line (`RecordSync`) when it is the first of its account in the network this minute. What the write *changes* differs:
+**Non-interference.** The principle behind every row above, stated once. *For requests that differ only in the typed name (and, under
+`sso_only`, in the password of a non-administrator), every operation on a shared resource is the same in kind and in number: before the
+answer, after it, and at every later tick.* Shared resources are I/O, `fsync`, log lines, locks held across I/O, goroutines, network calls
+and background work. Exempt: CPU-only bookkeeping of microseconds, transient allocations, and the **content** of the records the tick writes
+(a summary says how many and why, not who). Consequences, each kept by the code and by a test:
 
-| Refusal | What the write after the answer changes |
-|---|---|
-| Unknown name, `invited`, `reset_pending`, `disabled`, `removed`, or an account that cannot sign in | nothing (the state is written as it is) |
-| Wrong password on a live account | `consecutive_failures` (and the state it drives), the network's lock if any |
-| Right password, wrong code (an administrator under `sso_only`, any account otherwise) | `totp_failures`, `last_second_factor_failure` |
-| Non-administrator's right password under `sso_only` | nothing (the state is written as it is) |
+- **A refusal does no I/O at all.** No store write, no audit line, no `fsync`, no lock held across one. It counts in memory (8.6) and in
+  the network's aggregator, and the tick writes one summary per network with a histogram of reasons (no account, no per-account line).
+- **The request path does I/O only for a `2xx` made by that very write, or for a caller that is already authenticated.** The success write
+  of a sign-in is its own difference (its status is already `200`); nothing else is written on a request.
+- **The tick's cost does not depend on what the interval held.** The store is written every tick, whatever moved; the audit batch is one
+  append and one `fsync` for one refusal or for thousands (nothing is written when there was nothing to say, and a refusal is always
+  something to say, for a real name or a made-up one alike). `TestTickCostIsFixed`.
+- **Before-answer reads take no lock a write holds.** Codes are checked against the committed state under the read lock of the state, which
+  a write takes only to swap the state in; the audit log's `Writable()` is an atomic flag; the known-networks set is an atomic map.
+- **The one documented exception:** an attempt with the right password and the right code that loses a race (the account was locked,
+  restricted or reset between the check and the success write, or the code was just used) is answered `401` after the writer (`errNotLive`,
+  `ErrNotCounterOnly`, `errTOTPReplay`). It needs the right password and a valid code, so it is not an oracle for anyone who lacks them.
 
-This is the owner's principle of 2026-11-28 applied to what happens after the answer: the same real work, no state changed only by the names
-that do not count. Without it a request's own answer would be the same, but whatever else the machine is doing would not: the write of a
-real account's failure takes CPU, the disk and the fsync of the log, which another request's hash feels on a loaded machine, so a second
-request sent right after the first would be slower after an account than after an unknown name, and, under `sso_only`, slower after a wrong
-password than after a right one. The paired timing tests found exactly that, about 1.2 ms (5%) with six workers on three slots, and found
-nothing once the write was done for every refusal (the difference of the medians went from about 5% to under 0.5%). The writes of dead ends
-are bounded as every refusal is (the throttle, the flood ceiling, the CAPTCHA, the slots): an attacker can already cause the same write per
-attempt by naming an account, and usernames are not secret.
-
-Separately, if the next request could *wait* for any of these writes, its time would say that the previous request was an account, and
-under `sso_only` that a guessed password was right. So **no step before an answer shares a lock with any write after an answer**, on any path, and the rule is checked, not assumed. The locks on the sign-in path before the answer, and
-what each does:
-
-- the **writer** of the account store (`wmu`), held across a write and its fsync: no step before an answer takes it. A code is checked against
-  the **committed state** (`Store.CheckTOTP`, under the read lock of the state, which a write takes only to swap the new state in, never
-  across its audit line or its fsync), and `ProbeTOTP` is the same check with the result dropped. The used step of a code that checked out
-  is recorded, and a replay refused, in the success write itself, atomically with it (`errTOTPReplay`: the step must be newer than the last
-  one used, checked inside the writer); of many sign-ins with the same right code at once exactly one gets in, which a test asserts. This is
-  possible without a lock before the answer because the success writes before its answer anyway (its `200` is its own difference).
-- the **audit log's mutex**, held across `RecordSync`: `Writable()`, which every attempt asks first, reads an atomic flag and never takes it.
-- the account's **write lock** (`wguard`), held across the counter write of a failure, and the **reservation stripe** (`guard`), held for a
-  moment to check and add an attempt's place: the two are different locks, and no step before an answer takes the first. The place of a
-  failure is given back after its write has landed, so that for that moment the stored count and the place both count: a request that
-  reserves in that moment is counted one attempt early, which is the safe direction and costs no waiting.
-- memory-only locks (the throttle's tables, the registry of used attempts, the aggregator): held for microseconds, never across an I/O.
-
-`TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite` slows the store's writes to 250 ms, sends a failure, waits for its answer (so that the
-write is running) and sends five kinds of second request, with and without `sso_only`: none may wait. `TestTheSecondRequestOfAPairDoesNotDependOnTheFirst`
-does the same as the reviewer's probe: 160 pairs of each kind (a first request X, then a second one with a code, X an unknown name, a wrong
-password on a real account or, under `sso_only`, a non-administrator's right password), with a 20 ms slow store, and the second request's
-median may not depend on X by more than a quarter of that.
+`TestRefusalsDoNoIO` asserts that refusals of every shape leave the meters of the audit log and the store empty, with and without `sso_only`;
+`TestTraceDoesNotSayWhichNamesExist` runs the same refusals for names that exist and for names that do not, through two ticks, and compares the
+whole trace of operations; `TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite` and `TestTheSecondRequestOfAPairDoesNotDependOnTheFirst`
+(a slowed store) stay as regression guards. The paired timing tests of 8.6 are **regression guards too**: they measure a symptom, and what
+makes the design sound is that there is nothing to measure, which the I/O tests show directly.
 
 **The slot class is the network's, not the name's.** An attempt takes the reserved slot when its network has had a successful sign-in
-(`netSet`: the networks of every successful sign-in, kept 30 days, seeded at start from the accounts' `good_buckets`), and it is decided
-before the name is looked up, so an unknown name from such a network gets the same class as an account. Otherwise, when the general slots
-are full, an account on a known network would be answered and an unknown name from it would get `503 busy`, which shows the account. It
-changes only on a success, so nothing a dead end does moves it. What it costs: any name typed from a known network can use the reserved
-slot (a flood from inside a known network, such as an office, competes for it with that office's own people, bounded by the throttle), and
-a network stays "known" for 30 days after its last success whoever signed in from it. Re-authentication keeps the reserved slot through its
-session.
+(`Store.KnownNetwork`: an atomic map rebuilt in `reconcile` from the live accounts' `good_buckets`, at most 10 each, kept 30 days, so a
+network drops out when the last account that remembers it forgets it), and it is decided before the name is looked up, so an unknown
+name from such a network gets the same class as an account. Otherwise, when the general slots are full, an account on a known network
+would be answered and an unknown name from it would get `503 busy`, which shows the account. It changes only on a success, so nothing a
+dead end does moves it. What it costs: any name typed from a known network can use the reserved slot (a flood from inside a known
+network, such as an office, competes for it with that office's own people, bounded by the throttle), and a network stays "known" for 30
+days after its last success whoever signed in from it. Re-authentication keeps the reserved slot through its session.
 
 **Parameters.** A real check verifies with the parameters its stored hash carries; the dummy hash is made with the current ones. They are
 the same for every account that has signed in since the parameters were last changed, because a successful sign-in rehashes. The remaining
@@ -1012,10 +1010,11 @@ recorded. New field **`target`**: the account acted on when that is not the acto
 | `settings_problem` | none | `code`: `oidc_secret_binding`, `oidc_pin_mismatch`, `sso_only_without_local_admin`; shown as an admin banner until resolved |
 | `account_store_checkpoint`, `account_store_problem`, `account_store_restored`, `account_store_rekeyed` | none | as in 4.3–4.7 |
 
-**Aggregates.** Per bucket and minute, the first `login_refused` and the first `captcha_failed` for each account (and
-for unknown accounts) are written in full; the rest are written once at the end of the minute as the same event with
-`code: summary` and `detail: ["count:<n>", "reasons:…", "accounts:<n>", "captcha_required:<n>", "from:…", "to:…"]`.
-Beyond 100 buckets in one minute the rest fold into one summary without `addr`.
+**Aggregates.** Refusals are never written one by one. Per network and tick interval, `login_refused` and `captcha_failed` are each
+written once as an event with `code: summary` and `detail: ["count:<n>", "reasons:a=<n>,b=<n>", "from:…", "to:…"]`: a histogram of
+reasons and nothing about accounts or names (8.8, Non-interference). Beyond 100 networks in one interval the rest fold into one summary
+without `addr`. `account_restricted` and `account_locked` are written at the tick after the transition. The interval's records are
+appended in one batch.
 
 ---
 
@@ -1187,8 +1186,9 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   with `go:embed`: replacing it with the full list changes nothing else. **This is open until the list is added, and it must be in place before piece 4 enables sign-in** (see "Review fixes").
 - **"Contains the username or the host name"** applies to names of three characters or more: a one- or two-letter username
   would otherwise be found in nearly every password.
-- **TOTP**: `Store.UseTOTP` verifies and records `last_step` in one counter write under the writer, so one code passes once, also across
-  restarts. A wrong, malformed, replayed or unknown-account code all give `ErrBadCode`.
+- **TOTP**: `Store.CheckTOTP` verifies a code against the committed state and returns its step, which the caller's own write records as `last_step`
+  and refuses when it is not newer (`errTOTPReplay`, `ErrBadCode`), so one code passes once, also across restarts. (Before the round of
+  2026-11-28 `UseTOTP` wrote it in a counter write of its own; it was removed.) A wrong, malformed, replayed or unknown-account code all give `ErrBadCode`.
 - **argon2id** runs in `Hasher` with three slots (two general, one reserved for `ClassPriority`) and a 5-second queue; the parameters
   are the constants of 4.2 and `NeedsRehash` compares a stored hash with them. The verifier refuses stored parameters beyond sane
   bounds. Nothing calls it yet.
@@ -1329,8 +1329,8 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   with the fewest failures go first, locked ones too), a name or pair without a row gets the throttle only; the store's
   `consecutive_failures`, `totp_failures`, `passkey_path_failures` and `account` locks. (Piece 4 also built a dummy-hash budget, a
   sample of hash durations and a sleeper; all three were removed on 2026-11-28, see "As built, piece 5".) `clientip.Bucket` and
-  `clientip.Addr`. Aggregated `login_refused` events (first per account per bucket and minute in full, a `summary` after, beyond
-  100 buckets one summary without `addr`).
+  `clientip.Addr`. Aggregated `login_refused` events (since the round of 2026-11-28 only per-network summaries with a histogram of reasons, written at the tick; beyond
+  100 networks one summary without `addr`).
 - **Links and setup (5.1 to 5.5, 5.8):** `accounts.Store.Invite`, `OpenLink` (the 30-minute hold bound to a browser by a cookie
   whose hash is in the account), `CompleteSetup` (password and a mandatory second factor in one change), `Reset` (the three
   scopes; at issuance the account is `reset_pending`, sessions are renewed, counters, locks and known networks are cleared),
@@ -1421,9 +1421,9 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   back (`Refund`); an account's reservations (`reservePassword`, `reserveTOTP`) read the stored count plus the attempts in flight
   under a short lock of the account (never held across a write), add this attempt, and give it back after the counter write that replaces
   it has landed (see 8.8: for that moment a place may be counted twice, which is the safe way). The success write re-checks the state, the known network and the second-factor limits on the committed state.
-  The counter writes remain after the answer, as 8.6 asks.
+  The counters are in memory and the store takes them at the tick (8.6).
 - **A failed counter write latches the sign-in:** every attempt, right or wrong, gets the same `503` before anything is
-  verified, an event `sign_in_degraded` (`code: start`) is written, and a probe write on a 5-second backoff clears it (`end`).
+  verified, an event `sign_in_degraded` (`code: start`) is written, and the tick's own write is the probe and clears it (`end`).
 - **The reset proof by passkey:** `VerifyAssertion` accepts an account in `reset_pending` for a password-scope reset proof only.
   The TOTP proof of a reset link counts against the account's own per-day limit (reserved before the code is checked); the
   per-link cap of ten wrong proofs stays as an extra.
@@ -1525,8 +1525,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **The throttle and the CAPTCHA.** With the CAPTCHA on for the sign-in, an attempt that carries a verified solve goes past the
   throttle's refusal (8.2); one that does not, at a network that reached the limit meanwhile, is answered `captcha_required` (never `429`).
   The attempt is still counted, and locks still refuse.
-- **Audit.** `captcha_failed` is aggregated like `login_refused` (the first per account and network each minute in full, the rest in
-  one summary). The ordinary request for a CAPTCHA (no attempt yet, no solve yet) writes nothing. The identity of the event, and the
+- **Audit.** `captcha_failed` is aggregated like `login_refused` (one summary per network and tick, with a histogram of reasons). The ordinary request for a CAPTCHA (no attempt yet, no solve yet) writes nothing. The identity of the event, and the
   *good* partition of a spend, look the typed name up in memory *after* the refusal is decided, never before an answer is chosen.
 - **A token provider with no secret** (not set, or cleared) fails closed: a sign-in that needs a CAPTCHA is `503 captcha_unavailable`,
   nothing is sent to the provider, and the start logs a warning. No `settings_problem` code was added for it; the banner is piece 6.
@@ -1583,3 +1582,18 @@ The owner answered the remaining questions as proposed:
    binding (8.5).
 
 Nothing is open.
+
+### As built, piece 5, round 6 (2026-11-28): refusals do no I/O
+
+The owner approved the advisor's redesign after round 6 found that refusals still shared resources with writes (a counter write and an audit
+line per refusal, `fsync` among them) in ways a timing test could only sample. What was built, with the sections that now describe it:
+
+- **Cells and the tick (4.3, 8.6).** In-memory authoritative failure counters (`internal/accounts/cells.go`), epochs, `FlushCounters`,
+  `Service.Tick`, `Audit.RecordBatch`, an audit log whose `Writable()` takes no lock. The guard and write-guard stripes, the known-network
+  `netSet`, the per-minute aggregates with full first lines, `UseTOTP`, the dummy-hash probe on a backoff and the inline `Flush` are gone.
+- **Non-interference (8.8)**, with `TestRefusalsDoNoIO`, `TestTraceDoesNotSayWhichNamesExist` and `TestTickCostIsFixed` (the `Meter` options
+  of the audit log and the account store report every lock, append, `fsync`, write and rename).
+- **Known networks** are `Store.KnownNetwork`, read lock-free.
+- **Before-answer leaks fixed:** `recordCaptcha` is a memory note (no lookup, no `fsync`); `refuseEarly` and `busy` write nothing; the aggregators
+  are drained at the tick, not on a request; the degraded probe is the tick.
+- **Not done:** a lock on `accounts/` itself. The single owner is `rackbook.lock`, which `serve` and the offline commands already take.
