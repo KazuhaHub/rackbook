@@ -106,11 +106,12 @@ type Service struct {
 	degraded atomic.Bool
 	// pending are the events that a state transition in memory (an account restricted, a limit spent, a lock set) has to say: they go out
 	// with the next tick and never earlier (8.8, "Non-interference")
-	pmu     sync.Mutex
-	pending []audit.Event
-	dropped int // events that did not fit in pending since the last tick
-	revMu   sync.Mutex
-	revoker Revoker
+	pmu         sync.Mutex
+	pending     []audit.Event
+	recordBatch func([]audit.Event) (int64, string, error) // the audit log's RecordBatch; a seam for tests
+	dropped     int                                        // events that did not fit in pending since the last tick
+	revMu       sync.Mutex
+	revoker     Revoker
 
 	problemMu   sync.Mutex
 	problemSeen bool
@@ -143,6 +144,7 @@ func New(o Options) (*Service, error) {
 		s.hasher = accounts.NewHasher()
 	}
 	s.tables = newTables(s.now)
+	s.recordBatch = o.Audit.RecordBatch
 	s.refused = newAggregator("login_refused")
 	s.sealer = newSealer(o.Key)
 	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
@@ -207,7 +209,11 @@ func (s *Service) Tick() {
 	events = append(events, s.takePending()...)
 	var err error
 	if len(events) > 0 {
-		if _, _, err = s.o.Audit.RecordBatch(events); err != nil {
+		if _, _, err = s.recordBatch(events); errors.Is(err, audit.ErrNotDurable) {
+			// the lines are written, fsynced and have their seqs; only the close or the directory's fsync failed. Writing them again would
+			// duplicate them, so they are not requeued; the service is degraded and the store is left alone, as for any failed batch
+			s.log.Error("the audit log wrote the events of the interval but could not make them durable", "err", err, "events", len(events))
+		} else if err != nil {
 			s.log.Error("the audit log could not take the events of the interval; they stay queued", "err", err, "events", len(events))
 			s.requeue(events)
 		}

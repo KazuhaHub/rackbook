@@ -326,3 +326,50 @@ func TestEventsPastTheQueueCapAreCountedAndSaid(t *testing.T) {
 		t.Fatal("the count is said once")
 	}
 }
+
+// A batch whose lines are written and fsynced but whose file or directory could not be synced (audit.ErrNotDurable) is not written again:
+// the events are not requeued, the store is not written, the service is degraded, and the next tick that works clears the latch.
+func TestANotDurableBatchIsNotRequeued(t *testing.T) {
+	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
+	alice := e.addAccount("alice")
+	real := e.svc.recordBatch
+	fail := true
+	e.svc.recordBatch = func(es []audit.Event) (int64, string, error) {
+		seq, month, err := real(es) // the lines are written
+		if fail && err == nil {
+			err = fmt.Errorf("%w: close failed", audit.ErrNotDurable)
+		}
+		return seq, month, err
+	}
+	e.login1(e.browser(addrA), alice, "wrong wrong wrong", "")
+	e.trace()
+	e.svc.Tick()
+	for _, op := range e.trace() {
+		if strings.HasPrefix(op, "store.write") {
+			t.Fatal("the store was written after a batch that is not durable")
+		}
+	}
+	if !e.svc.degraded.Load() {
+		t.Fatal("a batch that is not durable must degrade the service")
+	}
+	e.svc.pmu.Lock()
+	queued := len(e.svc.pending)
+	e.svc.pmu.Unlock()
+	if queued != 0 {
+		t.Fatalf("%d events requeued although their lines are in the log", queued)
+	}
+	fail = false
+	e.svc.Tick()
+	if e.svc.degraded.Load() {
+		t.Fatal("a tick that wrote both must clear the latch")
+	}
+	sums := 0
+	for _, ev := range e.events("login_refused") {
+		if ev.Code == "summary" {
+			sums++
+		}
+	}
+	if sums != 1 {
+		t.Fatalf("%d summaries of the one refusal: it was written %d times", sums, sums)
+	}
+}

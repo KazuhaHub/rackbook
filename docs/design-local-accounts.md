@@ -233,7 +233,8 @@ as `*.tmp`, `fsync`ed, renamed into place, and the directory `fsync`ed, so a nam
   the interval's audit records appended in one `Audit.RecordBatch` (one write, one `fsync`). A change that moves a
   counter (a sign-in, an unlock, a reset) zeroes the account's cell inside the same write (epochs, 8.6). The audit records of the interval are written **first**, the store after them, so that the store never holds a transition (a restriction, a lock) whose
   event is not in the log; if the log cannot take the batch, the events stay queued, the store is not written and the service is degraded until a
-  tick writes both (the counters stay in memory, which is authoritative). The tick also runs the monthly checkpoint, as a counter write does. The durability
+  tick writes both (a batch whose lines were written but could not be made durable, `ErrNotDurable`, is not queued again: the lines are in the log; the
+  store is still not written) (the counters stay in memory, which is authoritative). The tick also runs the monthly checkpoint, as a counter write does. The durability
   window of a counter is therefore one tick; a restart inside it loses at most that interval's failures, and never
   invents any. Only one process may own `accounts/` at a time: `rackbook.lock`, held by `serve` and by every offline
   command, is what guarantees it, and the in-memory counters rely on it (there is no second lock on the directory).
