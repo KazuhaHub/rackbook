@@ -262,7 +262,6 @@ func TestServeCaptchaEndToEnd(t *testing.T) {
 	}
 	err = json.NewDecoder(resp.Body).Decode(&body)
 	resp.Body.Close()
-	// (while the password list is incomplete local sign-in answers 503; the endpoint is gated like every other)
 	if err == nil && resp.StatusCode == 200 && (!body.Captcha || body.Challenge["provider"] != "turnstile" || body.Challenge["site_key"] != "1x00000000000000000000AA") {
 		t.Errorf("%+v", body)
 	}

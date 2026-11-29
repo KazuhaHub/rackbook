@@ -445,7 +445,7 @@ Public endpoints (no session):
     "credential", "name"}, "proof"?: {"code"} | {"attempt", "passkey"}, "return"?}` — one audited change that sets what the scope
     names, makes the account active, consumes the link and renews the session id and secret, then signs the person in:
     `200 {"ok": true, "signedIn": bool, "return"?, "reason"?}` (`signedIn: false` with `reason: no_role` for an account with no
-    role). `422 password_rules` (`rule`: `too_short`, `too_long`, `common`, `contains_username`, `contains_host`), `422
+    role). `422 password_rules` (`rule`: `too_short`, `too_long`, `common`, `weak`, `contains_username`, `contains_host`), `422
     factor_required` (a second factor is never optional), `422 bad_code`, `422 passkey_failed`, `401 sign_in_failed` for a wrong
     current password or existing factor (ten of these end the link), and the link errors above.
   - `POST /auth/local/reauth` `{"password", "code"?, "passkey"?, "attempt"?, "return"?}` — needs a local session. `200 {"ok":

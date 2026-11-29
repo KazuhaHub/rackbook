@@ -217,8 +217,42 @@ The store also holds its `change` id, `audit_seq`, `audit_month` and its own cop
 **Passwords.** argon2id, m = 64 MiB, t = 3, p = 4, 16-byte salt, 32-byte tag (RFC 9106, second recommended
 setting), in fixed hashing slots (8.7). Constants; stored in each hash, so raising them rehashes at the next
 sign-in. **Password rules** (NIST SP 800-63B): at least 12 characters (12 to 64, a setting), at most 128;
-NFKC-normalised; no composition rules, no expiry; refused if in the embedded list of the 100 000 most common
-passwords, or if it contains the username or the host name.
+NFKC-normalised; no composition rules (no "must have a digit or a symbol"), no expiry. A password is refused if it:
+
+- is on the embedded **deny list** of the most common passwords (`internal/accounts/commonpasswords.txt`, a few hundred
+  entries; there is no breached-password list), or is such an entry, or the **base word** of one, with a little added: all
+  the digits and symbols before it, after it and between copies, together, are **fewer than min(max(8, the length of the word), 12)**,
+  or the same word repeated (`password1234`, `Password2024!`, `Monkey2024!@`, `!!password`, `passwordpassword`,
+  `password password`, `password1234password`). A base word is an entry that is only letters once the digits and symbols at
+  its ends are cut off, with at least 4 letters (`password123456` gives `password`; `1q2w3e4r5t6y` gives none). With more
+  padding than that the password is not "a common password with something added" and this rule leaves it alone
+  (`4829 1734 9921 0562 hello` is accepted), so that long random digits around a word are not refused for the word;
+- is **weak by structure**, rule code `weak`, when any of these holds on the NFKC-folded, case-folded form (characters are
+  Unicode characters, never bytes, so `你好世界你好世界` is 8 characters, 4 of them different):
+  - it has **fewer than 5 different characters**;
+  - it is **one unit repeated at least twice, the unit having fewer characters than the configured minimum length** (the
+    `password_min_length` setting, 12 by default, so 11 characters at most, 19 when the minimum is 20): the unit is at most
+    half the length and the last repetition may be cut short (`abcabcabcabca`, `k7!qZk7!qZk7!qZ`). A unit as long as the
+    minimum is itself a password that passes the length rule, so a passphrase or a random string typed twice is accepted;
+  - **the same word, three times or more**, with any separators and nothing else (`tiger-7 tiger-93 tiger`; a word is a run
+    of at least 3 letters, so `9x!27x#4x@81` is not a repeated word);
+  - **runs make up more than half of it**: a run is at least 4 characters that rise or fall by one in the Unicode code point
+    order (`1234`, `dcba`) or follow the neighbouring keys of a keyboard row in either direction (`qwer`, `rewq`; rows
+    `1234567890`, `qwertyuiop`, `asdfghjkl`, `zxcvbnm`, and the AZERTY and QWERTZ variants). Runs may be of both kinds and a
+    character in two runs counts once. `ertyuiopasdf` (12 of 12) and `abcdwxyz9q!m` (two runs of 4, 8 of 12) are refused;
+    `abcwxy9q!m2z` (runs of 3 are not runs) and a passphrase with `abcd` somewhere in it are not;
+- contains the username or the host name (names of three characters or more).
+
+The thresholds (5 different characters, repeated units shorter than the minimum length and at most half the length, 3 copies of a
+word of 3 letters or more, runs of 4, more than half, padding fewer than min(max(8, word length), 12), base words of 4 letters) are constants, not settings. They are chosen to refuse what a guessing program tries
+first and to leave passphrases alone: ordinary words, sentences (also typed twice) and Chinese or other non-Latin text do not come near
+them. Leet-speak variants (`p4ssw0rd`), names, dates and a deny-list word inside a longer phrase are not looked for.
+
+**What the strength rule relies on.** It is not a breached-password check, and does not claim to be. Two other things carry
+the weight: a **second factor is mandatory** for every local account (2.2), so a guessed password alone signs nobody
+in, and the **throttle** (8.2, with the NIST cap of 8.4) bounds online guessing. A password that falls to a list of
+breached passwords therefore still needs a TOTP code or a passkey, at a rate the throttle limits. The rule only removes the
+passwords that would be among the first guesses.
 
 ### 4.3 Writing: one writer, audit first, and start
 
@@ -1201,10 +1235,9 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **`list`** reads without recovering anything and without the lock, so it works while the server runs; it has no role column (roles
   come with piece 3) and prints no hash, secret or token. The offline commands refuse a key file inside `--state-dir`, and check
   the state key against the session key when `--session-key-file` or `RACKBOOK_SESSION_KEY` is given.
-- **The common-password list is short.** The design asks for the 100 000 most common passwords; that list is not in the repository and
-  was not downloaded. `internal/accounts/commonpasswords.txt` holds about 270 entries of 12 characters or more (shorter ones are
-  refused for their length first), and a password that is one to four characters repeated is refused as well. The file is read
-  with `go:embed`: replacing it with the full list changes nothing else. **This is open until the list is added, and it must be in place before piece 4 enables sign-in** (see "Review fixes").
+- **The common-password list is a small deny list.** `internal/accounts/commonpasswords.txt` holds about 270 entries of 12 characters
+  or more (shorter ones are refused for their length first) and is read with `go:embed`. The 100 000-entry list the first design asked
+  for is **not** to be added: see the decision of 2026-11-28 in section 15. Strength rules (4.2) replace it.
 - **"Contains the username or the host name"** applies to names of three characters or more: a one- or two-letter username
   would otherwise be found in nearly every password.
 - **TOTP**: `Store.CheckTOTP` verifies a code against the committed state and returns its step, which the caller's own write records as `last_step`
@@ -1238,8 +1271,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
     a random 96-bit nonce has a bound near 2^32 messages per key. Nothing was deployed, so no migration is needed. Keys are zeroed when a command ends.
   - *Passwords.* Stored hashes are refused as corrupt beyond one slot's memory (64 MiB), 6 passes and 8 lanes. The minimum length counts the smaller of
     the typed and the NFKC-folded length (U+FDFA is one character, not eighteen), the maximum the larger.
-  - *Common-password list.* **The full list (at least 10 000 entries, the design says 100 000) must be in place before piece 4 enables sign-in.** A test,
-    `TestFullCommonPasswordListIsInPlaceBeforeSignIn`, fails below 10 000 entries and is skipped until the constant `piece4SignInBuilt` is set.
+  - *Common-password list.* Superseded: the guard test and the 10 000-entry floor were removed (section 15).
   - *discard-store* shows the key id it tried and the one each file was encrypted under, and refuses unless `--key-is-lost` says that key is lost.
   - *rekey --generate* writes the key file through a temporary file, fsyncs it, links it into place and fsyncs the directory before anything is
     re-encrypted; a failure leaves nothing behind. A key file that is a symlink into the state directory is refused.
@@ -1412,17 +1444,6 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   (in its untrusted mode, as before) writes every API token as a pending revocation of every account, which the server applies at its
   start. `discard-store` starts a store with no accounts, so every `local:` token and grant has no live account and no role, and a
   username is never reused: nothing can inherit them.
-- **The list of common passwords gates local sign-in at run time.** The embedded list (`internal/accounts/commonpasswords.txt`) is a
-  short stand-in (about 270 entries) until the full list of the 100 000 most common passwords is added. While it has fewer than
-  `accounts.MinCommonPasswords` (10 000) entries: every endpoint under `/auth/local/` answers `503 password_list_incomplete`; the account
-  commands `invite`, `reset` and `recover` refuse (online and offline; `disable`, `end-sessions`, `unlock` and the rest stay open, so a
-  deployment can always restrict); `GET /auth/config` says `local: false`, so the console shows single sign-on only; and `rackbook serve`
-  with `--auth login` and a state key **refuses to start** when no single sign-on is configured either (nobody could sign in), or starts with
-  single sign-on only and a warning. Single sign-on is never affected. The gate and the list are held to each other by
-  `TestFullCommonPasswordListIsInPlaceBeforeSignIn` (`piece4SignInBuilt` is true): the gate is `PasswordListReady()`, which is exactly
-  "the embedded list has at least 10 000 entries", so installing the full list opens sign-in and nothing else needs changing. Production has
-  no flag, file or environment variable for another list; the tests inject a larger one through `localauth.Options.CommonList`,
-  `localauth.AdminEnv.CommonList` and the `testCommonList` variable of `cmd/rackbook`, which are nil in production.
 - **A clock that goes backwards fails closed.** `credentials_valid_after` and the creation times it is compared with are wall-clock
   times. If the server's clock is set back, an account's `credentials_valid_after` can lie in the future: every API token and OAuth grant of
   that account created before it (including ones made after the real revocation) is refused until the clock catches up or the credentials
@@ -1470,9 +1491,6 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **Tests of timing** (the first version; replaced on 2026-11-28 by the three-phase tests of 8.6) run the Kolmogorov-Smirnov comparison with cheap argon2id parameters and 150 samples each (`accounts.NewHasherCost`
   is the seam; the server never calls it), with a critical value at alpha = 0.00001 because the machine is shared.
 - **zh-TW** uses 通行密鑰 for a passkey, as the console already did.
-- **`piece4SignInBuilt` is true, and the full list is still missing.** The full common-password list (at least 10 000 entries) is not in
-  the repository yet (about 270 entries are). The guard test of piece 2 is active and now asserts that the run-time gate (above) agrees
-  with the list instead of failing on its size: local sign-in is closed while the list is short, and opens when it is installed.
 
 ### As built, piece 5 (2026-11-28): the CAPTCHA
 
@@ -1618,3 +1636,29 @@ line per refusal, `fsync` among them) in ways a timing test could only sample. W
 - **Before-answer leaks fixed:** `recordCaptcha` is a memory note (no lookup, no `fsync`); `refuseEarly` and `busy` write nothing; the aggregators
   are drained at the tick, not on a request; the degraded probe is the tick.
 - **Not done:** a lock on `accounts/` itself. The single owner is `rackbook.lock`, which `serve` and the offline commands already take.
+
+---
+
+## 15. Decision on the common-password list (2026-11-28)
+
+The first design asked for the embedded list of the 100 000 most common passwords, and the build refused to open local
+sign-in until the list had at least 10 000 entries (`accounts.MinCommonPasswords`, `PasswordListReady`, a `503
+password_list_incomplete` on every `/auth/local/` endpoint, a refusal of `invite`, `reset` and `recover`, and a start-up
+check in `rackbook serve`).
+
+**The owner decided not to import such a list** ("too complicated; require strength instead"). Reasons:
+
+- A list of that size has to come from somewhere: a download whose licence, provenance and contents must be reviewed, a
+  file of about a megabyte in the repository, and a rule that is out of date the day it is added. For a deployment of a few
+  administrators that is a lot of machinery.
+- A list only catches the passwords on it. Strength rules catch the structure that makes a password guessable, with no
+  data to maintain, and follow NIST SP 800-63B: length, no composition rules.
+- The risk the list addressed is online guessing and credential stuffing. The mandatory second factor (2.2) and the
+  throttle (8.2, 8.4) already bound that; see "What the strength rule relies on" in 4.2.
+
+What changed: the gate is gone (no constant, no `Ready` check, no `503 password_list_incomplete`, nothing in the console
+or the command line), the embedded list stays as a small deny list of its existing entries, and 4.2 has the strength
+rules and their thresholds. The `localauth.Options.CommonList`, `AdminEnv.CommonList` and `testCommonList` seams, which
+existed only to run tests with a list of the gate's size, and `login.Options.LocalHidden` were removed. A new rule code
+`weak` is answered as `422 password_rules` with `rule: weak`, and the console shows its message in en-US, zh-CN and
+zh-TW. A breached-password check could be added later; nothing in the account store depends on the list.
