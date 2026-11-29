@@ -1324,11 +1324,12 @@ and opening an invite or reset link (there is no self-registration and no forgot
   Set it on the Sign-in & security page (below), or from the server's machine:
 
   ```sh
-  read -rs S; printf %s "$S" | rackbook accounts captcha-secret set --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
-  rackbook accounts captcha-secret clear --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  read -rs S; printf %s "$S" | rackbook accounts captcha-secret set --provider turnstile --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  rackbook accounts captcha-secret clear --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key   # every stored one; --provider names one
   ```
 
-  `set` reads the secret from standard input (or `--secret-file`, mode 0600) and refuses a terminal, which would show it. With the
+  A secret belongs to a provider (`--provider turnstile|recaptcha|hcaptcha`; with the server running, the provider in force is the default) and is used
+  only while that provider is the live one: a provider never runs with another's secret. `set` reads the secret from standard input (or `--secret-file`, mode 0600) and refuses a terminal, which would show it. With the
   server running it goes over the admin channel and applies at once; stopped, it works on `secrets.enc`. The audit events
   `settings_secret_set` and `settings_secret_cleared` name the secret and never hold it, and it is in no log, no audit event and no
   API answer (`rackbook accounts list` says only `has_captcha_secret`). A token provider that is enabled with no secret refuses every
@@ -1486,14 +1487,19 @@ never logged, never in an audit event (`settings_secret_set` and `settings_secre
 An environment secret shows as "set by the deployment", with no *Change* and no *Clear*.
 
 The CAPTCHA secret is stored per token provider and used only while that provider is the live one, so entering the secret of the provider
-you are switching to cannot break the one in force (while a pull request waits, or if a push fails).
+you are switching to cannot break the one in force (while a pull request waits, or if a push fails), and switching to a provider that has none
+stored needs one in the same save. The page lists the providers that have a stored secret (names, never values); *Clear* removes every one of them.
+A secret an earlier build stored with no provider is not used: set it again for its provider. The environment's `RACKBOOK_CAPTCHA_SECRET` is
+the deployment's and serves whichever provider is live.
 
 **Test sign-in** signs the administrator in at the provider with the settings on the page, saved or not, through the same redirect URI
 (`<base-url>/auth/oidc/callback`), and ends in a result (who signed in, with which role, whether they are an administrator) and never in a session:
 nothing live changes, whether it succeeds or fails. The client secret of a test is the one typed for it, or the one in use when the issuer and
 client id are the ones it is for. It also works while SSO is off (a first setup, a missing or misbound secret), vouches for the settings **with the secret it was made with**
-(a save that changes who may sign in, or the secret, with no local administrator needs a test for exactly that), and its provider's URLs must not
-resolve to loopback, link-local or private addresses. A test lives ten minutes in memory.
+(a save that changes who may sign in, or the secret, with no local administrator needs a test for exactly that), and the provider's connections (the live login's and a test's alike) never reach a link-local or cloud metadata address
+(169.254.0.0/16, fe80::/10, fd00:ec2::/64, 100.100.100.200, 192.0.0.192, 168.63.129.16), checked when the connection is made, so a name that resolves
+there or a DNS rebinding is refused too; private, loopback and Tailscale (100.64.0.0/10) addresses are allowed, and the environment's proxy is honoured
+(with a proxy, the proxy decides what it reaches). A test lives ten minutes in memory.
 
 **Banners** tell administrators, until they are resolved: `sso_only_without_local_admin` (sso_only is on and no local administrator exists, so
 it is treated as off), `oidc_secret_binding` and `oidc_pin_mismatch` (SSO is off), a CAPTCHA provider outage, and an audit log that cannot be

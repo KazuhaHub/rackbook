@@ -85,6 +85,17 @@ type SecretIntent struct {
 func (i SecretIntent) sets(name string) bool   { return slices.Contains(i.Set, name) }
 func (i SecretIntent) clears(name string) bool { return slices.Contains(i.Clear, name) }
 
+// clearsCaptchaFor says the save removes the CAPTCHA secret of provider: all of them (the bare name) or that one.
+func (i SecretIntent) clearsCaptchaFor(provider string) bool {
+	return i.clears(SecretCaptcha) || i.clears(SecretCaptchaFor(provider))
+}
+
+// isProviderSecret says name is "captcha_secret:<provider>" of a token provider.
+func isProviderSecret(name string) bool {
+	p, ok := strings.CutPrefix(name, SecretCaptcha+":")
+	return ok && config.TokenProvider(p)
+}
+
 // Facts are what the plan needs to know of the deployment, which this package cannot see for itself.
 type Facts struct {
 	// LocalAvailable: the state key is loaded and the account store is open.
@@ -272,7 +283,7 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 	sec := req.Secrets
 	// secrets: only the two the design names, and only where they can be changed
 	for _, n := range append(slices.Clone(sec.Set), sec.Clear...) {
-		if n != SecretCaptcha && n != SecretOIDCClient {
+		if n != SecretCaptcha && n != SecretOIDCClient && !isProviderSecret(n) {
 			return &Refusal{Code: CodeUnknownSecret, Message: fmt.Sprintf("unknown secret %q", n), Field: n}
 		}
 	}
@@ -284,7 +295,8 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 	if p.SecretsChange && !f.SecretsAvailable {
 		return &Refusal{Code: CodeSecretsOff, Message: "secrets cannot be stored without the state key (RACKBOOK_STATE_KEY or --state-key-file) and --state-dir: set them in the deployment's environment", Field: firstSecret(sec)}
 	}
-	if (sec.sets(SecretCaptcha) || sec.clears(SecretCaptcha)) && f.CaptchaSecretEnv {
+	capClears := slices.ContainsFunc(sec.Clear, func(n string) bool { return n == SecretCaptcha || isProviderSecret(n) })
+	if (sec.sets(SecretCaptcha) || capClears) && f.CaptchaSecretEnv {
 		return &Refusal{Code: CodeSecretEnv, Message: "the CAPTCHA secret is set by the deployment (RACKBOOK_CAPTCHA_SECRET) and cannot be changed here", Field: SecretCaptcha}
 	}
 	if (sec.sets(SecretOIDCClient) || sec.clears(SecretOIDCClient)) && f.OIDCSecretEnv {
@@ -311,7 +323,7 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 		if f.CaptchaSecretFor != nil {
 			have = f.CaptchaSecretFor(next.Captcha.Provider)
 		}
-		if sec.clears(SecretCaptcha) {
+		if sec.clearsCaptchaFor(next.Captcha.Provider) {
 			have = false
 		}
 		if sec.sets(SecretCaptcha) {

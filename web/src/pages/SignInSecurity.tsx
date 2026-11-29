@@ -180,6 +180,7 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
     }
   }, [testId, tab, previewM])
   const fingerprint = fresh ? preview.data.fingerprint : ''
+  const tested = fresh ? preview.data.tested : false
 
   const test = async () => {
     setTestFail('')
@@ -262,7 +263,7 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
           <SecurityTab {...tabProps} />
         </TabsContent>
         <TabsContent value="sso">
-          <SSOTab {...tabProps} onTest={() => void test()} testing={testing} testError={testFail} trial={trial} fingerprint={fingerprint} onDismissTrial={dismissTrial} />
+          <SSOTab {...tabProps} onTest={() => void test()} testing={testing} testError={testFail} trial={trial} fingerprint={fingerprint} tested={tested} onDismissTrial={dismissTrial} />
         </TabsContent>
       </Tabs>
 

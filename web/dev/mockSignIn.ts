@@ -153,7 +153,7 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
       ? 'auth.oidc.identity_claim "preferred_username" must be controlled by the identity provider, not editable by users or tenants you do not trust; set auth.oidc.allowed_tenants (Entra), use email (verified), or set auth.oidc.identity: subject'
       : '',
     local: { available: stateKey, adminExists: localAdmin },
-    secrets: { available: stateKey, captcha: secretView(secrets.captcha, envCaptcha), oidc: secretView(secrets.oidc, envOIDC) },
+    secrets: { available: stateKey, captcha: { ...secretView(secrets.captcha, envCaptcha), providers: secrets.captcha ? [settings.captcha.provider !== 'image' ? settings.captcha.provider : 'turnstile'] : [] }, oidc: secretView(secrets.oidc, envOIDC) },
     has_captcha_secret: secrets.captcha,
     has_oidc_client_secret: secrets.oidc,
     sso: {
@@ -278,7 +278,7 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
           version: version(), changed: p.changes.length > 0, file: 'rackbook.yml', diff: p.diff,
           subject: `sign-in settings: ${p.changes.map((c) => `${c.path}=${c.to}`).join(', ')}`.slice(0, 120),
           changes: p.changes, areas: [...new Set(p.changes.map((c) => c.area))], notes: p.notes, secrets: p.secretActions,
-          repoints: p.notes.some((n) => n.code === 'sso_sessions_end'), fingerprint: fingerprint(p.next), pullRequest: pr, readOnly: has('readonly'),
+          repoints: p.notes.some((n) => n.code === 'sso_sessions_end'), fingerprint: fingerprint(p.next), tested: passed.has(fingerprint(p.next)), pullRequest: pr, readOnly: has('readonly'),
           ...(p.refusal ? { refusal: p.refusal } : {}),
         },
       }

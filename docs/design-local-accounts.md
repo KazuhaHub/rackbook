@@ -1625,8 +1625,8 @@ piece; its fix is not in a release yet.
   the settings. `internal/api/signin_admin.go` is the API (docs/api.md), `cmd/rackbook/signin_backend.go` gives it the account store, `secrets.enc` and the login.
 - **Secrets** (9.3) go through `accounts.Secrets.Apply`, one audited change each, with the issuer and client id the client secret is bound to. The
   CAPTCHA secret is bound to its **provider** the same way: the console stores one per token provider (`captcha_secret:turnstile`, `:recaptcha`,
-  `:hcaptcha`), and the server uses a stored one only while its provider is the live one (the secret `rackbook accounts captcha-secret set` stores,
-  `captcha_secret`, belongs to no provider and is used for any). So entering the secret of a provider that is not in force yet, whether the save is a pull request
+  `:hcaptcha`), and the server uses a stored one only while its provider is the live one (`rackbook accounts captcha-secret set --provider <p>` stores the same way, taking the provider in force when the server runs; the bare name
+  `captcha_secret` is what a plain Clear uses for all of them, and a secret an earlier build stored under it belongs to no provider and is used for none). So entering the secret of a provider that is not in force yet, whether the save is a pull request
   that is not merged or its push fails, cannot break the one that is. Enabling or switching to a token provider needs a secret stored for that provider, or
   entered in the same save. The order of a save is the CAPTCHA secret, `rackbook.yml`, the audit event, then the client secret. `GET` says only `has_captcha_secret`, `has_oidc_client_secret`, where
   the secret in use comes from and whether the console may change it; the tests grep the API answers, the server's log, every file of the state
@@ -1657,6 +1657,11 @@ piece; its fix is not in a release yet.
 - **No `ssog` field in the cookie.** The session already carries the issuer, the client id and the identity claim (`Iss`, `Cli`, `Clm`), which is what the
   generation of 6 hashes; `readSession` compares the three. A cookie that lacks `Cli` or `Clm` (made before they were kept) is of an unknown generation and
   ends with the first start of this version, once; it cannot be told from one that a change of client id should have ended.
+- **The provider's connections have one policy** (`login/dialguard.go`): the live provider and a test sign-in refuse, when the connection is made, link-local and
+  cloud metadata addresses (169.254.0.0/16, fe80::/10, fd00:ec2::/64, 100.100.100.200, 192.0.0.192, 168.63.129.16); private, loopback and carrier-grade NAT
+  addresses and the environment's proxy are allowed (with a proxy the proxy decides what it reaches). `Options.NoDialGuard` is for tests.
+- **A test's fingerprint** sent to the page is the plain fingerprint of the settings; the keyed hash of the secret stays on the server, and the preview says only `tested`
+  (a test made with the stored secret does not vouch for a typed one, so typed guesses cannot be compared with the stored secret).
 - **One snapshot per callback.** The callback reads the state of single sign-on once (`ssoState`); the exchange, the claims, the tenants and the `Iss`/`Cli`
   stamp of the session all come from it, so a change of provider during the exchange cannot mix two providers; the session is then of the old generation and ends.
 - **`RACKBOOK_OIDC_CLIENT_SECRET` needs both pins** (9.3), so existing deployments that set only the secret stop at start with a message that names the two values

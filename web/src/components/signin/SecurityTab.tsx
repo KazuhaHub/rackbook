@@ -110,7 +110,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
             <Field label={L.captcha.siteKey} help={L.captcha.siteKeyHelp} htmlFor="si-cap-site" error={problemText(problems['captcha.site_key'], 'captcha.site_key', bounds, false)}>
               <Input id="si-cap-site" value={draft.captcha.site_key} disabled={locked} autoComplete="off" spellCheck={false} aria-invalid={problems['captcha.site_key'] ? true : undefined} onChange={(e) => set('captcha.site_key', e.target.value.trim())} className="font-mono" />
             </Field>
-            <SecretField name="captcha_secret" has={view.has_captcha_secret} view={view.secrets.captcha} available={view.secrets.available} intent={secrets} onIntent={onSecrets} disabled={locked} />
+            <SecretField name="captcha_secret" provider={draft.captcha.provider} has={view.has_captcha_secret} view={view.secrets.captcha} available={view.secrets.available} intent={secrets} onIntent={onSecrets} disabled={locked} />
           </div>
         )}
         <fieldset className="space-y-2">

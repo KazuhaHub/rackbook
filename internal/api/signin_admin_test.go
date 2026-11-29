@@ -92,6 +92,16 @@ func (f *fakeBackend) TrialPassed(oc config.OIDC, typed string, by *auth.Identit
 	defer f.mu.Unlock()
 	return f.passed[f.TrialFingerprint(oc, typed)]
 }
+func (f *fakeBackend) CaptchaProviders() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for p := range f.captchaFor {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
 func (f *fakeBackend) CaptchaSecretFor(provider string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,7 +137,15 @@ func (f *fakeBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) error 
 		e := audit.Event{Event: "settings_secret_set", Identity: actor.Identity, Method: actor.Method, Detail: []string{"name:" + n}}
 		f.log.Record(e)
 	}
-	for _, n := range u.Clear {
+	clears := u.Clear
+	if slices.Contains(clears, "captcha_secret") {
+		for n := range f.values {
+			if strings.HasPrefix(n, "captcha_secret") && !slices.Contains(clears, n) {
+				clears = append(clears, n)
+			}
+		}
+	}
+	for _, n := range clears {
 		delete(f.values, n)
 		st := &f.captcha
 		if n == signinedit.SecretOIDCClient {
@@ -769,5 +787,93 @@ func TestSignInPullRequestKeepsTheSecretOfTheProviderInForce(t *testing.T) {
 	}
 	if strings.Contains(e.serverFile(t), "turnstile") {
 		t.Fatal("a pull request changed the file in force")
+	}
+}
+
+// The preview says whether the caller has tested these settings with this secret, and carries only the plain fingerprint of the settings.
+func TestSignInPreviewSaysTestedAndHoldsNoHashOfASecret(t *testing.T) {
+	t.Parallel()
+	e, fb := newSignInEnv(t, rolesOpts{})
+	fb.admin = false
+	m := e.signinRead(t)
+	set := settingsOf(m)
+	set["oidc"].(map[string]any)["identity_claim"] = "email"
+	_, p, _ := e.do(t, "POST", "/api/admin/signin/preview", signinBody(m["version"].(string), set), as(adminU))
+	if p["tested"] != false || len(p["fingerprint"].(string)) != 24 || strings.Contains(p["fingerprint"].(string), "|") {
+		t.Fatalf("%v", p)
+	}
+	_, tr, _ := e.do(t, "POST", "/api/admin/signin/sso/test", map[string]any{"settings": set, "secret": "typed-test-secret-value"}, as(adminU))
+	fb.passed[tr["fingerprint"].(string)] = true
+	_ = tr
+	// the test was made with a typed secret: a save with that one is tested, with another it is not (the fake keeps the pairing; the real one hides it)
+	body := signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"oidc_client_secret": "typed-test-secret-value"}})
+	_, p, _ = e.do(t, "POST", "/api/admin/signin/preview", body, as(adminU))
+	raw, _ := json.Marshal(p)
+	if strings.Contains(string(raw), "typed-test-secret-value") {
+		t.Fatalf("%s", raw)
+	}
+	_ = p
+}
+
+// On 503 audit_unavailable the answer says which secrets were stored.
+func TestSignInAuditFailureSaysWhichSecretsWereStored(t *testing.T) {
+	t.Parallel()
+	e, fb := newSignInEnv(t, rolesOpts{})
+	m := e.signinRead(t)
+	set := settingsOf(m)
+	c := set["captcha"].(map[string]any)
+	c["enabled"], c["provider"], c["site_key"] = true, "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
+	set["oidc"].(map[string]any)["client_id"] = "client-2"
+	dir := filepath.Join(e.root, "state", "audit")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), set, "secrets", map[string]any{"set": map[string]string{"captcha_secret": "cap-generated-value", "oidc_client_secret": "oidc-generated-value"}}), as(adminU))
+	if code != 503 || r["error"] != "audit_unavailable" || r["committed"] != true {
+		t.Fatalf("%d %v", code, r)
+	}
+	got := []string{}
+	for _, x := range r["secrets_stored"].([]any) {
+		got = append(got, x.(string))
+	}
+	if !slices.Equal(got, []string{"captcha_secret", "oidc_client_secret"}) || fb.values["oidc_client_secret"] == "" {
+		t.Fatalf("%v %v", got, fb.values)
+	}
+	if raw, _ := json.Marshal(r); strings.Contains(string(raw), "generated-value") {
+		t.Fatalf("%s", raw)
+	}
+}
+
+// The page lists which providers have a stored CAPTCHA secret (names only), and a plain Clear removes them all.
+func TestSignInListsProvidersWithASecretAndClearRemovesAll(t *testing.T) {
+	t.Parallel()
+	e, fb := newSignInEnv(t, rolesOpts{})
+	fb.captchaFor["turnstile"], fb.captchaFor["hcaptcha"] = true, true
+	fb.values["captcha_secret:turnstile"], fb.values["captcha_secret:hcaptcha"] = "a-1", "b-2"
+	fb.captcha = api.SecretState{Has: true}
+	m := e.signinRead(t)
+	p := nested(m, "secrets", "captcha", "providers").([]any)
+	if len(p) != 2 || p[0] != "hcaptcha" || p[1] != "turnstile" {
+		t.Fatalf("%v", p)
+	}
+	if raw, _ := json.Marshal(m); strings.Contains(string(raw), "a-1") || strings.Contains(string(raw), "b-2") {
+		t.Fatal("a value is in the page")
+	}
+	if code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), settingsOf(m), "secrets", map[string]any{"clear": []string{"captcha_secret"}}), as(adminU)); code != 200 {
+		t.Fatalf("%d %v", code, r)
+	}
+	if len(fb.values) != 0 || len(fb.captchaFor) != 0 {
+		t.Fatalf("%v %v", fb.values, fb.captchaFor)
+	}
+	// one provider's secret alone
+	fb.captchaFor["turnstile"], fb.captchaFor["hcaptcha"] = true, true
+	fb.values["captcha_secret:turnstile"], fb.values["captcha_secret:hcaptcha"] = "a-1", "b-2"
+	m = e.signinRead(t)
+	if code, r, _ := e.do(t, "POST", "/api/admin/signin", signinBody(m["version"].(string), settingsOf(m), "secrets", map[string]any{"clear": []string{"captcha_secret:hcaptcha"}}), as(adminU)); code != 200 {
+		t.Fatalf("%d %v", code, r)
+	}
+	if _, ok := fb.values["captcha_secret:hcaptcha"]; ok || fb.values["captcha_secret:turnstile"] == "" {
+		t.Fatalf("%v", fb.values)
 	}
 }

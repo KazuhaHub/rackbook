@@ -160,6 +160,7 @@ export function SecretField({
   disabled,
   required,
   extra,
+  provider,
 }: {
   name: SecretName
   has: boolean
@@ -171,6 +172,8 @@ export function SecretField({
   /** a new value is needed in this save (the issuer or client id changed) */
   required?: boolean
   extra?: ReactNode
+  /** CAPTCHA: the provider chosen in the draft, to say whether a secret is stored for it */
+  provider?: string
 }) {
   const S = t.signin.secret
   const id = useId()
@@ -256,6 +259,17 @@ export function SecretField({
       {body}
       {changing && value === '' && required && <p className="text-xs text-amber-700 dark:text-amber-400">{S.requiredForNewPair}</p>}
       {changing && value !== '' && <p className="text-xs text-muted-foreground">{S.willSet}</p>}
+      {name === 'captcha_secret' && !env && available && view?.providers && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p>
+            {S.storedFor}: {view.providers.length > 0 ? view.providers.map((p) => t.signin.captcha.providers[p as keyof typeof t.signin.captcha.providers] ?? p).join(', ') : S.noneStored}
+          </p>
+          {provider && provider !== 'image' && !view.providers.includes(provider) && !(changing && value !== '') && (
+            <p className="text-amber-700 dark:text-amber-400">{S.noneForProvider}</p>
+          )}
+          {view.providers.length > 0 && <p>{S.clearAllHint}</p>}
+        </div>
+      )}
       {extra}
     </div>
   )

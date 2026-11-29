@@ -44,6 +44,13 @@ func (b *signinBackend) CaptchaSecret() api.SecretState {
 	return api.SecretState{Has: b.local.HasCaptchaSecret(), Env: b.local.CaptchaEnvSecretSet()}
 }
 
+func (b *signinBackend) CaptchaProviders() []string {
+	if b.secrets == nil {
+		return nil
+	}
+	return b.secrets.CaptchaProviders()
+}
+
 func (b *signinBackend) CaptchaSecretFor(provider string) bool {
 	return b.local != nil && b.local.HasCaptchaSecretFor(provider)
 }
@@ -114,13 +121,6 @@ func (b *signinBackend) TrialResult(id string, by *auth.Identity) (api.Trial, bo
 
 func (b *signinBackend) TrialPassed(oc config.OIDC, typed string, by *auth.Identity) bool {
 	return b.login != nil && b.login.TrialPassed(oc, typed, by)
-}
-
-func (b *signinBackend) TrialFingerprint(oc config.OIDC, typed string) string {
-	if b.login == nil {
-		return oc.Fingerprint()
-	}
-	return b.login.TrialFingerprint(oc, typed)
 }
 
 // oidcPins reads RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: the deployment's own fixing of the provider (9.3). They are not

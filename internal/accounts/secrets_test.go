@@ -225,3 +225,40 @@ func TestSecretsCrashAndRollback(t *testing.T) {
 		}
 	})
 }
+
+// A CAPTCHA secret is used for its own provider only: the secret of one provider is never offered to another, a secret stored under the
+// bare name (an earlier build) belongs to no provider and is offered to none, and a plain clear removes them all.
+func TestCaptchaSecretsBelongToOneProvider(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.openSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustApply(t, s, Update{Set: map[string]string{SecretCaptchaPrefix + "turnstile": "t-secret-value", SecretCaptcha: "bare-secret-value"}})
+	if v, ok := s.CaptchaSecretFor("turnstile"); !ok || v != "t-secret-value" {
+		t.Fatal("turnstile has its own")
+	}
+	for _, p := range []string{"hcaptcha", "recaptcha", "image", ""} {
+		if v, ok := s.CaptchaSecretFor(p); ok {
+			t.Fatalf("%q is offered %q", p, v)
+		}
+	}
+	if got := s.CaptchaProviders(); len(got) != 1 || got[0] != "turnstile" {
+		t.Fatalf("%v", got)
+	}
+	if err := s.Apply(Update{Set: map[string]string{SecretCaptchaPrefix + "image": "x-secret-value"}}, audit.Event{Identity: "local:admin"}); !errors.Is(err, ErrUnknownSecret) {
+		t.Fatalf("a secret for a provider that has none: %v", err)
+	}
+	mustApply(t, s, Update{Set: map[string]string{SecretCaptchaPrefix + "hcaptcha": "h-secret-value"}})
+	mustApply(t, s, Update{Clear: []string{SecretCaptchaPrefix + "turnstile"}})
+	if got := s.CaptchaProviders(); len(got) != 1 || got[0] != "hcaptcha" || !s.Status().HasCaptchaSecret {
+		t.Fatalf("%v", got)
+	}
+	mustApply(t, s, Update{Clear: []string{SecretCaptcha}})
+	if s.Status().HasCaptchaSecret || len(s.CaptchaProviders()) != 0 {
+		t.Fatal("a plain clear left a secret")
+	}
+	if _, ok := s.CaptchaSecret(); ok {
+		t.Fatal("the bare entry survived a plain clear")
+	}
+}

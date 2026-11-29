@@ -78,6 +78,8 @@ type SignInBackend interface {
 	CaptchaSecret() SecretState
 	// CaptchaSecretFor says a CAPTCHA secret would be in use if provider were the live provider (the environment's, or the one stored for it).
 	CaptchaSecretFor(provider string) bool
+	// CaptchaProviders lists the providers that have a stored CAPTCHA secret.
+	CaptchaProviders() []string
 	OIDCSecret() SecretState
 	// ApplySecrets stores and clears secrets, one audited change each. A value never appears in an event or an error.
 	ApplySecrets(u SecretUpdate, actor audit.Event) error
@@ -89,10 +91,9 @@ type SignInBackend interface {
 	CaptchaOutage() bool
 	StartTrial(by *auth.Identity, oc config.OIDC, secret string) (Trial, error)
 	TrialResult(id string, by *auth.Identity) (Trial, bool)
-	// TrialPassed says by signed in successfully, as an administrator, in a test of these settings with the client secret typed (or, when
-	// none is, the one in use for that issuer and client id). TrialFingerprint names that: the settings and a keyed hash of the secret.
+	// TrialPassed says by signed in successfully, as an administrator, in a test of these settings made with the client secret typed (or, when
+	// none is, the one in use for that issuer and client id). Whether the secret is the same is kept on the server and never leaves it.
 	TrialPassed(oc config.OIDC, typed string, by *auth.Identity) bool
-	TrialFingerprint(oc config.OIDC, typed string) string
 }
 
 func (s *server) signinRoutes(mux *routeMux) {
@@ -210,7 +211,7 @@ func (s *server) signinFacts(r *http.Request, cfg *config.Config, typedOIDC stri
 	return f
 }
 
-func secretView(st SecretState, available bool) map[string]any {
+func secretView(st SecretState, available bool, providers ...string) map[string]any {
 	source := "none"
 	switch {
 	case st.Env:
@@ -218,7 +219,11 @@ func secretView(st SecretState, available bool) map[string]any {
 	case st.Has:
 		source = "console"
 	}
-	return map[string]any{"source": source, "editable": available && !st.Env, "bound": st.Bound}
+	out := map[string]any{"source": source, "editable": available && !st.Env, "bound": st.Bound}
+	if providers != nil {
+		out["providers"] = providers // the providers that have a stored secret (names only): one is used only while its provider is live
+	}
+	return out
 }
 
 // signinView is the page: the settings in force, what is set (never the values), what the deployment fixes, and the banners.
@@ -255,7 +260,7 @@ func (s *server) signinView(r *http.Request) map[string]any {
 		local["available"], local["adminExists"] = b.LocalAvailable(), b.LocalAdminExists()
 		cs, os := b.CaptchaSecret(), b.OIDCSecret()
 		av := b.SecretsAvailable()
-		secrets = map[string]any{"available": av, "captcha": secretView(cs, av), "oidc": secretView(os, av)}
+		secrets = map[string]any{"available": av, "captcha": secretView(cs, av, nonNilStrings(b.CaptchaProviders())...), "oidc": secretView(os, av)}
 		out["has_captcha_secret"], out["has_oidc_client_secret"] = cs.Has, os.Has
 		st := b.SSO()
 		sso = map[string]any{"configured": st.Configured, "active": st.Active, "problem": st.Problem, "source": st.Source}
@@ -365,7 +370,7 @@ func (s *server) signinPreview(w http.ResponseWriter, r *http.Request) {
 		"version": plan.Version, "changed": plan.Changed, "file": plan.File, "diff": plan.Diff, "subject": plan.Subject,
 		"changes": nonNilChanges(plan.Changes), "areas": nonNilStrings(plan.Areas), "notes": nonNilNotes(plan.Notes),
 		"secrets": secretActions(sr.req.Secrets), "repoints": plan.Repoints,
-		"fingerprint": s.trialFingerprint(plan.After.OIDCConfig(), sr.set[signinedit.SecretOIDCClient]),
+		"fingerprint": plan.After.OIDCConfig().Fingerprint(), "tested": s.trialTested(r, plan.After.OIDCConfig(), sr.set[signinedit.SecretOIDCClient]),
 		"pullRequest": pr, "readOnly": s.o.ReadOnly,
 	}
 	if plan.Refusal != nil {
@@ -374,11 +379,10 @@ func (s *server) signinPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *server) trialFingerprint(oc config.OIDC, typed string) string {
-	if b := s.o.SignIn; b != nil {
-		return b.TrialFingerprint(oc, typed)
-	}
-	return oc.Fingerprint()
+// trialTested says the caller has passed a test sign-in, as an administrator, with these settings and the client secret the save would leave in force.
+func (s *server) trialTested(r *http.Request, oc config.OIDC, typed string) bool {
+	b := s.o.SignIn
+	return b != nil && oc.Issuer != "" && b.TrialPassed(oc, typed, s.who(r))
 }
 
 func nonNilChanges(c []signinedit.Change) []signinedit.Change {
@@ -427,17 +431,22 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 	provider := plan.After.Captcha.Provider
 	var res *gitstore.WriteResult
 	var werr, serr error // serr: a secret that could not be stored after the file was committed
+	var stored []string  // the secrets whose change was made: names only
 	var saved *signinedit.Plan
 	s.o.SignInWatch.Do(func() []signinedit.Change {
 		// The CAPTCHA secret, before the file that may enable the provider. It is stored for the provider the save leaves live, and the
 		// server uses it only while that provider is the live one: while a pull request waits, or if the push below fails, the provider in
 		// force keeps the secret it has.
-		if v, set := sr.set[signinedit.SecretCaptcha]; set || slices.Contains(sr.req.Secrets.Clear, signinedit.SecretCaptcha) {
+		capClear := slices.ContainsFunc(sr.req.Secrets.Clear, func(n string) bool { return strings.HasPrefix(n, signinedit.SecretCaptcha) })
+		if v, set := sr.set[signinedit.SecretCaptcha]; set || capClear {
 			u := SecretUpdate{Set: map[string]string{}}
 			if set {
 				u.Set[signinedit.SecretCaptchaFor(provider)] = v
-			} else {
-				u.Clear = []string{signinedit.SecretCaptchaFor(provider), signinedit.SecretCaptcha}
+			}
+			for _, n := range sr.req.Secrets.Clear { // the bare name removes every stored CAPTCHA secret, a named one that provider's
+				if strings.HasPrefix(n, signinedit.SecretCaptcha) {
+					u.Clear = append(u.Clear, n)
+				}
 			}
 			if b == nil {
 				werr = errors.New("no secret store")
@@ -446,6 +455,7 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 			if werr = b.ApplySecrets(u, actor); werr != nil {
 				return nil
 			}
+			stored = append(stored, signinedit.SecretCaptcha)
 		}
 		res, werr = s.o.Store.WriteFunc(r.Context(), func(cfg *config.Config) (*edit.Result, error) {
 			p, rs, err := signinedit.ApplyPlan(cfg, sr.req)
@@ -487,13 +497,16 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 				u.Clear = []string{signinedit.SecretOIDCClient}
 			}
 			if len(u.Set)+len(u.Clear) > 0 {
-				serr = b.ApplySecrets(u, actor)
+				if serr = b.ApplySecrets(u, actor); serr == nil {
+					stored = append(stored, signinedit.SecretOIDCClient)
+				}
 			}
 		}
 		return own
 	})
 	if errors.Is(werr, errAuditAfterWrite) {
-		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "The settings were saved, but the audit event could not be written: an administrator must check the server", "committed", true)
+		// the client secret is stored whatever the event did (it is made after it): the answer says which secrets were
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", "The settings were saved, but the audit event could not be written: an administrator must check the server", "committed", true, "secrets_stored", nonNilStrings(stored))
 		return
 	}
 	if werr != nil {
@@ -503,7 +516,7 @@ func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
 	if serr != nil {
 		// the file landed (its event is written) and the client secret did not: say both, so that it is entered again
 		s.log.Error("sign-in settings were saved but the client secret could not be stored", "err", serr)
-		writeError(w, http.StatusInternalServerError, "secret_failed", "The settings were saved, but the client secret could not be stored: enter it again", "committed", res.Changed(), "commit", res.Commit)
+		writeError(w, http.StatusInternalServerError, "secret_failed", "The settings were saved, but the client secret could not be stored: enter it again", "committed", res.Changed(), "commit", res.Commit, "secrets_stored", nonNilStrings(stored))
 		return
 	}
 	s.log.Info("sign-in settings changed", "by", who.ID, "commit", res.Commit, "pullRequest", res.PullRequest, "changed", res.Changed(), "secrets", len(sr.set)+len(sr.req.Secrets.Clear))

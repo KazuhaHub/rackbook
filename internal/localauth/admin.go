@@ -29,6 +29,9 @@ type AdminRequest struct {
 	// Secret is the CAPTCHA secret of captcha-secret-set. It crosses only the sealed admin channel (or stays in the offline
 	// command's process); it is never printed, logged or recorded, and the type does not print itself.
 	Secret accounts.Secret `json:"secret,omitempty"`
+	// Provider is the CAPTCHA provider the secret is for (turnstile, recaptcha or hcaptcha). A secret is only ever used while its provider is
+	// the live one. Empty: the provider in force now, when it is a token provider (online only).
+	Provider string `json:"provider,omitempty"`
 }
 
 // The commands that set and clear the CAPTCHA secret (9.3): the Sign-in & security page is piece 6, and until then this is the way.
@@ -83,6 +86,8 @@ type AdminEnv struct {
 	// which then decides the secret (9.3); nil = it is not.
 	Secrets      *accounts.Secrets
 	EnvSecretSet func() bool
+	// LiveProvider is the CAPTCHA provider in force now (the running server's); nil = not known (the offline command line).
+	LiveProvider func() string
 }
 
 func (e AdminEnv) now() time.Time {
@@ -269,19 +274,33 @@ func (e AdminEnv) captchaSecret(req AdminRequest) AdminResponse {
 		if !e.Secrets.Status().HasCaptchaSecret {
 			return AdminResponse{OK: true, Lines: []string{"no CAPTCHA secret was stored"}}
 		}
-		if err := e.Secrets.Apply(accounts.Update{Clear: []string{accounts.SecretCaptcha}}, actor); err != nil {
+		clear := []string{accounts.SecretCaptcha} // every stored CAPTCHA secret
+		if p := strings.TrimSpace(req.Provider); p != "" {
+			if !slices.Contains([]string{"turnstile", "recaptcha", "hcaptcha"}, p) {
+				return AdminResponse{Error: "the provider must be turnstile, recaptcha or hcaptcha", Code: "bad_provider"}
+			}
+			clear = []string{accounts.SecretCaptchaPrefix + p}
+		}
+		if err := e.Secrets.Apply(accounts.Update{Clear: clear}, actor); err != nil {
 			return fail1(err)
 		}
 		return AdminResponse{OK: true, Lines: []string{"the CAPTCHA secret is cleared; a token provider cannot verify until a new one is set"}}
+	}
+	provider := strings.TrimSpace(req.Provider)
+	if provider == "" && e.LiveProvider != nil {
+		provider = e.LiveProvider()
+	}
+	if !slices.Contains([]string{"turnstile", "recaptcha", "hcaptcha"}, provider) {
+		return AdminResponse{Error: "say which provider the secret is for (--provider turnstile, recaptcha or hcaptcha): a secret is used only while its provider is the live one", Code: "provider_needed"}
 	}
 	v := string(req.Secret)
 	if err := CheckCaptchaSecret(v); err != nil {
 		return AdminResponse{Error: err.Error(), Code: "bad_secret"}
 	}
-	if err := e.Secrets.Apply(accounts.Update{Set: map[string]string{accounts.SecretCaptcha: v}}, actor); err != nil {
+	if err := e.Secrets.Apply(accounts.Update{Set: map[string]string{accounts.SecretCaptchaPrefix + provider: v}}, actor); err != nil {
 		return fail1(err)
 	}
-	return AdminResponse{OK: true, Lines: []string{"the CAPTCHA secret is stored in secrets.enc (it is never shown again)"}}
+	return AdminResponse{OK: true, Lines: []string{"the CAPTCHA secret for " + provider + " is stored in secrets.enc (it is never shown again; it is used while " + provider + " is the live provider)"}}
 }
 
 // CheckCaptchaSecret says a provider secret is plausible: printable characters only, no spaces, and a length a provider could
@@ -320,7 +339,7 @@ func (s *Service) AdminEnv() AdminEnv {
 		},
 		Now:     s.now,
 		Revoker: s.currentRevoker(),
-		Secrets: s.o.Secrets, EnvSecretSet: s.CaptchaEnvSecretSet,
+		Secrets: s.o.Secrets, EnvSecretSet: s.CaptchaEnvSecretSet, LiveProvider: func() string { return s.settings().CaptchaProvider },
 	}
 }
 

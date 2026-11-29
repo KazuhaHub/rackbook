@@ -25,7 +25,7 @@ export type SignInSettings = {
 export type SecretName = 'captcha_secret' | 'oidc_client_secret'
 
 /** Where a secret in use comes from: the deployment's environment, the console (secrets.enc) or nowhere. */
-export type SecretView = { source: 'env' | 'console' | 'none'; editable: boolean; bound: boolean }
+export type SecretView = { source: 'env' | 'console' | 'none'; editable: boolean; bound: boolean; /** CAPTCHA only: the token providers that have a stored secret (names, never values) */ providers?: string[] }
 
 export type BannerCode = 'sso_only_without_local_admin' | 'oidc_secret_binding' | 'oidc_pin_mismatch' | 'captcha_outage' | 'audit_unavailable'
 
@@ -78,6 +78,8 @@ export type SignInPreview = {
   secrets: { name: SecretName; action: 'set' | 'clear' }[]
   repoints: boolean
   fingerprint: string
+  /** the caller has passed a test sign-in with these settings and the client secret this save would leave in force */
+  tested: boolean
   pullRequest: boolean
   readOnly: boolean
   refusal?: Refusal

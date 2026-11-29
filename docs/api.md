@@ -386,7 +386,7 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   has the same shape, `bounds` maps a key (`throttle.max`) to `{min, max}` (durations in seconds). `version` is a hash of `settings`
   (not of the file: an unrelated change of `rackbook.yml` leaves it as it was). `loads` is false when the latest `rackbook.yml` does not
   load: the settings are then those of the last good file and nothing can be saved. **Secrets**: only `has_captcha_secret` and
-  `has_oidc_client_secret` (whether one is in use) and `secrets: {available, captcha: {source, editable, bound}, oidc: {...}}`;
+  `has_oidc_client_secret` (whether one is in use) and `secrets: {available, captcha: {source, editable, bound, providers}, oidc: {...}}` (`providers`: the token providers that have a stored CAPTCHA secret, names only);
   `source` is `env` (set by the deployment: no *Change*, no *Clear*), `console` or `none`; `available` is false without the state key
   and `--state-dir` (a secret can then only come from the environment); `bound` (the client secret) says the stored one belongs to the
   issuer and client id now in force. A secret value is in no answer. `local: {available, adminExists}` (the account store is open;
@@ -405,7 +405,8 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   of `rackbook.yml` that saving would make, `changes` the keys that change (none of them holds a secret), `areas` the audit areas
   (`security`, `captcha`, `lockout`, `sso`), `notes` the warnings that are not refusals (`sso_sessions_end`: everyone signed in through
   SSO will be signed out, `sso_untested`, `identity_claim`), `repoints` whether the issuer, client id or identity claim change,
-  `fingerprint` names the SSO settings and the client secret they would have for the test sign-in (a keyed hash of the secret), `secrets` what the save does with secrets (names only). A change a save
+  `fingerprint` names the SSO settings (it holds nothing of a secret), `tested` says the caller has passed a test sign-in with these settings and the client
+  secret the save would leave in force (a test made with the secret in use does not vouch for a typed one, and the reverse; the pairing is kept on the server), `secrets` what the save does with secrets (names only). A change a save
   would refuse is answered `200` with `refusal: {code, message, field?, fields?}` so that the page can show everything.
 - `POST /api/admin/signin` `{version, settings?, secrets?, message?}` → `200 {changed, commit, pullRequest, subject, file, version,
   settings, secrets, has_captcha_secret, has_oidc_client_secret}`; in pull request mode `{changed, pullRequest: true, pullRequestUrl,
@@ -415,7 +416,9 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   none for a pull request: it is not in force until merged, and the pull that brings it writes the event with `cause: config`),
   `settings_secret_set` and `settings_secret_cleared` (`detail: ["name:captcha_secret:turnstile"]`: the CAPTCHA secret of a token provider
   is stored per provider, for the provider the save leaves live, and used only while that provider is live; the page's `captcha_secret` means that one).
-  If the file landed and the client secret could not be stored the answer is `500 secret_failed` with `committed: true`. Refusals, each with `error` and `message`:
+  If the file landed and the client secret could not be stored the answer is `500 secret_failed` with `committed: true`; both that and
+  `503 audit_unavailable` (`committed: true`) carry `secrets_stored`: the names of the secrets whose change was made (the client secret is stored
+  whether or not the event could be written). `secrets.clear` takes `captcha_secret` (every stored CAPTCHA secret), `captcha_secret:<provider>` (one) and `oidc_client_secret`. Refusals, each with `error` and `message`:
 
 | Status | `error` | When |
 |---|---|---|
@@ -444,8 +447,9 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   of the SSO settings as the page has them, saved or not; the browser then goes to `url` (`/auth/oidc/test/start?id=<id>`), signs in at the
   provider, and comes back to the console at `/admin/signin/sso?sso_test=<id>`. Needs a recent authentication. `secret` is the client secret
   typed for the test; without it the secret in use is taken, but only when the issuer and client id are the ones it is for (a secret is never
-  sent to another provider): `422 oidc_secret_required`. A test works while SSO is off (that is what it is for). The provider's URLs must not
-  resolve to loopback, link-local, private or unique-local addresses (checked when the connection is made). `422 invalid_settings` for settings that cannot be a provider, `429` for more than
+  sent to another provider): `422 oidc_secret_required`. A test works while SSO is off (that is what it is for). The provider's connections (a test's and the live
+  login's) refuse link-local and cloud metadata addresses, checked when the connection is made; private, loopback and CGNAT addresses and the
+  environment's proxy are fine. `422 invalid_settings` for settings that cannot be a provider, `429` for more than
   eight tests at once. A test lives ten minutes, in memory.
 - `GET /api/admin/signin/sso/test/{id}` → `{id, state: "pending"|"ok"|"failed", reason?, identity?, name?, role?, admin, fingerprint,
   expires}`. Only the administrator who made the test can read it (`404` for anyone else). `reason`: `session` (not signed in as the

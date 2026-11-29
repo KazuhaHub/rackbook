@@ -890,7 +890,7 @@ func TestTokenProviderWithoutASecretFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.svc.o.Secrets = sec
-	if err := sec.Apply(accounts.Update{Set: map[string]string{accounts.SecretCaptcha: "stored-secret-0123456789"}}, audit.Event{Method: "cli"}); err != nil {
+	if err := sec.Apply(accounts.Update{Set: map[string]string{accounts.SecretCaptchaPrefix + "turnstile": "stored-secret-0123456789"}}, audit.Event{Method: "cli"}); err != nil {
 		t.Fatal(err)
 	}
 	if v, ok := e.svc.captchaSecret(); !ok || string(v) != "stored-secret-0123456789" {
@@ -1267,18 +1267,18 @@ func TestCaptchaSecretCommands(t *testing.T) {
 	}
 	env := AdminEnv{Secrets: sec}
 	const value = "a-provider-secret-98765"
-	if r := env.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value}); r.OK || r.Error == "" {
+	if r := env.Do(AdminRequest{Provider: "turnstile", Cmd: CmdCaptchaSecretSet, Secret: value}); r.OK || r.Error == "" {
 		t.Fatalf("an operator name is needed: %+v", r)
 	}
-	r := env.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"})
+	r := env.Do(AdminRequest{Provider: "turnstile", Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"})
 	if !r.OK || strings.Contains(fmt.Sprint(r), value) {
 		t.Fatalf("%+v", r)
 	}
-	if v, ok := sec.CaptchaSecret(); !ok || v != value || !sec.Status().HasCaptchaSecret {
+	if v, ok := sec.CaptchaSecretFor("turnstile"); !ok || v != value || !sec.Status().HasCaptchaSecret {
 		t.Fatal("stored")
 	}
 	ev := e.events("settings_secret_set")
-	if len(ev) != 1 || ev[0].Method != "cli" || ev[0].Detail[0] != "operator:ops" || !contains(ev[0].Detail, "name:captcha_secret") {
+	if len(ev) != 1 || ev[0].Method != "cli" || ev[0].Detail[0] != "operator:ops" || !contains(ev[0].Detail, "name:captcha_secret:turnstile") {
 		t.Fatalf("%+v", ev)
 	}
 	// the file holds it encrypted
@@ -1287,16 +1287,16 @@ func TestCaptchaSecretCommands(t *testing.T) {
 		t.Fatal("secrets.enc holds it in the clear")
 	}
 	for name, bad := range map[string]string{"empty": "", "short": "abc", "space": "has a space inside", "newline": "abcdefgh\nijkl", "long": strings.Repeat("a", 513), "non-ascii": "secret-密码-1234567"} {
-		if r := env.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: accounts.Secret(bad), Operator: "ops"}); r.OK || r.Code != "bad_secret" || strings.Contains(r.Error, bad) && bad != "" {
+		if r := env.Do(AdminRequest{Provider: "turnstile", Cmd: CmdCaptchaSecretSet, Secret: accounts.Secret(bad), Operator: "ops"}); r.OK || r.Code != "bad_secret" || strings.Contains(r.Error, bad) && bad != "" {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	if v, _ := sec.CaptchaSecret(); v != value {
+	if v, _ := sec.CaptchaSecretFor("turnstile"); v != value {
 		t.Fatal("a refused value changed nothing")
 	}
 	// the deployment's secret wins: the command refuses
 	envSet := AdminEnv{Secrets: sec, EnvSecretSet: func() bool { return true }}
-	if r := envSet.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: "another-secret-0123", Operator: "ops"}); r.OK || r.Code != "set_by_deployment" {
+	if r := envSet.Do(AdminRequest{Provider: "turnstile", Cmd: CmdCaptchaSecretSet, Secret: "another-secret-0123", Operator: "ops"}); r.OK || r.Code != "set_by_deployment" {
 		t.Fatalf("%+v", r)
 	}
 	if r := envSet.Do(AdminRequest{Cmd: CmdCaptchaSecretClear, Operator: "ops"}); r.OK || r.Code != "set_by_deployment" {
@@ -1305,7 +1305,7 @@ func TestCaptchaSecretCommands(t *testing.T) {
 	if r := env.Do(AdminRequest{Cmd: CmdCaptchaSecretClear, Operator: "ops"}); !r.OK {
 		t.Fatalf("%+v", r)
 	}
-	if _, ok := sec.CaptchaSecret(); ok {
+	if _, ok := sec.CaptchaSecretFor("turnstile"); ok {
 		t.Fatal("cleared")
 	}
 	if ev := e.events("settings_secret_cleared"); len(ev) != 1 || ev[0].Method != "cli" {
@@ -1314,7 +1314,7 @@ func TestCaptchaSecretCommands(t *testing.T) {
 	if r := env.Do(AdminRequest{Cmd: CmdCaptchaSecretClear, Operator: "ops"}); !r.OK || len(e.events("settings_secret_cleared")) != 1 {
 		t.Fatalf("clearing nothing changes nothing: %+v", r)
 	}
-	if r := (AdminEnv{}).Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"}); r.OK || r.Code != "no_secrets" {
+	if r := (AdminEnv{}).Do(AdminRequest{Provider: "turnstile", Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"}); r.OK || r.Code != "no_secrets" {
 		t.Fatalf("%+v", r)
 	}
 	for _, ev := range e.events("") {
@@ -1873,5 +1873,66 @@ func TestOnlyGenuineJunkCountsAndNeverLocksANetwork(t *testing.T) {
 	}
 	if e.svc.tables.buck[addrA].locked(e.clk.Now()) {
 		t.Fatal("locked")
+	}
+}
+
+// A CAPTCHA secret belongs to the provider it was set for: the command line says which (offline), or takes the provider in force (online),
+// and a provider never runs with another provider's secret.
+func TestCaptchaSecretIsOfOneProvider(t *testing.T) {
+	e := newCapEnv(t, turnstileAfter, nil)
+	sec, err := accounts.OpenSecrets(accounts.Options{StateDir: e.dir, Key: e.key, Log: e.log, Now: e.clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = "a-provider-secret-98765"
+	// offline: the provider must be named
+	offline := AdminEnv{Secrets: sec}
+	if r := offline.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"}); r.OK || r.Code != "provider_needed" {
+		t.Fatalf("%+v", r)
+	}
+	if r := offline.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops", Provider: "image"}); r.OK || r.Code != "provider_needed" {
+		t.Fatalf("a provider with no secret: %+v", r)
+	}
+	// online: the provider in force is the default
+	e.svc.o.Secrets, e.svc.o.EnvCaptchaSecret = sec, ""
+	offline = AdminEnv{Secrets: sec}
+	online := e.svc.AdminEnv()
+	if r := online.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"}); !r.OK || !strings.Contains(strings.Join(r.Lines, " "), "turnstile") {
+		t.Fatalf("%+v", r)
+	}
+	if v, ok := sec.CaptchaSecretFor("turnstile"); !ok || v != value {
+		t.Fatal("not stored for turnstile")
+	}
+	for _, other := range []string{"hcaptcha", "recaptcha"} {
+		if _, ok := sec.CaptchaSecretFor(other); ok {
+			t.Fatalf("a turnstile secret is offered to %s", other)
+		}
+	}
+	if got := sec.CaptchaProviders(); len(got) != 1 || got[0] != "turnstile" {
+		t.Fatalf("%v", got)
+	}
+	// the server uses it while turnstile is live, and not when the provider in force is hCaptcha
+	if _, ok := e.svc.captchaSecret(); !ok {
+		t.Fatal("turnstile is live and has its secret")
+	}
+	e.setAuth(envOpts{auth: "  captcha: {enabled: true, provider: hcaptcha, site_key: 1x00000000000000000000AA}\n"})
+	if v, ok := e.svc.captchaSecret(); ok || v != "" {
+		t.Fatal("hCaptcha runs with the secret of Turnstile")
+	}
+	if e.svc.HasCaptchaSecretFor("hcaptcha") || !e.svc.HasCaptchaSecretFor("turnstile") {
+		t.Fatal("HasCaptchaSecretFor")
+	}
+	// clear: one provider's, or every stored one
+	if r := online.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value + "x", Operator: "ops", Provider: "hcaptcha"}); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if r := online.Do(AdminRequest{Cmd: CmdCaptchaSecretClear, Operator: "ops", Provider: "turnstile"}); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	if got := sec.CaptchaProviders(); len(got) != 1 || got[0] != "hcaptcha" {
+		t.Fatalf("%v", got)
+	}
+	if r := online.Do(AdminRequest{Cmd: CmdCaptchaSecretClear, Operator: "ops"}); !r.OK || len(sec.CaptchaProviders()) != 0 || sec.Status().HasCaptchaSecret {
+		t.Fatalf("a plain clear removes every one: %+v %v", r, sec.CaptchaProviders())
 	}
 }

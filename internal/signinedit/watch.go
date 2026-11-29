@@ -45,14 +45,14 @@ func TrustedIssuers(cfg *config.Config) []string {
 func (w *Watcher) Poll(also ...func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.pollLocked(nil)
+	w.pollLocked(nil, true)
 	for _, f := range also {
 		f()
 	}
 }
 
 // pollLocked records what changed since the last look, except the changes in own (the console's own save, whose event it wrote).
-func (w *Watcher) pollLocked(own []Change) {
+func (w *Watcher) pollLocked(own []Change, hashed bool) {
 	if w.Config == nil {
 		return
 	}
@@ -76,8 +76,10 @@ func (w *Watcher) pollLocked(own []Change) {
 	if len(changes) == 0 && len(added)+len(removed) == 0 {
 		return
 	}
+	// the commit of a change that came in by a pull is the clone's head when nothing but pulls happened since; inside a save the head is
+	// the console's own commit, which is not the one that brought it, so no hash is given then
 	hash := ""
-	if w.Head != nil {
+	if w.Head != nil && hashed {
 		hash = w.Head()
 	}
 	base := audit.Event{Cause: audit.CauseConfig, Hash: hash}
@@ -122,7 +124,7 @@ func (w *Watcher) Do(f func() []Change) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	own := f()
-	w.pollLocked(own)
+	w.pollLocked(own, false)
 }
 
 // maxDetail bounds the keys one event lists.

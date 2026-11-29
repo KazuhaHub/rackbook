@@ -332,6 +332,7 @@ refuses while the server runs with it.`,
 		c := &cobra.Command{Use: name, Short: short, Args: cobra.NoArgs}
 		c.RunE = func(cmd *cobra.Command, _ []string) error {
 			req := localauth.AdminRequest{Cmd: cmdName}
+			req.Provider, _ = cmd.Flags().GetString("provider")
 			if withSecret {
 				v, err := readSecret(cmd)
 				if err != nil {
@@ -344,8 +345,10 @@ refuses while the server runs with it.`,
 		return c
 	}
 	set := mk("set", "Store the CAPTCHA secret, read from standard input or --secret-file", localauth.CmdCaptchaSecretSet, true)
+	set.Flags().String("provider", "", "the provider the secret is for: turnstile, recaptcha or hcaptcha (a secret is used only while its provider is the live one; online, the provider in force is the default)")
 	set.Flags().String("secret-file", "", "a file that holds the secret (mode 0600); without it the secret is read from standard input")
 	clear := mk("clear", "Remove the stored CAPTCHA secret", localauth.CmdCaptchaSecretClear, false)
+	clear.Flags().String("provider", "", "clear the secret of this provider only (default: every stored CAPTCHA secret)")
 	clear.Flags().Bool("yes", false, "do not ask for confirmation")
 	cmd.AddCommand(set, clear)
 	return cmd

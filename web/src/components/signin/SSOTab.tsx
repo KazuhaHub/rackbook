@@ -26,11 +26,13 @@ type Props = {
   trial: Trial | null
   /** fingerprint of the draft as the last preview computed it ('' = none yet) */
   fingerprint: string
+  /** the preview says a test with these settings and this secret has passed */
+  tested: boolean
   onDismissTrial: () => void
 }
 
 /** The SSO tab: the OIDC provider (design-local-accounts.md, 9.4), its secret, its test sign-in and the trusted outside issuers. */
-export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSecrets, onTest, testing, testError, trial, fingerprint, onDismissTrial }: Props) {
+export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSecrets, onTest, testing, testError, trial, fingerprint, tested, onDismissTrial }: Props) {
   const L = t.signin.sso
   const set = (key: string, v: unknown) => onChange(setAt(draft, key, v))
   const pins = view.pins
@@ -121,7 +123,7 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
             <AlertDescription>{testError}</AlertDescription>
           </Alert>
         )}
-        {trial && <TrialResult trial={trial} fingerprint={fingerprint} onDismiss={onDismissTrial} />}
+        {trial && <TrialResult trial={trial} fingerprint={fingerprint} tested={tested} onDismiss={onDismissTrial} />}
       </Section>
 
       <Section title={L.trustedTitle}>
@@ -164,11 +166,11 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
 }
 
 /** The outcome of a test sign-in. */
-function TrialResult({ trial, fingerprint, onDismiss }: { trial: Trial; fingerprint: string; onDismiss: () => void }) {
+function TrialResult({ trial, fingerprint, tested, onDismiss }: { trial: Trial; fingerprint: string; tested: boolean; onDismiss: () => void }) {
   const T = t.signin.test
   if (trial.state === 'pending') return <p className="text-sm text-muted-foreground">{T.pending}</p>
   const failed = trial.state === 'failed'
-  const vouches = fingerprint === '' ? null : fingerprint === trial.fingerprint
+  const vouches = fingerprint === '' ? null : fingerprint === trial.fingerprint && tested
   return (
     <Alert variant={failed || (trial.state === 'ok' && !trial.admin) ? 'destructive' : 'default'} data-testid="trial-result">
       {failed ? <CircleAlert /> : <CircleCheck />}
