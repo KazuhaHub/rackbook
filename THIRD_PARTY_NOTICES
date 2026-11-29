@@ -1,28 +1,18 @@
 Third-party notices
 
-Rackbook links the following libraries into its binary through authcore's CAPTCHA package (github.com/KazuhaHub/authcore/captcha),
-which draws the image CAPTCHA of local sign-in. Their licences require the notices below.
+Rackbook is built with github.com/KazuhaHub/authcore, which carries its own NOTICE (Apache License 2.0). One part of it is derived from
+third-party source and Rackbook's binary contains it, through authcore's CAPTCHA package (github.com/KazuhaHub/authcore/captcha), which
+draws the image CAPTCHA of local sign-in:
 
-github.com/golang/freetype (v0.0.0-20170609003504-e2365dfdc4a0)
-  Used under the FreeType License (FTL), one of the two licences it is offered under (the other is the GNU GPL, version 2 or later).
+authcore/captcha/internal/digitimage
+  Derived from the digit driver of github.com/mojocn/base64Captcha v1.3.8 (driver_digit.go, item_digit.go, the digit bitmaps of fonts.go and
+  the random helpers). The digit bitmaps and the drawing algorithm are kept; the package is unexported, draws no fonts, takes its digits and
+  ids from crypto/rand and returns errors instead of panicking.
+  Licence: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+  Copyright 2017 Eric Zhou; Copyright 2019 Eric <neochau@gmail.com>.
+  The copyright notice is kept in each ported file, and a copy of the upstream LICENSE is in captcha/internal/digitimage/LICENSE of authcore.
 
-  Portions of this software are copyright (c) 1996-2002, 2006 The FreeType Project (www.freetype.org). All rights reserved.
-
-  The FreeType License is in licenses/ftl.txt of that module and at https://freetype.org/license.html. It asks that the
-  documentation of a distribution say that the software is based in part on the work of the FreeType Team, as above.
-
-github.com/mojocn/base64Captcha (v1.3.8)
-  Copyright 2019 Eric (neochau@gmail.com). Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-  The module embeds fonts (fonts/*.ttf and fonts/wqy-microhei.ttc, 5.6 MB) into every Rackbook binary. Nine of the TrueType fonts
-  (3Dumb, ApothecaryFont, Comismsh, DENNEthree-dee, DeborahFancyDress, Flim-Flam, RitaSmith, actionj, chromohv) come with no licence
-  or notice in the module, and this file does not state terms for them: none are known. WenQuanYi Micro Hei (wqy-microhei.ttc) is
-  distributed by its authors under the Apache License 2.0 or the GNU GPL version 3 with a font exception; this file does not rely on
-  either. The image CAPTCHA draws digits and uses none of these fonts, but the files are in the binary all the same.
-
-  OPEN ITEM FOR THE OWNER: whether Rackbook may ship these fonts, or must avoid embedding them (which needs a change in authcore), is
-  undecided, and nothing in this file settles it.
-
-golang.org/x/image (v0.45.0)
-  Copyright 2009 The Go Authors. BSD 3-Clause licence: https://go.googlesource.com/image/+/refs/heads/master/LICENSE
+Rackbook no longer links github.com/mojocn/base64Captcha itself, nor github.com/golang/freetype or golang.org/x/image, nor the fonts the
+former embedded (`go list -deps ./... | grep -c base64Captcha` prints 0).
 
 The Go modules Rackbook is built from, with their licences, are in go.mod and go.sum and in each module's own LICENSE file.
