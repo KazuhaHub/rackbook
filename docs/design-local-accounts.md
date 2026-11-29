@@ -707,7 +707,7 @@ p = 4, which takes roughly 50 to 100 ms in a slot):
 
 What the attack achieves: while the general slots are full, a new network's sign-in waits in the queue and, after 5 seconds, answers `503
 busy` (real users from networks the account does not know, and every dead end alike). What it does not: **the reserved slot still serves
-known networks** (an attempt from a network in the account's `good_buckets`) **and re-authentication**, so the people who are signed in and
+known networks** (an attempt from a network that has had a successful sign-in, whatever name it types) **and re-authentication**, so the people who are signed in and
 the usual networks of the account holders keep a hash that a flood cannot take; single sign-on does not use the slots at all, so an
 administrator can still get in at `/auth/login?local=1` through the provider; and `rackbook accounts recover` works offline. The test
 `TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes` holds the general slots with long hashes and asserts exactly this.
@@ -724,21 +724,25 @@ attempt = base64(nonce(16) || bucket || issued || expires || flags || [image ans
 It expires after 5 minutes and binds its bucket. authcore's `ImageGenerator` is used as RP uses it, with a
 Rackbook `Store` whose `Set` seals the answer into the attempt being minted and whose `Verify` checks the answer
 carried in the request's attempt; so there is no image store to evict. Minting is free, so **nothing an attempt costs
-the server is held before a CAPTCHA has verified**. Single use is enforced by two sets of nonces, each entry kept
-until its token expires:
+the server is held before a CAPTCHA has verified**. Single use is one fact, kept in **one registry** (`spentSet`), each entry kept
+until its token expires: a nonce is in it or it is not, whatever took it (a sign-in with no CAPTCHA, an image reservation, a verified
+solve, the passkey ceremony of a re-authentication or of a reset proof), so an attempt used on one path cannot be used again on another.
+The registry is divided into partitions with per-network quotas, which are accounting only:
 
-- **The replay set**, two partitions with per-bucket quotas: *free* (20 000, 20 per bucket) for uses with no CAPTCHA,
-  and *image* (20 000, 10 per bucket) for the reservation made just before an image answer is checked, so a failed
-  image is always recorded and one image yields one guess. When *free* has no room, the answer is `captcha_required`;
-  when *image* has no room, the token is refused without checking and a new image is issued. Filling *free* only
-  makes everyone solve a CAPTCHA; it never stops a CAPTCHA from being checked.
-- **The solved set**, for attempts whose CAPTCHA verified, so every entry costs a solve: 300 000 entries, 30 per
-  bucket, in partitions *good* (50 000; buckets in the named account's `good_buckets`), *headroom* (30 000; buckets
-  holding fewer than 3 entries) and *general* (220 000). When the partition a spend needs is full, the spend is
-  refused; nothing is evicted.
+- **free** (20 000 entries, 20 per network): uses with no CAPTCHA, and passkey ceremonies on their own. When it has no room for a
+  network, the answer is `captcha_required`; filling it only makes everyone solve a CAPTCHA, it never stops a CAPTCHA from being checked.
+- **image** (20 000, 10 per network): the reservation made just before an image answer is checked, so a failed image is always recorded
+  and one image yields one guess. With no room, the token is refused without checking and a new image is issued.
+- **solved**, for attempts whose CAPTCHA verified, so every entry costs a solve: 300 000 entries, 30 per network, in the partitions
+  *good* (50 000; networks in the named account's `good_buckets`), *headroom* (30 000; networks holding fewer than 3 solves) and *general*
+  (220 000). When the partition a spend needs is full, the spend is refused; nothing is evicted.
+
+A passkey ceremony claims its challenge once through the same registry: the CAPTCHA of the same request, which recorded the attempt, lets
+that request claim the ceremony once; anything else is a replay.
 
 Image rendering has a budget of 50 per second and 10 per bucket per minute. **Hashing**: three argon2id slots
-(192 MiB peak), one reserved for re-authentication and for attempts from a good bucket; a 5-second queue, then `503
+(192 MiB peak), one reserved for re-authentication and for attempts from a network that has had a successful sign-in (decided from the
+network alone, 8.8); a 5-second queue, then `503
 busy`. The CAPTCHA and a passkey assertion are verified before a caller queues.
 
 ### 8.8 Uniform answers
@@ -769,6 +773,64 @@ the first seven rows is microseconds of bookkeeping (a reservation under the acc
 that load can stretch. The last row differs from all the others by its **status code** (`200` against `403`) and, with it, by the audited
 write it makes before answering; the status already says which it is, so there is nothing to hide, and nothing is done to disguise it.
 Refusals before the name is looked up take no hash and are the same for every name whether or not `sso_only` is on.
+
+**What each refusal writes after its answer, and why that does not leak.** Every refusal that reaches the hashing step does the same work after
+its answer: one write of the account store (the state encrypted, the file written, fsynced and renamed, under the account's write lock), with
+the audit line (`RecordSync`) when it is the first of its account in the network this minute. What the write *changes* differs:
+
+| Refusal | What the write after the answer changes |
+|---|---|
+| Unknown name, `invited`, `reset_pending`, `disabled`, `removed`, or an account that cannot sign in | nothing (the state is written as it is) |
+| Wrong password on a live account | `consecutive_failures` (and the state it drives), the network's lock if any |
+| Right password, wrong code (an administrator under `sso_only`, any account otherwise) | `totp_failures`, `last_second_factor_failure` |
+| Non-administrator's right password under `sso_only` | nothing (the state is written as it is) |
+
+This is the owner's principle of 2026-11-28 applied to what happens after the answer: the same real work, no state changed only by the names
+that do not count. Without it a request's own answer would be the same, but whatever else the machine is doing would not: the write of a
+real account's failure takes CPU, the disk and the fsync of the log, which another request's hash feels on a loaded machine, so a second
+request sent right after the first would be slower after an account than after an unknown name, and, under `sso_only`, slower after a wrong
+password than after a right one. The paired timing tests found exactly that, about 1.2 ms (5%) with six workers on three slots, and found
+nothing once the write was done for every refusal (the difference of the medians went from about 5% to under 0.5%). The writes of dead ends
+are bounded as every refusal is (the throttle, the flood ceiling, the CAPTCHA, the slots): an attacker can already cause the same write per
+attempt by naming an account, and usernames are not secret.
+
+Separately, if the next request could *wait* for any of these writes, its time would say that the previous request was an account, and
+under `sso_only` that a guessed password was right. So **no step before an answer shares a lock with any write after an answer**, on any path, and the rule is checked, not assumed. The locks on the sign-in path before the answer, and
+what each does:
+
+- the **writer** of the account store (`wmu`), held across a write and its fsync: no step before an answer takes it. A code is checked against
+  the **committed state** (`Store.CheckTOTP`, under the read lock of the state, which a write takes only to swap the new state in, never
+  across its audit line or its fsync), and `ProbeTOTP` is the same check with the result dropped. The used step of a code that checked out
+  is recorded, and a replay refused, in the success write itself, atomically with it (`errTOTPReplay`: the step must be newer than the last
+  one used, checked inside the writer); of many sign-ins with the same right code at once exactly one gets in, which a test asserts. This is
+  possible without a lock before the answer because the success writes before its answer anyway (its `200` is its own difference).
+- the **audit log's mutex**, held across `RecordSync`: `Writable()`, which every attempt asks first, reads an atomic flag and never takes it.
+- the account's **write lock** (`wguard`), held across the counter write of a failure, and the **reservation stripe** (`guard`), held for a
+  moment to check and add an attempt's place: the two are different locks, and no step before an answer takes the first. The place of a
+  failure is given back after its write has landed, so that for that moment the stored count and the place both count: a request that
+  reserves in that moment is counted one attempt early, which is the safe direction and costs no waiting.
+- memory-only locks (the throttle's tables, the registry of used attempts, the aggregator): held for microseconds, never across an I/O.
+
+`TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite` slows the store's writes to 250 ms, sends a failure, waits for its answer (so that the
+write is running) and sends five kinds of second request, with and without `sso_only`: none may wait. `TestTheSecondRequestOfAPairDoesNotDependOnTheFirst`
+does the same as the reviewer's probe: 160 pairs of each kind (a first request X, then a second one with a code, X an unknown name, a wrong
+password on a real account or, under `sso_only`, a non-administrator's right password), with a 20 ms slow store, and the second request's
+median may not depend on X by more than a quarter of that.
+
+**The slot class is the network's, not the name's.** An attempt takes the reserved slot when its network has had a successful sign-in
+(`netSet`: the networks of every successful sign-in, kept 30 days, seeded at start from the accounts' `good_buckets`), and it is decided
+before the name is looked up, so an unknown name from such a network gets the same class as an account. Otherwise, when the general slots
+are full, an account on a known network would be answered and an unknown name from it would get `503 busy`, which shows the account. It
+changes only on a success, so nothing a dead end does moves it. What it costs: any name typed from a known network can use the reserved
+slot (a flood from inside a known network, such as an office, competes for it with that office's own people, bounded by the throttle), and
+a network stays "known" for 30 days after its last success whoever signed in from it. Re-authentication keeps the reserved slot through its
+session.
+
+**Parameters.** A real check verifies with the parameters its stored hash carries; the dummy hash is made with the current ones. They are
+the same for every account that has signed in since the parameters were last changed, because a successful sign-in rehashes. The remaining
+window is after a change of parameters, until each user next signs in: an account that is due a rehash takes the time of its old
+parameters, and an unknown name does not. Changing the parameters is a release, and the window is the time until the people of the
+deployment have signed in once; nothing else in this design depends on it.
 
 ### 8.9 What the holder of a local account can count on
 
@@ -1357,8 +1419,8 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
 - **Reserve before work (8.4, 8.6).** The throttle, the pair and name counters, and the account's own attempt counters are
   reserved before any hash or code check: `tables.Begin` checks and counts in one critical section and a success gives its place
   back (`Refund`); an account's reservations (`reservePassword`, `reserveTOTP`) read the stored count plus the attempts in flight
-  under a lock of the account, add this attempt, and are released in the same critical section as the counter write that
-  replaces them. The success write re-checks the state, the known network and the second-factor limits on the committed state.
+  under a short lock of the account (never held across a write), add this attempt, and give it back after the counter write that replaces
+  it has landed (see 8.8: for that moment a place may be counted twice, which is the safe way). The success write re-checks the state, the known network and the second-factor limits on the committed state.
   The counter writes remain after the answer, as 8.6 asks.
 - **A failed counter write latches the sign-in:** every attempt, right or wrong, gets the same `503` before anything is
   verified, an event `sign_in_degraded` (`code: start`) is written, and a probe write on a 5-second backoff clears it (`end`).

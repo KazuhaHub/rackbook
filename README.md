@@ -1269,7 +1269,7 @@ auth:
   same parameters as a real check, always: there is no budget and nothing imitates timing, so load cannot tell the two apart. The cost is
   that an attacker with enough networks can fill the two general slots (roughly 20 to 40 hashes a second): new networks then get `503 busy`,
   while known networks and re-authentication keep the reserved slot (design, "Hashing capacity under attack"). Under `sso_only` the
-  refusals do the same real work too (the code is checked and the result dropped).
+  refusals do the same real work too (the code is checked and the result dropped). Every refusal also does the same write after its answer (the counters of an account that exists, the state written as it is for a name that does not), and no step before an answer waits for a write after another's: a request's time says nothing about the one before it. The slot class is the network's: a network with a successful sign-in has the reserved slot whatever name it types.
 - **Aggregated audit events.** Per network and minute the first refusal of each account is a `login_refused` event; the rest
   are one `login_refused` with `code: summary` and the counts. Nothing a person typed, no password, code or link, and no
   typed name that is not an account, is ever logged or audited.
