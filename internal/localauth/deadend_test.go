@@ -177,14 +177,23 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	if e.svc.hashed.Load() != hashed {
 		t.Fatal("a busy answer is not a hash")
 	}
-	// the network alice signs in from has the reserved slot: a real answer at once
-	begin := time.Now()
-	r := e.login1(e.browser(addrA), alice, "wrong wrong wrong", "")
-	if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) > 250*time.Millisecond {
-		t.Fatalf("the reserved slot: %d %s after %v", r.Status, r.Body, time.Since(begin))
+	// the network alice signed in from has the reserved slot, and it is the network's, not the name's: an account and an unknown name from
+	// it get the same real answer at once
+	var want resp
+	for i, who := range []*person{alice, {name: "ghost"}, {name: "another ghost"}} {
+		begin := time.Now()
+		r := e.login1(e.browser(addrA), who, "wrong wrong wrong", "")
+		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) > 250*time.Millisecond {
+			t.Fatalf("the reserved slot, %s: %d %s after %v", who.name, r.Status, r.Body, time.Since(begin))
+		}
+		if i == 0 {
+			want = r
+		} else if r.Status != want.Status || r.Body != want.Body {
+			t.Fatalf("%s: %d %q, an account gets %d %q", who.name, r.Status, r.Body, want.Status, want.Body)
+		}
 	}
-	if e.svc.hashed.Load() != hashed+1 {
-		t.Fatal("the reserved check hashed once")
+	if e.svc.hashed.Load() != hashed+3 {
+		t.Fatal("each reserved check hashed once")
 	}
 	cancel()
 	wg.Wait()

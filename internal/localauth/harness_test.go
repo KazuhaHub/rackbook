@@ -68,6 +68,8 @@ type envOpts struct {
 	sso     bool
 	mutate  func(*Options)
 	noRoles bool
+	// slowWrite makes every counter write of the account store hold the writer this much longer (a slow disk)
+	slowWrite time.Duration
 }
 
 func newEnv(t *testing.T, o envOpts) *env {
@@ -85,7 +87,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.log.Close)
-	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now})
+	e.store, err = accounts.Open(accounts.Options{StateDir: e.dir, Key: k, Log: e.log, Pin: pin, Now: e.clk.Now, SlowWrite: o.slowWrite})
 	if err != nil {
 		t.Fatal(err)
 	}

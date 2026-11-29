@@ -9,9 +9,9 @@ import "testing"
 // unknownVsWrongPassword), every sso_only refusal is the same 403, and the populations are of the same order in all three phases.
 
 func TestUnknownNameIsNotDistinguishableFromAWrongPassword(t *testing.T) {
-	report(t, "unknown name vs wrong password", unknownVsWrongPassword(t, 80, 6, 8), false)
+	runThreePhases(t, "unknown name vs wrong password", unknownVsWrongPassword(t, 3*3*80), 80, 6, 8, false)
 }
 
 func TestSSOOnlyNonAdminIsNotDistinguishableFromAnAdminsWrongCode(t *testing.T) {
-	report(t, "sso_only, non-admin right password vs admin right password and wrong code", ssoOnlyRefusals(t, 80, 6, 8), false)
+	runThreePhases(t, "sso_only, non-admin right password vs admin right password and wrong code", ssoOnlyRefusals(t, 80), 80, 6, 8, false)
 }
