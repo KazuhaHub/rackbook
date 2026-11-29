@@ -7,12 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"sync"
-	"syscall"
 	"time"
 
 	authoidc "github.com/KazuhaHub/authcore/oidc"
@@ -68,9 +65,13 @@ type Trial struct {
 
 type trial struct {
 	Trial
-	by   string // the identity that started it
-	oidc config.OIDC
-	prov *authoidc.Provider
+	// bind is a keyed hash of the client secret the test was made with, and typed says it was typed for the test (not the one in use): a
+	// test vouches for the settings with that secret only. Neither is ever sent to a client.
+	bind  string
+	typed bool
+	by    string // the identity that started it
+	oidc  config.OIDC
+	prov  *authoidc.Provider
 }
 
 type ssoTrials struct {
@@ -97,7 +98,8 @@ func (s *Service) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (
 	if err := oc.Check(); err != nil {
 		return Trial{}, err
 	}
-	if secret == "" {
+	typed := secret != ""
+	if !typed {
 		var ok bool
 		if secret, ok = s.secretFor(oc); !ok {
 			return Trial{}, ErrTrialNoSecret
@@ -116,13 +118,13 @@ func (s *Service) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (
 		s.tests.mu.Unlock()
 		return Trial{}, ErrTrialBusy
 	}
-	t := &trial{by: by.ID, oidc: oc}
-	t.ID, t.State, t.Fingerprint, t.Expires = id, TrialPending, s.trialFingerprint(oc, secret), now.Add(trialTTL)
+	t := &trial{by: by.ID, oidc: oc, bind: s.secretBind(secret), typed: typed}
+	t.ID, t.State, t.Fingerprint, t.Expires = id, TrialPending, oc.Fingerprint(), now.Add(trialTTL)
 	s.tests.m[id] = t
 	s.tests.mu.Unlock()
 	prov, err := authoidc.New(s.o.Context, authoidc.Config{
 		IssuerURL: oc.Issuer, ClientID: oc.ClientID, ClientSecret: secret,
-		RedirectURL: s.redirect, Scopes: oc.Scopes, HTTPClient: s.trialClient(),
+		RedirectURL: s.redirect, Scopes: oc.Scopes, HTTPClient: s.client,
 	})
 	s.tests.mu.Lock()
 	defer s.tests.mu.Unlock()
@@ -134,55 +136,12 @@ func (s *Service) StartTrial(by *auth.Identity, oc config.OIDC, secret string) (
 	return t.Trial, nil
 }
 
-// trialFingerprint names the settings under test and the client secret they are tried with (a keyed hash of it, never the
-// secret): a test vouches for those settings with that secret and for nothing else.
-func (s *Service) trialFingerprint(oc config.OIDC, secret string) string {
+// secretBind is a keyed hash of a client secret, kept on the server to tell whether a save is made with the secret a test was made with. It
+// is never sent to a client.
+func (s *Service) secretBind(secret string) string {
 	m := hmac.New(sha256.New, s.o.Key)
 	m.Write([]byte("rackbook.sso.trial.secret\x00" + secret))
-	return oc.Fingerprint() + "." + hex.EncodeToString(m.Sum(nil)[:8])
-}
-
-// TrialFingerprint is the fingerprint a test of oc has with the secret typed for it, or, when none is typed, the secret in use
-// for that issuer and client id (the fingerprint of no secret when there is none).
-func (s *Service) TrialFingerprint(oc config.OIDC, typed string) string {
-	if typed == "" {
-		typed, _ = s.secretFor(oc)
-	}
-	return s.trialFingerprint(oc, typed)
-}
-
-// trialClient is the HTTP client of a test: the one of the login, but one that refuses to connect to a loopback, link-local,
-// private or unique-local address, checked when the connection is made (so a name that resolves there is refused too, and so is
-// a rebinding), because the provider of a test is a URL that an administrator typed and the server then fetches it.
-func (s *Service) trialClient() *http.Client {
-	if s.o.TrialAllowPrivate {
-		return s.client
-	}
-	var tr *http.Transport
-	if s.client != nil {
-		if t, ok := s.client.Transport.(*http.Transport); ok {
-			tr = t.Clone()
-		}
-	}
-	if tr == nil {
-		tr = http.DefaultTransport.(*http.Transport).Clone()
-	}
-	d := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		ip, err := netip.ParseAddr(host)
-		if err != nil {
-			return err
-		}
-		if ip = ip.Unmap(); ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() {
-			return errors.New("a test sign-in does not connect to loopback, link-local or private addresses")
-		}
-		return nil
-	}}
-	tr.DialContext, tr.Proxy = d.DialContext, nil
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 // secretFor is the client secret of the settings in use when oc names the same issuer and client id.
@@ -222,12 +181,19 @@ func (s *Service) TrialPassed(oc config.OIDC, typed string, by *auth.Identity) b
 	if by == nil {
 		return false
 	}
-	fingerprint := s.TrialFingerprint(oc, typed)
+	secret := typed
+	if secret == "" {
+		var ok bool
+		if secret, ok = s.secretFor(oc); !ok {
+			return false
+		}
+	}
+	fingerprint, bind := oc.Fingerprint(), s.secretBind(secret)
 	s.tests.mu.Lock()
 	defer s.tests.mu.Unlock()
 	s.tests.sweep(s.now())
 	for _, t := range s.tests.m {
-		if t.by == by.ID && t.State == TrialOK && t.Admin && t.Fingerprint == fingerprint {
+		if t.by == by.ID && t.State == TrialOK && t.Admin && t.Fingerprint == fingerprint && t.bind == bind && t.typed == (typed != "") {
 			return true
 		}
 	}

@@ -1,6 +1,9 @@
 package login
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -51,7 +54,7 @@ func consoleSecretEnv(t *testing.T, o options) (*env, *fakeSecrets) {
 	e := newEnv(t, o)
 	fs := &fakeSecrets{}
 	fs.put(e.idpS.URL, clientID, clientSecret)
-	e.svc.o.ClientSecret, e.svc.o.Secrets, e.svc.o.TrialAllowPrivate = "", fs, true
+	e.svc.o.ClientSecret, e.svc.o.Secrets = "", fs
 	return e, fs
 }
 
@@ -254,7 +257,7 @@ func TestTrialSucceedsEndsInAResultAndChangesNothing(t *testing.T) {
 		t.Fatalf("%d %q", r.StatusCode, r.Loc())
 	}
 	got, ok := e.svc.TrialResult(tr.ID, e.adminIdentity())
-	if !ok || got.State != TrialOK || got.Identity != "kazuha@kazuha.org" || got.Role != "admin" || !got.Admin || got.Fingerprint != e.svc.TrialFingerprint(oc, "") {
+	if !ok || got.State != TrialOK || got.Identity != "kazuha@kazuha.org" || got.Role != "admin" || !got.Admin || got.Fingerprint != oc.Fingerprint() {
 		t.Fatalf("%+v %v", got, ok)
 	}
 	other := oc
@@ -488,52 +491,87 @@ func TestTrialVouchesForTheSecretItWasMadeWith(t *testing.T) {
 	b.login("admin", "")
 	oc := e.svc.oidcSettings()
 	tr, _ := e.runTrial(b, e.adminIdentity(), oc, "", "admin") // with the stored secret
-	if got, _ := e.svc.TrialResult(tr.ID, e.adminIdentity()); got.State != TrialOK {
+	got, _ := e.svc.TrialResult(tr.ID, e.adminIdentity())
+	if got.State != TrialOK {
 		t.Fatalf("%+v", got)
+	}
+	if got.Fingerprint != oc.Fingerprint() || strings.Contains(got.Fingerprint, ".") {
+		t.Fatalf("the result carries more than the settings' fingerprint: %q", got.Fingerprint)
 	}
 	if !e.svc.TrialPassed(oc, "", e.adminIdentity()) {
 		t.Fatal("the secret in use is the one tested")
 	}
-	if !e.svc.TrialPassed(oc, clientSecret, e.adminIdentity()) {
-		t.Fatal("typing the same secret is the same secret")
+	// a typed secret, even the same value, is not the stored secret's test: a probe with typed guesses learns nothing from a test made
+	// with the stored one
+	if e.svc.TrialPassed(oc, clientSecret, e.adminIdentity()) || e.svc.TrialPassed(oc, "a-different-secret", e.adminIdentity()) {
+		t.Fatal("a typed secret is vouched for by a test made with the stored one")
 	}
-	if e.svc.TrialPassed(oc, "a-different-secret", e.adminIdentity()) {
-		t.Fatal("a different secret at save time is not vouched for")
+	// a test made with a typed secret vouches for that value only
+	tr, _ = e.runTrial(b, e.adminIdentity(), oc, clientSecret, "admin")
+	if g, _ := e.svc.TrialResult(tr.ID, e.adminIdentity()); g.State != TrialOK {
+		t.Fatalf("%+v", g)
 	}
-	if e.svc.TrialFingerprint(oc, "a-different-secret") == e.svc.TrialFingerprint(oc, "") {
-		t.Fatal("the fingerprint ignores the secret")
+	if !e.svc.TrialPassed(oc, clientSecret, e.adminIdentity()) || e.svc.TrialPassed(oc, "a-different-secret", e.adminIdentity()) {
+		t.Fatal("a typed secret is vouched for by its own test only")
 	}
-	if strings.Contains(e.svc.TrialFingerprint(oc, "a-different-secret"), "a-different-secret") {
-		t.Fatal("the secret is in the fingerprint")
+	// nothing a client can see holds the secret or a hash of it
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), e.svc.secretBind(clientSecret)) || strings.Contains(string(raw), clientSecret) {
+		t.Fatalf("%s", raw)
 	}
 }
 
-// ---- a test does not connect to private addresses
+// ---- the provider's connections never reach a metadata address
 
-func TestTrialRefusesPrivateAddresses(t *testing.T) {
+func TestTheProviderPolicyRefusesMetadataAndLinkLocalAndAllowsTheRest(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, options{nogit: true})
-	for _, issuer := range []string{e.idpS.URL, "https://169.254.169.254/", "https://10.1.2.3/", "https://[::1]:1/", "https://[fd00::1]/", "https://192.168.1.1/"} {
-		oc := e.svc.oidcSettings()
-		oc.Issuer = issuer
-		_, err := e.svc.StartTrial(e.adminIdentity(), oc, "typed")
-		if err == nil {
-			t.Errorf("%s: a test reached a private address", issuer)
+	for ip, refused := range map[string]bool{
+		"169.254.169.254": true, "169.254.0.1": true, "fe80::1": true, "fd00:ec2::254": true, "100.100.100.200": true, "192.0.0.192": true,
+		"168.63.129.16": true, "::ffff:169.254.169.254": true, "0.0.0.0": true, "224.0.0.1": true,
+		// a LAN, a tailnet, the host itself and a unique-local network are ordinary homes of an identity provider
+		"10.1.2.3": false, "192.168.1.1": false, "172.16.0.9": false, "100.64.1.1": false, "100.101.102.103": false, "127.0.0.1": false, "::1": false, "fd00::1": false, "8.8.8.8": false,
+	} {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := refusedAddress(addr); got != refused {
+			t.Errorf("%s: refused=%v, want %v", ip, got, refused)
 		}
 	}
-	// the same provider is reached when the guard is lifted (so the refusal above is the guard's)
-	e.svc.o.TrialAllowPrivate = true
-	oc := e.svc.oidcSettings()
-	if _, err := e.svc.StartTrial(e.adminIdentity(), oc, "typed"); err != nil {
-		t.Fatalf("with the guard lifted: %v", err)
+}
+
+func TestTestAndLiveProviderShareThePolicyAtDialTime(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{nogit: true})
+	// the client of the login (the one the live provider and the tests use) is guarded
+	for _, issuer := range []string{"https://169.254.169.254/", "https://[fe80::1]/", "https://[fd00:ec2::254]/", "https://100.100.100.200/"} {
+		oc := e.svc.oidcSettings()
+		oc.Issuer = issuer
+		if _, err := e.svc.StartTrial(e.adminIdentity(), oc, "typed"); err == nil {
+			t.Errorf("%s: a test reached a metadata address", issuer)
+		}
+		resp, err := e.svc.client.Get(issuer)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "refused") {
+			t.Errorf("%s: the live client: %v", issuer, err)
+		}
 	}
-	e.svc.tests.mu.Lock()
-	for id := range e.svc.tests.m {
-		delete(e.svc.tests.m, id)
-	}
-	e.svc.tests.mu.Unlock()
 	if n := len(e.svc.tests.m); n != 0 {
 		t.Errorf("%d refused tests kept their slot", n)
+	}
+	// the provider of the test env is on 127.0.0.1: loopback is allowed, for a test and for the live login alike
+	if _, err := e.svc.StartTrial(e.adminIdentity(), e.svc.oidcSettings(), "typed"); err != nil {
+		t.Fatalf("a loopback provider: %v", err)
+	}
+	if _, err := e.svc.provider(); err != nil {
+		t.Fatalf("the live provider on loopback: %v", err)
+	}
+	// the proxy of the environment is kept
+	if tr, ok := guardedClient(nil).Transport.(*http.Transport); !ok || tr.Proxy == nil {
+		t.Fatal("the environment's proxy is not honoured")
 	}
 }
 

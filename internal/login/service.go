@@ -61,16 +61,16 @@ type Options struct {
 	// Pins are RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: when set, the issuer and client id of rackbook.yml must be exactly
 	// these, and the console does not edit them (9.3).
 	Pins Pins
-	// TrialAllowPrivate lets a test sign-in connect to loopback and private addresses; for tests that run the provider on 127.0.0.1 only.
-	TrialAllowPrivate bool
-	CAFile            string // extra root CAs for the IdP (private CA); optional
-	HTTPClient        *http.Client
-	Prefs             *prefs.Store   // per-person preferences (the language); nil = in memory only
-	Files             StateFiles     // nil = no passkeys
-	ReadOnly          bool           // refuse passkey changes
-	TrustedProxies    []netip.Prefix // --trusted-proxy CIDRs
-	Logger            *slog.Logger
-	Audit             *audit.Log // sign-ins, sign-outs and refusals; nil = none
+	// NoDialGuard turns off the refusal of cloud metadata and link-local addresses (dialguard.go) for the provider's connections; for tests only.
+	NoDialGuard    bool
+	CAFile         string // extra root CAs for the IdP (private CA); optional
+	HTTPClient     *http.Client
+	Prefs          *prefs.Store   // per-person preferences (the language); nil = in memory only
+	Files          StateFiles     // nil = no passkeys
+	ReadOnly       bool           // refuse passkey changes
+	TrustedProxies []netip.Prefix // --trusted-proxy CIDRs
+	Logger         *slog.Logger
+	Audit          *audit.Log // sign-ins, sign-outs and refusals; nil = none
 	// Infra is the --infra-admins and --infra-auditors lists (nil = no /infra). The login
 	// only asks them how a person is an infra administrator, for the login event and the
 	// account page; it never decides /infra access.
@@ -190,6 +190,9 @@ func New(o Options) (*Service, error) {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		s.client = &http.Client{Transport: tr}
+	}
+	if !o.NoDialGuard {
+		s.client = guardedClient(s.client) // the provider's discovery, keys and token endpoint, and a test sign-in's, never reach a metadata address
 	}
 	if o.Login.Passkeys.Enabled {
 		if !o.ssoPasskeys {
