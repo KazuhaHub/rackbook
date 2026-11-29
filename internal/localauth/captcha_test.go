@@ -1895,7 +1895,6 @@ func TestCaptchaSecretIsOfOneProvider(t *testing.T) {
 	}
 	// online: the provider in force is the default
 	e.svc.o.Secrets, e.svc.o.EnvCaptchaSecret = sec, ""
-	offline = AdminEnv{Secrets: sec}
 	online := e.svc.AdminEnv()
 	if r := online.Do(AdminRequest{Cmd: CmdCaptchaSecretSet, Secret: value, Operator: "ops"}); !r.OK || !strings.Contains(strings.Join(r.Lines, " "), "turnstile") {
 		t.Fatalf("%+v", r)
