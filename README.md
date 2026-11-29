@@ -143,6 +143,8 @@ Cloudflare in front provides TLS.
          RACKBOOK_AUTH: oidc
          RACKBOOK_BASE_URL: https://ledger.example.com
          RACKBOOK_OIDC_CLIENT_SECRET: ${RACKBOOK_OIDC_CLIENT_SECRET}  # from .env, never the repo
+         RACKBOOK_OIDC_ISSUER: https://login.microsoftonline.com/<tenant-id>/v2.0   # the pins the secret belongs to:
+         RACKBOOK_OIDC_CLIENT_ID: 00000000-0000-0000-0000-000000000000                # equal to auth.oidc in rackbook.yml
          RACKBOOK_SESSION_KEY: ${RACKBOOK_SESSION_KEY}                # openssl rand -base64 32
          RACKBOOK_COMMITTER: "Rackbook <rackbook@example.com>"
          GIT_SSH_COMMAND: ssh -i /data/deploy_key -o IdentitiesOnly=yes
@@ -1007,10 +1009,30 @@ auth:
 ```
 
 ```sh
-export RACKBOOK_OIDC_CLIENT_SECRET='…'     # only ever from the environment
+export RACKBOOK_OIDC_CLIENT_SECRET='…'     # only ever from the environment (or set in the console, below)
+export RACKBOOK_OIDC_ISSUER='https://login.microsoftonline.com/<tenant-id>/v2.0'   # the issuer of auth.oidc: required with the secret
+export RACKBOOK_OIDC_CLIENT_ID='00000000-0000-0000-0000-000000000000'              # the client id of auth.oidc: required with the secret
 export RACKBOOK_SESSION_KEY="$(openssl rand -base64 32)"   # or --session-key-file
 rackbook serve --base-url https://ledger.example.com
 ```
+
+**The client secret and its provider.** A client secret is a credential for one client at one issuer, and `rackbook.yml`
+lives in the data repository, which other people can edit. So a secret never travels to a provider it was not entered for:
+
+- `RACKBOOK_OIDC_CLIENT_SECRET` **requires** `RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID`. The server refuses to
+  start if `auth.oidc.issuer` or `client_id` in `rackbook.yml` differ from them, and a pulled `rackbook.yml` that differs is refused
+  like one that does not load (the last good config stays and writes pause). The console shows both as "pinned by the
+  deployment". The environment secret wins over a secret set in the console.
+- Without the environment secret the client secret can be set in the console ([Sign-in & security](#the-sign-in--security-page),
+  SSO tab). It is stored encrypted in `secrets.enc` **together with the issuer and client id it was entered for**; changing either
+  clears it, and when a push changes them behind its back the stored secret is not used (no token request is ever made with it), SSO is
+  off, administrators see a banner and a `settings_problem` (`oidc_secret_binding`) is written. A server with local accounts starts
+  without any client secret, with single sign-on off and a warning.
+
+**Upgrade note.** A deployment that sets only `RACKBOOK_OIDC_CLIENT_SECRET` no longer starts: add `RACKBOOK_OIDC_ISSUER` and
+`RACKBOOK_OIDC_CLIENT_ID`, with the values of `auth.oidc.issuer` and `auth.oidc.client_id` in `rackbook.yml`, in the same change
+that brings this version (the start-up error names the two values). The console's SSO fields are read from `rackbook.yml` on every use, so
+changing them no longer needs a restart. SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
 
 `--auth`, `RACKBOOK_AUTH` and the other flags still override the file, so v0.1
 deployments keep working unchanged. `--base-url` is required and must be
@@ -1196,9 +1218,9 @@ passkey ceremony is rate limited per client (the first `CF-Connecting-IP` /
 
 Local accounts (a username, a password and a mandatory second factor) sign in **beside** single sign-on, not instead of
 it: `--auth login` offers whichever of SSO and local accounts are configured. The design is
-[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 5 are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
-read from `rackbook.yml` and flags; the Sign-in & security console page (piece 6) and My account and Users administration
-(piece 7) are not built yet.
+[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 6 are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
+read from `rackbook.yml` and flags, and edited on the [Sign-in & security page](#the-sign-in--security-page); My account and Users
+administration (piece 7) are not built yet.
 
 **What you need.** `--auth login`, `--state-dir`, `--base-url` (https, the relying-party ID of passkeys), a session key,
 and a state key. The state key is 32 or more random bytes (`openssl rand -base64 32`), different from the session key.
@@ -1298,15 +1320,16 @@ and opening an invite or reset link (there is no self-registration and no forgot
   calls a minute and have 2 in flight (a shared address shares them, like the throttle; past them the answer is `503 busy` with no
   call to the provider).
 - **The secret of a token provider** is never in `rackbook.yml` (a `secret` key there is refused) and never on a command line. It is
-  stored encrypted in `secrets.enc`, or given in `RACKBOOK_CAPTCHA_SECRET`, which wins and makes the command below refuse. Until the
-  console page exists, set it from the server's machine:
+  stored encrypted in `secrets.enc`, or given in `RACKBOOK_CAPTCHA_SECRET`, which wins and makes the command below and the console refuse.
+  Set it on the Sign-in & security page (below), or from the server's machine:
 
   ```sh
-  read -rs S; printf %s "$S" | rackbook accounts captcha-secret set --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
-  rackbook accounts captcha-secret clear --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  read -rs S; printf %s "$S" | rackbook accounts captcha-secret set --provider turnstile --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key
+  rackbook accounts captcha-secret clear --state-dir /var/lib/rackbook --state-key-file /etc/rackbook/state.key   # every stored one; --provider names one
   ```
 
-  `set` reads the secret from standard input (or `--secret-file`, mode 0600) and refuses a terminal, which would show it. With the
+  A secret belongs to a provider (`--provider turnstile|recaptcha|hcaptcha`; with the server running, the provider in force is the default) and is used
+  only while that provider is the live one: a provider never runs with another's secret. `set` reads the secret from standard input (or `--secret-file`, mode 0600) and refuses a terminal, which would show it. With the
   server running it goes over the admin channel and applies at once; stopped, it works on `secrets.enc`. The audit events
   `settings_secret_set` and `settings_secret_cleared` name the secret and never hold it, and it is in no log, no audit event and no
   API answer (`rackbook accounts list` says only `has_captcha_secret`). A token provider that is enabled with no secret refuses every
@@ -1421,6 +1444,67 @@ digits or symbols added, or repeated), when it is weak by structure (fewer than 
 shorter than the minimum length repeated at least twice, the same word three times or more, or runs such as `123456` or `qwerty` making up more than half of it),
 or when it contains the username or the host name. There is no breached-password list: a second factor is mandatory for every local account and sign-in is throttled, and the strength
 rules only remove the first guesses ([docs/design-local-accounts.md](docs/design-local-accounts.md), 4.2 and 15).
+
+### The Sign-in & security page
+
+**Sign-in & security** in the admin menu (`/admin/signin`, administrators only: an auditor with no admin role, a viewer or an editor gets `403`;
+an API token and an OAuth or MCP access token never reach it) edits everything above and the single sign-on provider, with no
+restart. Its two tabs follow the design (docs/design-local-accounts.md, section 9):
+
+- **Security**: the login mode and `sso_only` (with the local-administrator guard), local accounts (available or not, and why; the
+  minimum password length; the invite, reset and re-authentication windows), the CAPTCHA (enabled, provider, site key, secret, where it applies,
+  trigger and threshold, the image warning, the outage banner), the throttle, the lock with the warning of each scope, the NIST cap and the
+  second-factor limits.
+- **SSO**: the provider of `auth.oidc` (issuer, client id, scopes, identity claim and mode, name claim, button label, allowed tenants), its
+  client secret, the **Test sign-in** and, read-only, the outside issuers `/mcp` trusts (`auth.mcp.trusted_issuers`, edited in `rackbook.yml`).
+
+**Saving** is a commit to `rackbook.yml` through the same path as the role editor (`yamledit`: comments, key order and layout stay; only the
+lines of the keys that change are touched), after a diff of the file and the list of keys that change. With `write.mode: pr` it opens a
+pull request, and nothing changes until it is merged. A stale draft is a conflict (reload and make the change again), a `rackbook.yml`
+that does not load pauses the page, and saving needs a **recent authentication** of a local account (`403 reauth_required`; a person from single
+sign-on re-authenticates at the provider). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
+keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
+While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
+
+**What it refuses**, so that a save cannot lock people out:
+
+| Refusal (`error`) | When |
+|---|---|
+| `sso_only_no_local_admin` | turning `sso_only` on with no active local administrator who has a password and a second factor |
+| `no_local_admin` | `login.mode: local_only`, or removing single sign-on, with no local administrator |
+| `sso_test_required` | changing who may sign in through SSO (issuer, client id, identity claim or mode, scopes, tenants) with no local administrator, unless **Test sign-in** has succeeded, as an administrator, with these very settings |
+| `captcha_secret_required` | enabling a token provider (Turnstile, reCAPTCHA, hCaptcha) with no secret stored, set or in the environment |
+| `oidc_secret_required` | changing the issuer or client id without entering the client secret again in the same save; clearing the client secret while SSO is on |
+| `pinned_by_deployment` | changing the issuer or client id that `RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID` pin |
+| `secret_from_environment` | setting or clearing a secret that `RACKBOOK_CAPTCHA_SECRET` or `RACKBOOK_OIDC_CLIENT_SECRET` provides |
+| `secrets_unavailable` | setting a secret with no state key (secrets can then only come from the environment) |
+| `pr_mode_repoint` | changing the provider through a pull request (the client secret is bound to the provider in force) |
+| `invalid_settings` | a value outside its bounds, a bad duration, a site key with other characters than letters, digits, `-` and `_`, SSO removed while `auth.mode: oidc` is in the file, or anything `rackbook.yml`'s loader refuses |
+
+**Secrets are write-only.** The page and `GET /api/admin/signin` say only `has_captcha_secret` and `has_oidc_client_secret`, and where the secret in
+use comes from. *Change* takes a new value, a blank field keeps what is stored, *Clear* removes it. A secret is never returned,
+never logged, never in an audit event (`settings_secret_set` and `settings_secret_cleared` name it) and never written to `rackbook.yml`.
+An environment secret shows as "set by the deployment", with no *Change* and no *Clear*.
+
+The CAPTCHA secret is stored per token provider and used only while that provider is the live one, so entering the secret of the provider
+you are switching to cannot break the one in force (while a pull request waits, or if a push fails), and switching to a provider that has none
+stored needs one in the same save. The page lists the providers that have a stored secret (names, never values); *Clear* removes every one of them.
+A secret an earlier build stored with no provider is not used: set it again for its provider. The environment's `RACKBOOK_CAPTCHA_SECRET` is
+the deployment's and serves whichever provider is live.
+
+**Test sign-in** signs the administrator in at the provider with the settings on the page, saved or not, through the same redirect URI
+(`<base-url>/auth/oidc/callback`), and ends in a result (who signed in, with which role, whether they are an administrator) and never in a session:
+nothing live changes, whether it succeeds or fails. The client secret of a test is the one typed for it, or the one in use when the issuer and
+client id are the ones it is for. It also works while SSO is off (a first setup, a missing or misbound secret), vouches for the settings **with the secret it was made with**
+(a save that changes who may sign in, or the secret, with no local administrator needs a test for exactly that), and the provider's connections (the live login's and a test's alike) never reach a link-local or cloud metadata address
+(169.254.0.0/16, fe80::/10, fd00:ec2::/64, 100.100.100.200, 192.0.0.192, 168.63.129.16), checked when the connection is made, so a name that resolves
+there or a DNS rebinding is refused too; private, loopback and Tailscale (100.64.0.0/10) addresses are allowed, and the environment's proxy is honoured
+(with a proxy, the proxy decides what it reaches). A test lives ten minutes in memory.
+
+**Banners** tell administrators, until they are resolved: `sso_only_without_local_admin` (sso_only is on and no local administrator exists, so
+it is treated as off), `oidc_secret_binding` and `oidc_pin_mismatch` (SSO is off), a CAPTCHA provider outage, and an audit log that cannot be
+written. Console demos of every state: `MOCK_LOGIN=1 MOCK_SIGNIN=<flags> npm --prefix web run dev:mock` (the flags are listed at the top of
+`web/dev/mockSignIn.ts`).
 
 ## Audit log
 
@@ -2279,7 +2363,8 @@ rackbook serve --config examples/homelab/rackbook.yml --no-git   # 打开 http:/
 
 部署：推荐使用 `auth.mode: oidc`，对接任意 OIDC 身份提供方（Microsoft Entra ID、Keycloak、
 Authentik、Google 等）。在 IdP 注册应用，重定向地址为 `<base-url>/auth/oidc/callback`；
-`RACKBOOK_BASE_URL`（公网 https 地址）、`RACKBOOK_OIDC_CLIENT_SECRET`、`RACKBOOK_SESSION_KEY`
+`RACKBOOK_BASE_URL`（公网 https 地址）、`RACKBOOK_OIDC_CLIENT_SECRET`（同时必须设置 `RACKBOOK_OIDC_ISSUER` 与
+`RACKBOOK_OIDC_CLIENT_ID`，值与 `rackbook.yml` 的 `auth.oidc` 一致）、`RACKBOOK_SESSION_KEY`
 都从环境变量读取；角色写在 `rackbook.yml` 的 `auth.roles`（admin / editor / viewer，可按身份、
 `*@域名`、`group:<id>`、`*` 匹配），没有匹配角色的人无法进入。`identity_claim` 必须由 IdP 控制
 （不能由用户自行修改），否则改用 `identity: subject`。服务器用带写权限的 deploy key 克隆数据仓库，

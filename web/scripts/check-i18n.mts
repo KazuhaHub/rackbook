@@ -44,6 +44,31 @@ for (const [k, kind] of shape(enUS)) {
   if (han.test(v)) problems.push(`en-US: ${k} contains Chinese: ${JSON.stringify(v)}`)
 }
 
+
+// 4. every code the sign-in settings API can send has words in all three languages -------
+// The Sign-in & security page words a refusal, a note, a field error and a banner by the stable code the server sends; a code with no
+// words would fall back to the server's English text on a Chinese page. The codes are the Go constants of the packages that send them.
+const goConsts = (file: string, prefix: string): string[] => {
+  const src = fs.readFileSync(path.resolve(root, '..', file), 'utf8')
+  return [...src.matchAll(new RegExp(`\\b${prefix}\\w*\\s*(?:\\w+\\s*)?=\\s*"([a-z0-9_:]+)"`, 'g'))].map((m) => m[1])
+}
+const wanted: [string, string, string, string][] = [
+  // [source file, constant prefix, path in the messages, what]
+  ['internal/signinedit/settings.go', 'Field', 'signin.fieldErrors', 'field error'],
+  ['internal/signinedit/plan.go', 'Code', 'signin.refusals', 'refusal'],
+  ['internal/signinedit/plan.go', 'Note', 'signin.save.noteCodes', 'note'],
+  ['internal/login/sso.go', 'Problem', 'signin.ssoProblems', 'single sign-on problem'],
+]
+for (const [name, msgs] of [['zh-CN', zhCN], ['zh-TW', zhTW], ['en-US', enUS]] as const) {
+  for (const [file, prefix, at, what] of wanted) {
+    const table = at.split('.').reduce<any>((o, p) => o?.[p], msgs)
+    for (const code of goConsts(file, prefix)) {
+      if (code === 'captcha_secret' || code === 'oidc_client_secret') continue // names of secrets, not codes
+      if (!table || !(code in table)) problems.push(`${name}: ${at} has no words for the ${what} code ${code} (${file})`)
+    }
+  }
+}
+
 // 2 and 3. the source ------------------------------------------------------------
 // Files allowed to hold Chinese text: data (not copy) that must match Chinese input.
 const chineseAllowed = new Set<string>([

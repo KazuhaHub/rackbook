@@ -19,6 +19,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/gitstore"
 	"github.com/kazuhahub/rackbook/internal/ledger"
+	"github.com/kazuhahub/rackbook/internal/signinedit"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 	"github.com/kazuhahub/rackbook/internal/tokens"
 	"github.com/kazuhahub/rackbook/internal/validate"
@@ -63,6 +64,10 @@ type rolesOpts struct {
 	readOnly bool
 	yml      string
 	infra    *api.InfraOptions // the /infra lists, for the note of the Roles tab (its repository is not used)
+	// the Sign-in & security page's backend and its watcher (signin_admin_test.go)
+	signin api.SignInBackend
+	watch  *signinedit.Watcher
+	noLog  bool // no audit log at all
 }
 
 func newRolesEnv(t *testing.T, o rolesOpts) *rolesEnv {
@@ -116,6 +121,10 @@ func newRolesEnv(t *testing.T, o rolesOpts) *rolesEnv {
 		}
 		a.SetBearer(testBearer{})
 		op.Auth, op.ReadOnly, op.Audit, op.Infra = a, o.readOnly, e.log, o.infra
+		op.SignIn, op.SignInWatch = o.signin, o.watch
+		if o.noLog {
+			op.Audit = nil
+		}
 		op.Tokens = &tokens.Registry{Store: op.Store}
 		e.opts = *op
 	}, e.server, func(so *gitstore.Options) {

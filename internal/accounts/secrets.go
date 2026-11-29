@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/statekey"
@@ -15,6 +16,24 @@ const (
 	SecretCaptcha    = "captcha_secret"
 	SecretOIDCClient = "oidc_client_secret"
 )
+
+// SecretCaptchaPrefix starts the name of a CAPTCHA secret that belongs to one provider ("captcha_secret:turnstile"): the console and
+// the command line store the secret of each token provider apart, and the server uses one only while that provider is the live one, so
+// entering the secret of a provider that is not in force yet (a change waiting in a pull request, a push that failed) cannot break the one
+// that is, and a provider never runs with another provider's secret. SecretCaptcha alone names all of them when it is cleared; a secret an
+// earlier build stored under that bare name belongs to no known provider and is not used (it is set again for a provider).
+const SecretCaptchaPrefix = SecretCaptcha + ":"
+
+// captchaProviders are the providers that have a secret.
+var captchaProviders = []string{"turnstile", "recaptcha", "hcaptcha"}
+
+func isCaptchaName(n string) bool {
+	if n == SecretCaptcha {
+		return true
+	}
+	p, ok := strings.CutPrefix(n, SecretCaptchaPrefix)
+	return ok && slices.Contains(captchaProviders, p)
+}
 
 // MaxSecretLen bounds one stored secret.
 const MaxSecretLen = 4096
@@ -115,7 +134,43 @@ func newSecrets(o Options) (*Secrets, error) {
 // Status says which secrets are set. It is what the API shows.
 func (s *Secrets) Status() SecretsStatus {
 	d := s.eng.snapshot()
-	return SecretsStatus{HasCaptchaSecret: d.Secrets[SecretCaptcha] != nil, HasOIDCClientSecret: d.Secrets[SecretOIDCClient] != nil}
+	return SecretsStatus{HasCaptchaSecret: HasCaptchaSecret(d.Secrets), HasOIDCClientSecret: d.Secrets[SecretOIDCClient] != nil}
+}
+
+// HasCaptchaSecret says some CAPTCHA secret, of any provider, is stored.
+func HasCaptchaSecret(m map[string]*SecretEntry) bool {
+	for n, e := range m {
+		if e != nil && isCaptchaName(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptchaSecretFor is the stored CAPTCHA secret to use while provider is the live provider: the one entered for it, and no other.
+func (s *Secrets) CaptchaSecretFor(provider string) (string, bool) {
+	if e := s.eng.snapshot().Secrets[SecretCaptchaPrefix+provider]; e != nil {
+		return string(e.Value), true
+	}
+	return "", false
+}
+
+// CaptchaProviders lists the providers that have a stored secret (their names only), sorted.
+func (s *Secrets) CaptchaProviders() []string {
+	var out []string
+	for n, e := range s.eng.snapshot().Secrets {
+		if p, ok := strings.CutPrefix(n, SecretCaptchaPrefix); ok && e != nil {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// HasCaptchaSecretFor says CaptchaSecretFor finds one.
+func (s *Secrets) HasCaptchaSecretFor(provider string) bool {
+	_, ok := s.CaptchaSecretFor(provider)
+	return ok
 }
 
 // CaptchaSecret is the stored CAPTCHA secret, for the server's own use only.
@@ -161,7 +216,7 @@ type Update struct {
 func (s *Secrets) Apply(u Update, actor audit.Event) error {
 	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
-	known := func(n string) bool { return n == SecretCaptcha || n == SecretOIDCClient }
+	known := func(n string) bool { return isCaptchaName(n) || n == SecretOIDCClient }
 	for n, v := range u.Set {
 		switch {
 		case !known(n):
@@ -178,6 +233,22 @@ func (s *Secrets) Apply(u Update, actor audit.Event) error {
 		if !known(n) {
 			return fmt.Errorf("%w: %q", ErrUnknownSecret, n)
 		}
+	}
+	// the bare name clears every stored CAPTCHA secret, whichever provider it is for
+	if slices.Contains(u.Clear, SecretCaptcha) {
+		var all []string
+		for _, n := range u.Clear {
+			if n != SecretCaptcha {
+				all = append(all, n)
+			}
+		}
+		for n := range s.eng.cur.Secrets {
+			if isCaptchaName(n) && !slices.Contains(all, n) {
+				all = append(all, n)
+			}
+		}
+		slices.Sort(all)
+		u.Clear = all
 	}
 	cur := s.eng.cur
 	if e := cur.Secrets[SecretOIDCClient]; e != nil && u.Issuer != "" && u.ClientID != "" && (e.Issuer != u.Issuer || e.ClientID != u.ClientID) &&

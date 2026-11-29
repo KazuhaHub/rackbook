@@ -33,7 +33,7 @@ func List(w io.Writer, stateDir string, key *statekey.Key, now time.Time) error 
 	secrets, secErr := inspectSecrets(stateDir, key)
 	switch {
 	case secErr == nil:
-		fmt.Fprintf(w, "secrets: has_captcha_secret=%v has_oidc_client_secret=%v\n", secrets.Secrets[SecretCaptcha] != nil, secrets.Secrets[SecretOIDCClient] != nil)
+		fmt.Fprintf(w, "secrets: has_captcha_secret=%v has_oidc_client_secret=%v\n", HasCaptchaSecret(secrets.Secrets), secrets.Secrets[SecretOIDCClient] != nil)
 	default:
 		fmt.Fprintf(w, "secrets: %v\n", secErr)
 	}

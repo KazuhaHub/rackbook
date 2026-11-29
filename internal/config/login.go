@@ -1,8 +1,11 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -166,22 +169,66 @@ const (
 // BySubject reports identity: subject.
 func (o OIDC) BySubject() bool { return o.Identity == IdentitySubject }
 
+// SessionClaim is the claim a session of these settings carries: "sub" for subject identities, else the identity claim.
+func (o OIDC) SessionClaim() string {
+	if o.BySubject() {
+		return "sub"
+	}
+	c, _ := o.ClaimsOrDefault()
+	return c
+}
+
+// Generation names what ends the SSO sessions when it changes (design-local-accounts.md, 6): the issuer, the client id and
+// the identity claim.
+func (o OIDC) Generation() string {
+	h := sha256.Sum256([]byte(strings.Join([]string{o.Issuer, o.ClientID, o.SessionClaim()}, "\x00")))
+	return hex.EncodeToString(h[:8])
+}
+
+// Fingerprint names everything in auth.oidc that decides who may sign in and with what role: the provider, the client, the
+// claims the identity and the groups come from, the scopes and the tenants. It is what a test sign-in vouches for.
+func (o OIDC) Fingerprint() string {
+	tenants := slices.Clone(o.AllowedTenants)
+	slices.Sort(tenants)
+	id, name := o.ClaimsOrDefault()
+	mode := IdentityClaim
+	if o.BySubject() {
+		mode = IdentitySubject
+	}
+	h := sha256.New()
+	for _, p := range []string{o.Issuer, o.ClientID, id, name, mode, strings.Join(o.Scopes, " "), strings.Join(tenants, " ")} {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
 // IdentityClaimWarning returns why the configured identity claim may be
 // user-controlled (so anyone who can edit it could take over another identity),
 // or "" when it is fine: identity: subject, email (which must be verified),
 // or Entra's upn / preferred_username with allowed_tenants set.
 func (o OIDC) IdentityClaimWarning() string {
-	if o.BySubject() {
-		return ""
-	}
-	claim, _ := o.ClaimsOrDefault()
-	switch {
-	case claim == "email":
-		return ""
-	case (claim == "upn" || claim == "preferred_username") && len(o.AllowedTenants) > 0:
+	claim, ok := o.IdentityClaimRisk()
+	if !ok {
 		return ""
 	}
 	return fmt.Sprintf("auth.oidc.identity_claim %q must be controlled by the identity provider, not editable by users or tenants you do not trust; set auth.oidc.allowed_tenants (Entra), use email (verified), or set auth.oidc.identity: subject", claim)
+}
+
+// IdentityClaimRisk says the identity claim may be user-controlled (the case IdentityClaimWarning words) and names the claim, so that a
+// console can word the warning in its own language.
+func (o OIDC) IdentityClaimRisk() (claim string, risky bool) {
+	if o.BySubject() {
+		return "", false
+	}
+	claim, _ = o.ClaimsOrDefault()
+	switch {
+	case claim == "email":
+		return "", false
+	case (claim == "upn" || claim == "preferred_username") && len(o.AllowedTenants) > 0:
+		return "", false
+	}
+	return claim, true
 }
 
 // ClaimsOrDefault returns the identity and name claims.

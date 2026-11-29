@@ -570,9 +570,7 @@ func TestLoadSessionKey(t *testing.T) {
 
 func TestEmailIdentityNeedsVerifiedEmail(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, options{cfgExtras: ""})
-	// Switch the identity claim to email by rebuilding the login options.
-	e.svc.o.Login.OIDC.IdentityClaim = "email"
+	e := newEnv(t, options{oidc: "    identity_claim: email\n"})
 	e.idp.Users["admin"]["email"] = "Kazuha@Kazuha.org"
 	for name, ev := range map[string]any{"missing": nil, "false": false, "string": "true"} {
 		e.idp.Mutate = func(c map[string]any) {

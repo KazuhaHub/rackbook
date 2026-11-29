@@ -20,8 +20,10 @@ const (
 )
 
 type pendingEntry struct {
-	state   authoidc.State
-	ret     string
+	state authoidc.State
+	ret   string
+	// test is the id of the test sign-in this login belongs to ("" for a real one): it ends in a result, not a session
+	test    string
 	expires time.Time
 	elem    *list.Element
 }
@@ -71,6 +73,26 @@ func (p *pendingStore) put(st authoidc.State, ret string) (string, error) {
 	}
 	p.items[id] = &pendingEntry{state: st, ret: ret, expires: now.Add(pendingTTL), elem: p.order.PushBack(id)}
 	return id, nil
+}
+
+// tag marks the pending login id as the one of test sign-in test.
+func (p *pendingStore) tag(id, test string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.items[id]; e != nil {
+		e.test = test
+	}
+}
+
+// isTest says the pending login the cookie names is the one of a test sign-in.
+func (p *pendingStore) isTest(id string) bool {
+	if id == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e := p.items[id]
+	return e != nil && e.test != "" && p.now().Before(e.expires)
 }
 
 type takeResult int

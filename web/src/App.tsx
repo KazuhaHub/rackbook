@@ -17,6 +17,7 @@ import { collectionTitle, ledgerTitle } from '@/lib/labels'
 import { retryImport } from '@/lib/staleChunk'
 
 // Route-level code splitting: the table and form stacks are the heavy parts.
+const SignInSecurity = lazy(retryImport(() => import('@/pages/SignInSecurity')))
 const Dashboard = lazy(retryImport(() => import('@/pages/Dashboard')))
 const CollectionList = lazy(retryImport(() => import('@/pages/CollectionList')))
 const RecordShow = lazy(retryImport(() => import('@/pages/RecordShow')))
@@ -103,6 +104,7 @@ function RefineApp() {
           <Route path="account" element={<Account />} />
           <Route path="admin/users" element={<Users />} />
           <Route path="admin/users/roles" element={<Users />} />
+          <Route path="admin/signin/*" element={<SignInSecurity />} />
           <Route path="admin/tokens" element={<Tokens />} />
           <Route path="admin/grants" element={<AdminGrants />} />
           <Route path="modules" element={<Modules />} />

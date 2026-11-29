@@ -15,6 +15,8 @@
 // save a version conflict (so does a commit message with the word "conflict"). Removing the last admin or the
 // caller's own admin entry is refused as the server refuses it. MOCK_AUTH_MODE=none shows the no-sign-in banner and
 // MOCK_LEGACY_EDITORS=a@x,b@x the read-only note about the legacy auth.editors list.
+// MOCK_SIGNIN=<scenarios> picks what the Sign-in & security page (/admin/signin, with MOCK_LOGIN=1) shows: the secrets set or not, the
+// deployment's environment override, the pins, the banners, a conflict, a pull request, a refused change, ... (list in dev/mockSignIn.ts).
 // MOCK_CAPTCHA=image|turnstile|recaptcha|hcaptcha turns the CAPTCHA of the local sign-in and of the setup links on (the sign-in
 // page at /auth/login, the link page at /auth/local/setup#invite-demo): the image provider's answer is 12345, the third-party
 // widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
@@ -29,6 +31,7 @@ import { parse } from 'yaml'
 import type { Plugin } from 'vite'
 import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
+import { createSignInMock } from './mockSignIn.ts'
 
 type Data = Record<string, any>
 type Rec = { id: string; hash: string; data: Data }
@@ -638,6 +641,8 @@ export function mockApi(root: string): Plugin {
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
     res.end(JSON.stringify(body))
   }
+  // the Sign-in & security page (MOCK_SIGNIN, see dev/mockSignIn.ts)
+  const signInMock = createSignInMock({ id: user.id, name: user.name }, writeModePR)
   const readBody = (req: IncomingMessage) =>
     new Promise<any>((resolve) => {
       let s = ''
@@ -782,6 +787,13 @@ export function mockApi(root: string): Plugin {
       }
       roleLists = lists
       return send(res, 200, { changed: true, pullRequest: false, commit: createHash('sha1').update(String(Date.now())).digest('hex').slice(0, 7), subject: plan.subject, file: 'rackbook.yml', ...rolesViewLists() }), true
+    }
+    if (head === 'admin' && cname === 'signin') {
+      if (!user.canAdmin) return send(res, 403, { error: 'forbidden', message: 'only administrators signed in on the console may change the sign-in settings' }), true
+      const body = method === 'POST' ? await readBody(req) : {}
+      const r = signInMock(method, rest, body)
+      if (!r) return false
+      return send(res, r.status, r.body), true
     }
     if (head === 'admin' && cname === 'accept-remote' && method === 'POST') {
       const body = await readBody(req)

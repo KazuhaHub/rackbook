@@ -106,4 +106,4 @@ func (s *Service) Host() string { return s.base.Hostname() }
 
 // SSOAvailable says single sign-on is configured: an OIDC provider exists in the settings. It never means the
 // provider is healthy (design 2.1).
-func (s *Service) SSOAvailable() bool { return s.sso }
+func (s *Service) SSOAvailable() bool { return s.ssoOn() }

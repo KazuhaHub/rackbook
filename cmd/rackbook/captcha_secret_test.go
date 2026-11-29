@@ -55,7 +55,7 @@ func auditText(t *testing.T, dir string) string {
 // audited change, and prints nothing of it; `clear` removes it.
 func TestCaptchaSecretCommandOffline(t *testing.T) {
 	f := newAccountsFixture(t)
-	out, err := runIn(t, captchaCLISecret+"\n", f.args("accounts", "captcha-secret", "set", "--operator", "ops")...)
+	out, err := runIn(t, captchaCLISecret+"\n", f.args("accounts", "captcha-secret", "set", "--provider", "turnstile", "--operator", "ops")...)
 	if err != nil || !strings.Contains(out, "stored in secrets.enc") || !strings.Contains(out, "working on the files") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -84,13 +84,13 @@ func TestCaptchaSecretCommandOffline(t *testing.T) {
 		return true
 	})
 	l.Close()
-	if found == nil || found.Method != "cli" || strings.Join(found.Detail, ",") == "" || !strings.Contains(strings.Join(found.Detail, ","), "operator:ops") || !strings.Contains(strings.Join(found.Detail, ","), "name:captcha_secret") {
+	if found == nil || found.Method != "cli" || strings.Join(found.Detail, ",") == "" || !strings.Contains(strings.Join(found.Detail, ","), "operator:ops") || !strings.Contains(strings.Join(found.Detail, ","), "name:captcha_secret:turnstile") {
 		t.Fatalf("%+v", found)
 	}
 
 	// what is refused changes nothing
 	for name, in := range map[string]string{"empty": "\n", "short": "abc\n", "spaces": "has some spaces here\n", "two lines": "first-line-secret\nsecond-line\n", "too long": strings.Repeat("a", 5000)} {
-		if out, err := runIn(t, in, f.args("accounts", "captcha-secret", "set", "--operator", "ops")...); err == nil || strings.Contains(out, "stored in") {
+		if out, err := runIn(t, in, f.args("accounts", "captcha-secret", "set", "--provider", "turnstile", "--operator", "ops")...); err == nil || strings.Contains(out, "stored in") {
 			t.Errorf("%s: %v\n%s", name, err, out)
 		}
 	}
@@ -99,17 +99,17 @@ func TestCaptchaSecretCommandOffline(t *testing.T) {
 	if err := os.WriteFile(file, []byte("file-provider-secret-12345\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "--secret-file", file, "--operator", "ops")...); err == nil || !strings.Contains(err.Error(), "can be read by other users") {
+	if out, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "--secret-file", file, "--provider", "turnstile", "--operator", "ops")...); err == nil || !strings.Contains(err.Error(), "can be read by other users") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if err := os.Chmod(file, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "--secret-file", file, "--operator", "ops")...); err != nil || strings.Contains(out, "file-provider-secret") {
+	if out, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "--secret-file", file, "--provider", "turnstile", "--operator", "ops")...); err != nil || strings.Contains(out, "file-provider-secret") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	// the command never takes the secret as an argument
-	if _, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "an-argument-secret-1234", "--operator", "ops")...); err == nil {
+	if _, err := runIn(t, "", f.args("accounts", "captcha-secret", "set", "an-argument-secret-1234", "--provider", "turnstile", "--operator", "ops")...); err == nil {
 		t.Fatal("an argument must be refused")
 	}
 	// clear asks, and --yes skips it
@@ -124,7 +124,7 @@ func TestCaptchaSecretCommandOffline(t *testing.T) {
 	}
 	// the environment of this shell is mentioned, never used by the command
 	t.Setenv("RACKBOOK_CAPTCHA_SECRET", "shell-env-secret-0000000")
-	out, err = runIn(t, captchaCLISecret+"\n", f.args("accounts", "captcha-secret", "set", "--operator", "ops")...)
+	out, err = runIn(t, captchaCLISecret+"\n", f.args("accounts", "captcha-secret", "set", "--provider", "turnstile", "--operator", "ops")...)
 	if err != nil || !strings.Contains(out, "RACKBOOK_CAPTCHA_SECRET is set in this shell") || strings.Contains(out, "shell-env-secret") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -144,7 +144,7 @@ func TestCaptchaSecretIsNotReadFromATerminal(t *testing.T) {
 	root.SetIn(null)
 	root.SetOut(&out)
 	root.SetErr(&out)
-	root.SetArgs(f.args("accounts", "captcha-secret", "set", "--operator", "ops"))
+	root.SetArgs(f.args("accounts", "captcha-secret", "set", "--provider", "turnstile", "--operator", "ops"))
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "pipe it in") {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -221,7 +221,7 @@ func TestServeCaptchaEndToEnd(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	// the secret is set through the running server
-	out, err := runIn(t, captchaCLISecret+"\n", fx.args("accounts", "captcha-secret", "set", "--operator", "ops")...)
+	out, err := runIn(t, captchaCLISecret+"\n", fx.args("accounts", "captcha-secret", "set", "--provider", "turnstile", "--operator", "ops")...)
 	if err != nil || strings.Contains(out, "working on the files") || strings.Contains(out, captchaCLISecret) || !strings.Contains(out, "stored in secrets.enc") {
 		t.Fatalf("%v\n%s", err, out)
 	}

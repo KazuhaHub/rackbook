@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"sort"
@@ -35,6 +36,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/prefs"
 	"github.com/kazuhahub/rackbook/internal/roles"
 	"github.com/kazuhahub/rackbook/internal/routes"
+	"github.com/kazuhahub/rackbook/internal/signinedit"
 	"github.com/kazuhahub/rackbook/internal/tokens"
 	"github.com/kazuhahub/rackbook/internal/validate"
 )
@@ -83,6 +85,14 @@ type Options struct {
 	// content-security policy, per directive; nil = none (the CAPTCHA is off or is the image one). Only the pages that carry the widget
 	// get any.
 	CaptchaSources func(path string) map[string][]string
+	// SignIn is what the Sign-in & security page needs of the account store, the secrets and the login service; nil = a
+	// deployment with none of them (rackbook.yml can still be edited).
+	SignIn SignInBackend
+	// SignInWatch records the changes of the sign-in settings that did not come from the console (a pull); the console's own saves
+	// run inside it. nil = none.
+	SignInWatch *signinedit.Watcher
+	// TrustedProxies are the --trusted-proxy CIDRs: whose CF-Connecting-IP is believed for the address of an audit event.
+	TrustedProxies []netip.Prefix
 	// Audit is the audit log (nil = none: the activity view then shows every
 	// commit as unverified, and /api/audit/status says the log is off).
 	Audit *audit.Log
@@ -195,6 +205,7 @@ func build(o Options) (http.Handler, []string) {
 	s.typesRoutes(mux)      // types.go
 	s.modulesRoutes(mux)    // modules.go
 	s.rolesAdminRoutes(mux) // roles_admin.go: the role editor
+	s.signinRoutes(mux)     // signin_admin.go: the Sign-in & security page
 	s.brandingRoutes(mux)   // branding.go: public
 	s.infraRoutes(mux)      // infra.go: only with Options.Infra
 	s.activityRoutes(mux)   // activity.go

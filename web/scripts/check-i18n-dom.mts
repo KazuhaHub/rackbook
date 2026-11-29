@@ -298,7 +298,8 @@ async function settle() {
 const TEXT = `(() => {
   const out = [document.title]
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
-  for (let n = w.nextNode(); n; n = w.nextNode()) out.push(n.nodeValue)
+  // a technical detail the server words (a loader error, a config problem) is shown as written, in an element marked data-server-detail
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement?.closest('[data-server-detail]')) out.push(n.nodeValue)
   for (const el of document.querySelectorAll('[title],[aria-label],[placeholder],[alt]'))
     for (const a of ['title', 'aria-label', 'placeholder', 'alt']) { const v = el.getAttribute(a); if (v) out.push(v) }
   return out.map((s) => s.trim()).filter(Boolean)
@@ -349,6 +350,8 @@ const pages = [
   '/admin/users/roles',
   '/admin/tokens',
   '/admin/grants',
+  '/admin/signin',
+  '/admin/signin/sso',
   '/types',
   '/types/-/new',
   ...(first ? [`/types/${first}`] : []),
@@ -392,6 +395,24 @@ for (let i = 0; !(await evaluate<boolean>(`document.readyState === 'complete'`))
 }
 for (let i = 0; inflight.size > 0 && i < 600; i++) await sleep(100)
 
+// The Sign-in & security page words everything by the code the server sends. The server's own English (the `message` of a warning, a refusal or a
+// field error, which other clients and the log use) must never reach the page: collect it from the API and look for it in the DOM.
+const serverText = new Set<string>()
+{
+  const grab = (v: unknown, key = '') => {
+    if (typeof v === 'string') {
+      if (['message', 'problem'].includes(key) && v.length > 12) serverText.add(v)
+    } else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) grab(x, k)
+  }
+  const sign = await (await fetch(`${BASE}/api/admin/signin`)).json()
+  grab(sign)
+  const draft = { ...sign.settings, throttle: { ...sign.settings.throttle, max: 99999 } }
+  for (const body of [{ version: sign.version, settings: draft }]) {
+    const r = await fetch(`${BASE}/api/admin/signin/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    grab(await r.json())
+  }
+}
+
 let failures = 0
 for (const [a, b] of pairs) {
   const old = new Set([...differing(messages[a], messages[b])].filter((s) => !data.has(s)))
@@ -407,6 +428,14 @@ for (const [a, b] of pairs) {
     if (lang !== b) {
       console.log(`${a} -> ${b} ${p}: <html lang> is ${lang}`)
       failures++
+    }
+    if (p.startsWith('/admin/signin')) {
+      for (const raw of serverText) {
+        if ([...fresh, ...switched].some((t) => t.includes(raw))) {
+          console.log(`${a} -> ${b} ${p}: the server's own text is on the page: ${JSON.stringify(raw)}`)
+          failures++
+        }
+      }
     }
     for (const s of old) {
       if (fresh.has(s)) console.log(`${b} ${p}: ${JSON.stringify(s)} (${a}) on a fresh load`)

@@ -99,7 +99,9 @@ write:
   mode: push          # push | pr
   branch: main
 
-# Built-in login. The client secret is never written here: set RACKBOOK_OIDC_CLIENT_SECRET.
+# Built-in login. The client secret is never written here: set RACKBOOK_OIDC_CLIENT_SECRET, together with
+# RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID equal to the issuer and client_id below (the secret belongs to that
+# provider and goes nowhere else), or enter it on the Sign-in & security page of the console.
 # Redirect URI to register in the app: <--base-url>/auth/oidc/callback.
 auth:
   mode: oidc

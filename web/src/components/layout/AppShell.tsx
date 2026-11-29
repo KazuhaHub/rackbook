@@ -1,6 +1,6 @@
 import { Suspense, useEffect } from 'react'
 import { Outlet, NavLink, useLocation } from 'react-router'
-import { Activity, CalendarClock, FileClock, KeyRound, LayoutDashboard, List, PlugZap, Puzzle, Layers, Server, Shapes, ShieldCheck } from 'lucide-react'
+import { Activity, CalendarClock, FileClock, KeyRound, LayoutDashboard, List, LockKeyhole, PlugZap, Puzzle, Layers, Server, Shapes, ShieldCheck } from 'lucide-react'
 import {
   Sidebar,
   SidebarContent,
@@ -30,6 +30,7 @@ import { PageFallback } from '@/components/common'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { CheckBadge } from './CheckBadge'
 import { AuditAlert } from './AuditAlert'
+import { SignInAlert } from './SignInAlert'
 import { HistoryAlert } from './HistoryAlert'
 import { GlobalSearch } from './GlobalSearch'
 import { ThemeToggle } from './ThemeToggle'
@@ -170,6 +171,12 @@ function AppSidebar() {
                     <span>{t.nav.tokens}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={pathname === '/admin/signin' || pathname.startsWith('/admin/signin/')} render={<NavLink to="/admin/signin" />}>
+                    <LockKeyhole />
+                    <span>{t.signin.nav}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
                 {meta.oauthServer && (
                   <SidebarMenuItem>
                     <SidebarMenuButton isActive={pathname === '/admin/grants'} render={<NavLink to="/admin/grants" />}>
@@ -222,6 +229,7 @@ export function AppShell() {
       <SidebarInset className="min-w-0">
         <HistoryAlert />
         <AuditAlert />
+        <SignInAlert />
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/80 px-4 backdrop-blur">
           <OpenSidebarButton />
           <div className="flex min-w-0 flex-1 items-center">
@@ -230,7 +238,7 @@ export function AppShell() {
           <ThemeToggle />
         </header>
         <div className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-8">
-          <div key={pathname} className="rb-page">
+          <div key={pathname.startsWith('/admin/signin') ? '/admin/signin' : pathname} className="rb-page">
             <ErrorBoundary>
               <Suspense fallback={<PageFallback />}>
                 <Outlet />

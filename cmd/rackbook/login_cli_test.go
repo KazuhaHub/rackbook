@@ -35,11 +35,15 @@ func TestServeOIDCStartupChecks(t *testing.T) {
 		"no session key": {nil, nil, "RACKBOOK_SESSION_KEY"},
 		"short key":      {map[string]string{"RACKBOOK_SESSION_KEY": "c2hvcnQ="}, nil, "at least 32"},
 		"no secret":      {map[string]string{"RACKBOOK_SESSION_KEY": key}, nil, "RACKBOOK_OIDC_CLIENT_SECRET"},
-		"no base url":    {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s"}, nil, "--base-url"},
-		"http base url":  {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s"}, []string{"--base-url", "http://ledger.example.com"}, "https"},
-		"key file":       {map[string]string{"RACKBOOK_SESSION_KEY": key}, []string{"--session-key-file", "/nonexistent"}, "only one"},
+		// the environment secret fixes the provider it belongs to: both pins, equal to auth.oidc in rackbook.yml (9.3)
+		"secret without pins": {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s"}, nil, "RACKBOOK_OIDC_ISSUER=https://login.example/v2.0 and RACKBOOK_OIDC_CLIENT_ID=abc"},
+		"one pin":             {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s", "RACKBOOK_OIDC_ISSUER": "https://login.example/v2.0"}, nil, "go together"},
+		"pins that differ":    {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s", "RACKBOOK_OIDC_ISSUER": "https://other.example/v2.0", "RACKBOOK_OIDC_CLIENT_ID": "abc"}, nil, "must be the values the deployment pins"},
+		"no base url":         {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s", "RACKBOOK_OIDC_ISSUER": "https://login.example/v2.0", "RACKBOOK_OIDC_CLIENT_ID": "abc"}, nil, "--base-url"},
+		"http base url":       {map[string]string{"RACKBOOK_SESSION_KEY": key, "RACKBOOK_OIDC_CLIENT_SECRET": "s", "RACKBOOK_OIDC_ISSUER": "https://login.example/v2.0", "RACKBOOK_OIDC_CLIENT_ID": "abc"}, []string{"--base-url", "http://ledger.example.com"}, "https"},
+		"key file":            {map[string]string{"RACKBOOK_SESSION_KEY": key}, []string{"--session-key-file", "/nonexistent"}, "only one"},
 	} {
-		for _, k := range []string{"RACKBOOK_SESSION_KEY", "RACKBOOK_OIDC_CLIENT_SECRET", "RACKBOOK_AUTH"} {
+		for _, k := range []string{"RACKBOOK_SESSION_KEY", "RACKBOOK_OIDC_CLIENT_SECRET", "RACKBOOK_OIDC_ISSUER", "RACKBOOK_OIDC_CLIENT_ID", "RACKBOOK_AUTH"} {
 			t.Setenv(k, "")
 		}
 		for k, v := range tc.env {
