@@ -1347,9 +1347,9 @@ back the state directory *together with* the end of the audit log is not detecte
 daily audit anchor or keep a copy of the log elsewhere ([docs/design-local-accounts.md](docs/design-local-accounts.md), 4.7).
 
 **Passwords of local accounts** need at least 12 characters (a setting, 12 to 64; at most 128), counted as characters, with no
-composition rules and no expiry. A password is also refused when it is on the built-in deny list of the most common passwords (alone, with up to 4
-digits or symbols added in each place, or repeated), when it is weak by structure (fewer than 5 different characters, one unit
-repeated at least twice, the same word three times or more, or runs such as `123456` or `qwerty` making up more than half of it),
+composition rules and no expiry. A password is also refused when it is on the built-in deny list of the most common passwords (alone, with a few
+digits or symbols added, or repeated), when it is weak by structure (fewer than 5 different characters, one unit of
+fewer than 12 characters repeated at least twice, the same word three times or more, or runs such as `123456` or `qwerty` making up more than half of it),
 or when it contains the username or the host name. There is no breached-password list: a second factor is mandatory for every local account and sign-in is throttled, and the strength
 rules only remove the first guesses ([docs/design-local-accounts.md](docs/design-local-accounts.md), 4.2 and 15).
 
