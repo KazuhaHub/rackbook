@@ -137,7 +137,10 @@ type traceScenario struct {
 
 var plainAccounts = []string{"bob", "carol", "dave", "erin"} // none of them an administrator
 
-func (sc traceScenario) run(t *testing.T, live bool) string {
+func (sc traceScenario) run(t *testing.T, live bool) string { return sc.runLines(t, live, false) }
+
+// runLines is run with the lines of the batches in the trace when lines is set.
+func (sc traceScenario) runLines(t *testing.T, live, lines bool) string {
 	t.Helper()
 	var e *env
 	if sc.cap {
@@ -158,6 +161,7 @@ func (sc traceScenario) run(t *testing.T, live bool) string {
 		}
 		return &person{name: fmt.Sprintf("ghost%d", i)}
 	}
+	e.keepLines = lines
 	e.trace()
 	var out []string
 	mark := func(label string) { out = append(out, label+": "+strings.Join(e.trace(), " ")) }
@@ -335,5 +339,50 @@ func TestTraceIsTheSameForBusyRefusals(t *testing.T) {
 	}
 	if live, dead := run(true), run(false); live != dead {
 		t.Errorf("the I/O of a busy refusal depends on the name\nlive:\n%s\ndead:\n%s", live, dead)
+	}
+}
+
+// The scenarios that reach a transition (the cap, the second factor's limit, a lock) differ in one thing only: the number of lines inside the
+// one batch that the tick appends with one fsync. Everything else, the locks, the appends, the fsyncs, the head, the store's write, is the
+// same, and so is the number of fsyncs.
+func TestTransitionsDifferOnlyInTheLinesOfTheSameBatch(t *testing.T) {
+	scripts := map[string]traceScenario{
+		"the NIST cap": {auth: "  nist_cap: 10\n  throttle: {max: 1000}\n", accts: plainAccounts,
+			script: func(e *env, who func(int) *person, mark func(string)) {
+				for i := 0; i < 14; i++ {
+					e.login1(e.browser(netOf("10.48", i)), who(0), "wrong wrong wrong", "")
+				}
+			}},
+		"the second factor's limit": {auth: "  twofa_limits: {totp_per_day: 3}\n  throttle: {max: 1000}\n", accts: plainAccounts,
+			script: func(e *env, who func(int) *person, mark func(string)) {
+				for i := 0; i < 6; i++ {
+					e.login1(e.browser(netOf("10.49", i)), who(1), goodPassword, "000000")
+				}
+			}},
+		"an account lock": {auth: "  throttle: {max: 3, window: 1m}\n  lock: {enabled: true, duration: 30m, scope: account}\n", accts: plainAccounts,
+			script: func(e *env, who func(int) *person, mark func(string)) {
+				for i := 0; i < 12; i++ {
+					e.login1(e.browser(netOf("10.50", i%2)), who(0), "wrong wrong wrong", "")
+				}
+			}},
+	}
+	lineCount := func(trace string) (n int) { return strings.Count(trace, "audit.line") }
+	for name, sc := range scripts {
+		t.Run(name, func(t *testing.T) {
+			liveL, deadL := sc.runLines(t, true, true), sc.runLines(t, false, true)
+			if live, dead := sc.run(t, true), sc.run(t, false); live != dead {
+				t.Fatalf("without the line counts the traces differ\nlive:\n%s\ndead:\n%s", live, dead)
+			}
+			strip := func(s string) string { return strings.ReplaceAll(s, " audit.line", "") }
+			if strip(liveL) != strip(deadL) {
+				t.Fatalf("the traces differ by more than lines\nlive:\n%s\ndead:\n%s", liveL, deadL)
+			}
+			if got, want := strings.Count(liveL, "audit.fsync"), strings.Count(deadL, "audit.fsync"); got != want || got != 1 {
+				t.Errorf("fsyncs: %d for accounts, %d for names that are none (one batch, one fsync, in the tick)", got, want)
+			}
+			if lineCount(liveL) <= lineCount(deadL) {
+				t.Errorf("the scenario reached no transition: %d lines against %d", lineCount(liveL), lineCount(deadL))
+			}
+		})
 	}
 }

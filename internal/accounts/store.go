@@ -82,7 +82,7 @@ func newStore(o Options) (*Store, error) {
 		Dir: dir, Base: accountsFile, Purpose: statekey.PurposeAccounts, Marker: accountsMarker, Events: accountChangeEvents,
 		Key: o.Key, Log: o.Log, Now: o.Now, Logger: o.Logger, Hook: o.hook, SlowWrite: o.SlowWrite, Meter: o.Meter,
 		New:     func() *State { return newState() },
-		OnApply: s.reconcile,
+		OnApply: s.apply,
 		OnSet: func(m Meta) {
 			if o.Pin != nil {
 				o.Pin.setAccounts(m)

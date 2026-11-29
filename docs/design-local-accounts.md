@@ -231,7 +231,9 @@ as `*.tmp`, `fsync`ed, renamed into place, and the directory `fsync`ed, so a nam
   current `change` and `audit_seq` and carry no `change:` id. A failed attempt writes **nothing**: its counters live in
   memory (the cells of 8.6) and the store takes them, as absolute values, at a fixed tick (5 seconds), in one write, with
   the interval's audit records appended in one `Audit.RecordBatch` (one write, one `fsync`). A change that moves a
-  counter (a sign-in, an unlock, a reset) zeroes the account's cell inside the same write (epochs, 8.6). The durability
+  counter (a sign-in, an unlock, a reset) zeroes the account's cell inside the same write (epochs, 8.6). The audit records of the interval are written **first**, the store after them, so that the store never holds a transition (a restriction, a lock) whose
+  event is not in the log; if the log cannot take the batch, the events stay queued, the store is not written and the service is degraded until a
+  tick writes both (the counters stay in memory, which is authoritative). The tick also runs the monthly checkpoint, as a counter write does. The durability
   window of a counter is therefore one tick; a restart inside it loses at most that interval's failures, and never
   invents any. Only one process may own `accounts/` at a time: `rackbook.lock`, held by `serve` and by every offline
   command, is what guarantees it, and the in-memory counters rely on it (there is no second lock on the directory).
@@ -577,7 +579,7 @@ check does not count.
 - The `cap`th failure, which can therefore only come from a good bucket or with the passkey, makes it
   `passkey_only`: a password check runs only after a verified passkey.
 
-Each step writes `account_restricted` and tells the holder and admins. At most `cap` password guesses per holder
+Each step writes `account_restricted`, at the next tick (up to five seconds later, 8.6). **Not built, by choice:** a message to the holder. Notices (5.8, section 11) are the admin actions on an account, and there is no notifier for failures; the account's state shows in *Users* and in the audit log, and the holder who is refused from a network the account does not know is told to use a known network or the passkey. (The earlier text said the holder and the admins are told; this is what the code does.) At most `cap` password guesses per holder
 sign-in can be made without the passkey; this is a bounded denial of service, accepted as NIST intends.
 
 **2FA limits** (admin-editable): `totp_failures` (a right password with a wrong code) at most **10 per 24 hours**
@@ -679,11 +681,13 @@ A cell has two parts: the **settled** counters (what the last flush wrote) and t
 have not finished); a decision reads their sum, and the restriction state (`restricted`, `passkey_only`) is **derived** from the count
 with `StateForCount`, forward only. Lock order is the writer (`wmu`) and then the cell's mutex; the request path takes only the cell's.
 A write that must reset the counters (a successful sign-in, an unlock, a reset, setup, disabling, removing, ending sessions, a
-successful re-authentication) bumps the account's **epoch** (`CounterEpoch`, `ReauthEpoch`) inside the write, and `reconcile`, called
-as the new state becomes current, zeroes the cell when its epoch is behind, so a counter can neither survive a reset nor be lowered by a
+successful re-authentication) bumps the account's **epoch** (`CounterEpoch`, `ReauthEpoch`) inside the write, and `apply`, which publishes the new
+state and follows it in the cells under the cells' mutex in one step (a request reads the document and the cell under the same mutex, so it never
+sees one without the other), zeroes the cell when its epoch is behind, so a counter can neither survive a reset nor be lowered by a
 late flush. The **tick** (`Service.Tick`, `DefaultTick` = 5 s, and once more in `Close`) drains the aggregators and the queued
-transition events, writes the store once (`FlushCounters`: absolute values, **always**, whether or not anything moved, never moving an
-epoch) and appends all the interval's audit records in one `RecordBatch`. If either fails, sign-in latches the degraded state of section 10
+transition events, appends all the interval's audit records in one `RecordBatch` and then writes the store once (`FlushCounters`: absolute values, **always**,
+whether or not anything moved, never moving an epoch). More queued events than `pendingCap` are counted and the count is one event of the
+next batch (`sign_in_events_dropped`). If either fails, sign-in latches the degraded state of section 10
 until a tick succeeds (the probe is the tick; `available()` reads two atomic flags and does no I/O). The transitions
 (`account_restricted`, `account_locked`) are queued and written at the tick, so they can be up to one tick late.
 
@@ -830,7 +834,7 @@ whole trace of operations; `TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite` 
 makes the design sound is that there is nothing to measure, which the I/O tests show directly.
 
 **The slot class is the network's, not the name's.** An attempt takes the reserved slot when its network has had a successful sign-in
-(`Store.KnownNetwork`: an atomic map rebuilt in `reconcile` from the live accounts' `good_buckets`, at most 10 each, kept 30 days, so a
+(`Store.KnownNetwork`: an atomic map rebuilt whenever a document becomes current (`apply`) from the live accounts' `good_buckets`, at most 10 each, kept 30 days, so a
 network drops out when the last account that remembers it forgets it), and it is decided before the name is looked up, so an unknown
 name from such a network gets the same class as an account. Otherwise, when the general slots are full, an account on a known network
 would be answered and an unknown name from it would get `503 busy`, which shows the account. It changes only on a success, so nothing a
@@ -1005,12 +1009,14 @@ recorded. New field **`target`**: the account acted on when that is not the acto
 | Event | `identity` | Other fields |
 |---|---|---|
 | `login` | the account | `role`, `addr`, `detail: ["factor:totp"]`, `["factor:passkey"]` or `["factor:passkey", "passwordless"]` |
-| `login_refused` | the account, empty if unknown | `addr`; `reason`: `unknown_account`, `bad_credentials`, `sso_required`, `throttled`, `locked`, `restricted`, `totp_locked`, `passkey_path_limit`, `disabled`, `not_set_up`, `reset_pending`, `no_role`, `quota`, `busy` (hashing slots or siteverify full, never the dummy-hash budget), `invite_invalid`, `invite_expired`, `invite_claimed`; `code: reauth`; `code: summary` for an aggregate |
-| `captcha_failed` | the account, empty if unknown | `addr`; `reason`: `wrong_answer`, `rejected`, `hostname_mismatch`, `hostname_missing`, `binding`, `expired`, `unavailable`; `detail`: provider error codes; `code: summary` |
+| `login_refused` | empty for a refusal of the local sign-in, which is only ever a `code: summary` per network and tick (no account, no name); the account for the refusals of the sign-in flow itself (`no_role`, `session_too_large`, `invite_*`, `code: reauth`) | `addr`; `reason`: `unknown_account`, `bad_credentials`, `sso_required`, `throttled`, `locked`, `restricted`, `totp_locked`, `passkey_path_limit`, `disabled`, `not_set_up`, `reset_pending`, `no_role`, `quota`, `busy` (hashing slots or siteverify full), `invite_invalid`, `invite_expired`, `invite_claimed`; `code: reauth`; `code: summary` for an aggregate |
+| `captcha_failed` | empty: only `code: summary` per network and tick | `addr`; `reason`: `wrong_answer`, `rejected`, `hostname_mismatch`, `hostname_missing`, `binding`, `expired`, `unavailable`; `detail`: provider error codes; `code: summary` |
 | `captcha_outage` | none | `code`: `start` or `end` |
 | `logout`, `reauth` | the account | `addr` |
 | `account_restricted` | the account | `code`: `restricted` or `passkey_only`; `detail: ["failures:<n>"]` |
 | `account_locked` | the account | `code`: `totp` or `account` (a lock of scope `account`); `detail` |
+| `sign_in_degraded` | none | `code`: `start` (a tick could not write the log or the store), `end` (a tick wrote both; queued, so written by the next one) |
+| `sign_in_events_dropped` | none | `detail: ["count:<n>"]`: events that did not fit the queue of the tick |
 | `account_unlocked` | the admin | `target` |
 | `account_invited`, `account_invite_revoked` | the admin | `target`, `detail: ["expires:<time>"]` |
 | `account_link_opened` | the account | `addr`, `code`: `invite` or `reset` |

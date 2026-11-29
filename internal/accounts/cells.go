@@ -71,10 +71,28 @@ func (s *Store) Counters(name string, fn func(a *Account, c *Cell)) {
 	fn(a, c)
 }
 
+// apply makes d current and follows it in the cells in one step (under the writer): a request reads the document and the cell under the
+// cells' mutex (Counters), so it never sees a document whose counters were zeroed with the cell of the old one, nor the other way round,
+// and a failure counted just then is neither lost nor taken for the old epoch's.
+func (s *Store) apply(d *State, publish func()) {
+	s.cells.mu.Lock()
+	publish()
+	nets := s.followLocked(d)
+	s.cells.mu.Unlock()
+	s.nets.Store(nets)
+}
+
 // reconcile follows a document that has just become current (under the writer): it makes the cell of every new account, and moves the
 // cell of an account whose write zeroed the counters (its epoch moved). It also rebuilds the set of known networks.
 func (s *Store) reconcile(d *State) {
 	s.cells.mu.Lock()
+	nets := s.followLocked(d)
+	s.cells.mu.Unlock()
+	s.nets.Store(nets)
+}
+
+// followLocked is reconcile with the cells' mutex held; it returns the known networks to publish.
+func (s *Store) followLocked(d *State) *map[string]time.Time {
 	if s.cells.m == nil {
 		s.cells.m = map[string]*Cell{}
 	}
@@ -105,8 +123,7 @@ func (s *Store) reconcile(d *State) {
 			}
 		}
 	}
-	s.cells.mu.Unlock()
-	s.nets.Store(&nets)
+	return &nets
 }
 
 // maxGoodBuckets is the number of known networks one account contributes.
@@ -148,6 +165,9 @@ func StateForCount(state string, count, cap int) string {
 func (s *Store) FlushCounters(cap int) error {
 	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
+	if err := s.checkpointIfNewMonth(); err != nil { // as Counter does: the pin moves to the month the log is in (4.6)
+		return err
+	}
 	return s.eng.counter(nil, func(next *State) error {
 		s.cells.mu.Lock()
 		defer s.cells.mu.Unlock()

@@ -93,8 +93,10 @@ type engineConfig[D doc] struct {
 	New       func() D
 	// OnSet is called with the meta of every document that becomes current.
 	OnSet func(Meta)
-	// OnApply is called with every document that becomes current, under the writer, after it has replaced the old one in memory.
-	OnApply func(D)
+	// OnApply, when set, is called with every document that becomes current, under the writer, and must call publish exactly once, which
+	// replaces the old document in memory; what it does around that call is atomic with it for whoever takes the locks it takes (the cells
+	// of the account store, which follow the document's epochs in the same step).
+	OnApply func(d D, publish func())
 	// Meter is told of the store's write operations (store.lock, store.write, store.fsync, store.rename). Tests only.
 	Meter func(op string)
 }
@@ -144,14 +146,18 @@ func (e *engine[D]) snapshot() D {
 }
 
 func (e *engine[D]) setCur(d D) {
-	e.mu.Lock()
-	e.cur = d
-	e.mu.Unlock()
-	if e.c.OnSet != nil {
-		e.c.OnSet(*d.meta())
+	publish := func() {
+		e.mu.Lock()
+		e.cur = d
+		e.mu.Unlock()
 	}
 	if e.c.OnApply != nil {
-		e.c.OnApply(d)
+		e.c.OnApply(d, publish)
+	} else {
+		publish()
+	}
+	if e.c.OnSet != nil {
+		e.c.OnSet(*d.meta())
 	}
 }
 

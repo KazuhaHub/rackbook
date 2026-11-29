@@ -3,6 +3,8 @@ package localauth
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -239,4 +241,88 @@ func statuses(rs []resp) []int {
 		out[i] = r.Status
 	}
 	return out
+}
+
+// The audit log goes first at the tick, then the store: in the trace of a tick every audit operation comes before the first store one, so
+// the store can never hold a transition that the log does not (design 4.3).
+func TestTheTickWritesTheAuditLogBeforeTheStore(t *testing.T) {
+	e := newEnv(t, envOpts{auth: "  nist_cap: 10\n  throttle: {max: 1000}\n"})
+	alice := e.addAccount("alice")
+	for i := 0; i < 12; i++ { // a transition is in the interval
+		e.login1(e.browser(netOf("10.34", i)), alice, "wrong wrong wrong", "")
+	}
+	e.trace()
+	e.svc.Tick()
+	ops := e.trace()
+	firstStore, lastAudit := -1, -1
+	for i, op := range ops {
+		if strings.HasPrefix(op, "store.") && firstStore < 0 {
+			firstStore = i
+		}
+		if strings.HasPrefix(op, "audit.") {
+			lastAudit = i
+		}
+	}
+	if firstStore < 0 || lastAudit < 0 || lastAudit > firstStore {
+		t.Fatalf("the tick wrote the store before the log was done: %v", ops)
+	}
+}
+
+// A log that cannot take the batch: the events stay queued, the store is not written, the service is degraded, and the next tick that can
+// write puts everything out and clears the latch.
+func TestAFailedAuditBatchIsRequeuedAndTheStoreIsNotWritten(t *testing.T) {
+	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
+	alice := e.addAccount("alice")
+	e.clk.Advance(40 * 24 * time.Hour) // the next month's file cannot be made once the directory is read-only
+	if err := os.Chmod(e.dir+"/audit", 0o500); err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { os.Chmod(e.dir+"/audit", 0o700) })
+	e.login1(e.browser(addrA), alice, "wrong wrong wrong", "")
+	e.trace()
+	e.svc.Tick()
+	for _, op := range e.trace() {
+		if strings.HasPrefix(op, "store.write") {
+			t.Fatal("the store was written although the log refused the batch")
+		}
+	}
+	if !e.svc.degraded.Load() {
+		t.Fatal("a failed batch must latch the service")
+	}
+	e.svc.pmu.Lock()
+	queued := len(e.svc.pending)
+	e.svc.pmu.Unlock()
+	if queued == 0 {
+		t.Fatal("the events of the interval were lost with the failed batch")
+	}
+	os.Chmod(e.dir+"/audit", 0o700)
+	e.svc.Tick()
+	if e.svc.degraded.Load() {
+		t.Fatal("a tick that wrote both must clear the latch")
+	}
+	found := false
+	for _, ev := range e.events("login_refused") {
+		found = found || ev.Code == "summary"
+	}
+	if !found {
+		t.Fatal("the summary of the failed interval never reached the log")
+	}
+}
+
+// More events than the queue holds are counted, and the count is an event of the next batch.
+func TestEventsPastTheQueueCapAreCountedAndSaid(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	for i := 0; i < 3*pendingCap; i++ {
+		e.svc.queue(audit.Event{Event: "account_locked", Method: "local"})
+	}
+	ev := e.events("sign_in_events_dropped")
+	if len(ev) != 1 || len(ev[0].Detail) != 1 || ev[0].Detail[0] != fmt.Sprintf("count:%d", 2*pendingCap) {
+		t.Fatalf("%+v", ev)
+	}
+	if got := len(e.events("account_locked")); got != pendingCap {
+		t.Fatalf("%d events kept, want %d", got, pendingCap)
+	}
+	if len(e.events("sign_in_events_dropped")) != 1 {
+		t.Fatal("the count is said once")
+	}
 }

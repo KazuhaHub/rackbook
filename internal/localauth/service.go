@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +108,7 @@ type Service struct {
 	// with the next tick and never earlier (8.8, "Non-interference")
 	pmu     sync.Mutex
 	pending []audit.Event
+	dropped int // events that did not fit in pending since the last tick
 	revMu   sync.Mutex
 	revoker Revoker
 
@@ -191,39 +193,39 @@ func (s *Service) ticker() {
 }
 
 // Tick is the one place where the failures of sign-ins become writes, at a fixed cadence that does not depend on what was refused or whether
-// the names refused exist: it writes the store once, always, with the settled counters of every account (FlushCounters: absolute values,
-// under the writer); and it writes everything the interval has to say in one append and one fsync of the audit log (the summaries per
-// network, with the reasons, of the refusals and of the CAPTCHAs; the events of the state transitions the interval brought). It is also the
-// probe of a degraded service: when both writes work again the service says so and goes on. Nothing flushes early.
+// the names refused exist. It writes everything the interval has to say in one append and one fsync of the audit log (the summaries per
+// network, with the reasons, of the refusals and of the CAPTCHAs; the events of the state transitions the interval brought), and only
+// then the store once, always, with the settled counters of every account (FlushCounters: absolute values, under the writer, after the
+// monthly checkpoint if the month turned). The audit log goes first, as in 4.3, so that the store can never hold a transition whose event
+// is not in the log. If the log cannot take the batch, the events go back to the queue (the cap still holds), the store is not written
+// (its counters stay in memory, which is authoritative), and the service is degraded until a tick writes both. The tick is also the probe
+// of a degraded service: when both writes work again it queues the event that says so, and goes on. Nothing flushes early.
 func (s *Service) Tick() {
 	set := s.settings()
 	events := s.refused.Drain()
 	events = append(events, s.capFailed.Drain()...)
 	events = append(events, s.takePending()...)
-	ferr := s.store.FlushCounters(set.NISTCap)
-	recovered := ferr == nil && s.degraded.Load()
-	if recovered {
-		events = append(events, audit.Event{Event: "sign_in_degraded", Method: "local", Code: "end"})
-	}
+	var err error
 	if len(events) > 0 {
-		if _, _, err := s.o.Audit.RecordBatch(events); err != nil {
-			s.log.Error("the audit log could not take the events of the interval", "err", err, "events", len(events))
-			if ferr == nil {
-				ferr = err
-			}
-			recovered = false
+		if _, _, err = s.o.Audit.RecordBatch(events); err != nil {
+			s.log.Error("the audit log could not take the events of the interval; they stay queued", "err", err, "events", len(events))
+			s.requeue(events)
 		}
 	}
+	if err == nil {
+		err = s.store.FlushCounters(set.NISTCap)
+	}
 	switch {
-	case ferr != nil:
-		s.degrade(ferr)
-	case recovered && s.degraded.CompareAndSwap(true, false):
+	case err != nil:
+		s.degrade(err)
+	case s.degraded.Load() && s.o.Audit.Writable() && s.degraded.CompareAndSwap(true, false):
+		s.queue(audit.Event{Event: "sign_in_degraded", Method: "local", Code: "end"})
 		s.log.Info("local sign-in is available again: the store and the audit log can be written")
 	}
 }
 
-// pendingCap bounds the events waiting for the tick: more than this in one interval are counted in a summary and dropped, so that
-// nothing a refusal does can grow memory.
+// pendingCap bounds the events waiting for the tick: more than this in one interval are counted, and the count goes out in the next
+// tick's batch as one event, so that nothing a refusal does can grow memory and nothing is dropped without a trace.
 const pendingCap = 4096
 
 // queue holds an event for the next tick.
@@ -232,14 +234,33 @@ func (s *Service) queue(e audit.Event) {
 	defer s.pmu.Unlock()
 	if len(s.pending) < pendingCap {
 		s.pending = append(s.pending, e)
+	} else {
+		s.dropped++
 	}
 }
 
+// requeue puts the events of a batch the log refused back in front of the queue, within the cap.
+func (s *Service) requeue(es []audit.Event) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	merged := append(slices.Clone(es), s.pending...)
+	if len(merged) > pendingCap {
+		s.dropped += len(merged) - pendingCap
+		merged = merged[:pendingCap]
+	}
+	s.pending = merged
+}
+
+// takePending takes the queue, and the count of the events that did not fit as an event of its own.
 func (s *Service) takePending() []audit.Event {
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
 	out := s.pending
 	s.pending = nil
+	if s.dropped > 0 {
+		out = append(out, audit.Event{Event: "sign_in_events_dropped", Method: "local", Detail: []string{"count:" + strconv.Itoa(s.dropped)}})
+		s.dropped = 0
+	}
 	return out
 }
 

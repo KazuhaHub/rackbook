@@ -47,22 +47,23 @@ const rolesYAML = `  roles:
 `
 
 type env struct {
-	t      *testing.T
-	dir    string
-	key    *statekey.Key
-	clk    *clock
-	log    *audit.Log
-	store  *accounts.Store
-	login  *login.Service
-	authn  *auth.Authenticator
-	svc    *Service
-	mux    *http.ServeMux
-	cfg    atomic.Pointer[config.Config]
-	mu     sync.Mutex
-	sleeps []time.Duration
-	rev    *fakeRevoker
-	opsMu  sync.Mutex
-	ops    []string // the write operations of the audit log and the account store, in order (Meter of both)
+	t         *testing.T
+	dir       string
+	key       *statekey.Key
+	clk       *clock
+	log       *audit.Log
+	store     *accounts.Store
+	login     *login.Service
+	authn     *auth.Authenticator
+	svc       *Service
+	mux       *http.ServeMux
+	cfg       atomic.Pointer[config.Config]
+	mu        sync.Mutex
+	sleeps    []time.Duration
+	rev       *fakeRevoker
+	opsMu     sync.Mutex
+	keepLines bool     // trace() keeps the audit.line operations
+	ops       []string // the write operations of the audit log and the account store, in order (Meter of both)
 }
 
 type envOpts struct {
@@ -416,7 +417,7 @@ func (e *env) trace() []string {
 	defer e.opsMu.Unlock()
 	var out []string
 	for _, op := range e.ops {
-		if op != "audit.line" {
+		if op != "audit.line" || e.keepLines {
 			out = append(out, op)
 		}
 	}

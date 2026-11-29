@@ -182,3 +182,18 @@ func TestUnlockFlushAndFailuresRace(t *testing.T) {
 		t.Fatalf("cell %d %d %d, stored %d %d %d", f, tf, pf, a.ConsecutiveFailures, a.TOTPFailures, a.PasskeyPathFailures)
 	}
 }
+
+// The tick's flush does what a counter write does when the month turns: it checkpoints the store, which moves the retention pin (4.6).
+func TestFlushCheckpointsWhenTheMonthTurns(t *testing.T) {
+	e := newEnv(t)
+	s := e.mustOpen()
+	e.setupActive(s, "alice")
+	before := len(e.eventsNamed("account_store_checkpoint"))
+	e.clk.Set(e.clk.Now().Add(40 * 24 * time.Hour))
+	if err := s.FlushCounters(10); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(e.eventsNamed("account_store_checkpoint")); got != before+1 {
+		t.Fatalf("%d checkpoint events, want %d", got, before+1)
+	}
+}
