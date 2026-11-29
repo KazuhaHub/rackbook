@@ -131,6 +131,13 @@ func TestSetupNeedsASecondFactorAndAGoodPassword(t *testing.T) {
 			t.Errorf("%q: %d %s", pw, r.Status, r.Body)
 		}
 	}
+	// the rule that was broken is named: weak by structure, and common
+	for pw, rule := range map[string]string{"cdefghijklmn": "weak", "x9Lp2Wx9Lp2W": "weak", "password1234": "common", "short": "too_short"} {
+		r := b.post("/auth/local/setup/finish", map[string]any{"token": tok, "password": pw, "totp": totp})
+		if r.Status != 422 || r.code() != "password_rules" || r.json()["rule"] != rule || r.json()["message"] == "" {
+			t.Errorf("%q: want rule %s: %d %s", pw, rule, r.Status, r.Body)
+		}
+	}
 	// a wrong confirmation code
 	bad := map[string]any{"enrol": totp["enrol"], "code": "000000"}
 	if r := b.post("/auth/local/setup/finish", map[string]any{"token": tok, "password": newPassword, "totp": bad}); r.Status != 422 || r.code() != "bad_code" {

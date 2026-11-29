@@ -1346,12 +1346,12 @@ and `discard-store` starts over after a lost key while keeping every username us
 back the state directory *together with* the end of the audit log is not detected by the account store itself: enable the
 daily audit anchor or keep a copy of the log elsewhere ([docs/design-local-accounts.md](docs/design-local-accounts.md), 4.7).
 
-**Local sign-in is closed until the list of common passwords is complete.** The embedded list is a short stand-in (about 270 entries);
-the design asks for the 100 000 most common passwords, and sign-in needs at least 10 000 (`accounts.MinCommonPasswords`). While it is
-shorter: every `/auth/local/*` endpoint answers `503 password_list_incomplete`, `rackbook accounts invite | reset | recover` refuse, the
-console shows single sign-on only, and `rackbook serve --auth login` with a state key refuses to start when there is no single sign-on
-either (with single sign-on it starts and warns). Single sign-on is not affected, and `disable`, `end-sessions` and `unlock` still work.
-Installing the full list in `internal/accounts/commonpasswords.txt` opens it; nothing else changes. There is no flag to use another list.
+**Passwords of local accounts** need at least 12 characters (a setting, 12 to 64; at most 128), counted as characters, with no
+composition rules and no expiry. A password is also refused when it is on the built-in deny list of the most common passwords (alone, with a few
+digits or symbols added, or repeated), when it is weak by structure (fewer than 5 different characters, one unit
+shorter than the minimum length repeated at least twice, the same word three times or more, or runs such as `123456` or `qwerty` making up more than half of it),
+or when it contains the username or the host name. There is no breached-password list: a second factor is mandatory for every local account and sign-in is throttled, and the strength
+rules only remove the first guesses ([docs/design-local-accounts.md](docs/design-local-accounts.md), 4.2 and 15).
 
 ## Audit log
 
