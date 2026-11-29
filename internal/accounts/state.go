@@ -95,6 +95,11 @@ type Account struct {
 	TOTPFailures        int `json:"totp_failures,omitempty"`
 	PasskeyPathFailures int `json:"passkey_path_failures,omitempty"`
 	ReauthFailures      int `json:"reauth_failures,omitempty"`
+	// CounterEpoch is raised by every write that zeroes the failure counters (a sign-in, an unlock, a reset, setup, disable, remove), and
+	// ReauthEpoch by the one that zeroes reauth_failures alone: the in-memory cells (cells.go) follow a write that moves an epoch, and a
+	// counter write of the tick never moves one.
+	CounterEpoch int64 `json:"counter_epoch,omitempty"`
+	ReauthEpoch  int64 `json:"reauth_epoch,omitempty"`
 	// TOTPWindowStart is when the current 24-hour window of TOTPFailures began.
 	TOTPWindowStart    time.Time    `json:"totp_window_start,omitzero"`
 	PasskeyWindowStart time.Time    `json:"passkey_window_start,omitzero"`

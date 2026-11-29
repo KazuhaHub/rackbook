@@ -159,7 +159,7 @@ type Update struct {
 // (identity, name, method, addr); its Event and Detail are replaced. A secret value is never in an event.
 // Nothing is changed when the update is refused as a whole.
 func (s *Secrets) Apply(u Update, actor audit.Event) error {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	known := func(n string) bool { return n == SecretCaptcha || n == SecretOIDCClient }
 	for n, v := range u.Set {
@@ -220,7 +220,7 @@ func (s *Secrets) Apply(u Update, actor audit.Event) error {
 // ClearForBinding clears the stored OIDC client secret when the issuer or client id it was entered
 // for no longer match (the console changed them), recorded with because: binding.
 func (s *Secrets) ClearForBinding(issuer, clientID string, actor audit.Event) (bool, error) {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	e := s.eng.cur.Secrets[SecretOIDCClient]
 	if e == nil || (e.Issuer == issuer && e.ClientID == clientID) {
@@ -251,7 +251,7 @@ func sortedKeys(m map[string]string) []string {
 
 // Checkpoint writes secrets.enc as a change with an account_store_checkpoint event (4.6).
 func (s *Secrets) Checkpoint() error {
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	if s.eng.cur.meta().AuditSeq == 0 {
 		return nil

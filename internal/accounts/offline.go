@@ -460,7 +460,7 @@ func (s *Store) applyRestore(o Offline, se *StartError, p *accountsPlan, rep *Re
 		ev = o.event("account_store_problem", p.kind, se.Detail...)
 	}
 	// the stale store is the base of the new one; the usernames of the gap are in the log and are unioned at start
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	s.eng.setCur(doc)
 	var named []string
@@ -567,7 +567,7 @@ func (s *Secrets) applyRestore(o Offline, se *StartError, kind string, names []s
 	} else {
 		ev = o.event("account_store_problem", kind, append([]string{"store:secrets"}, se.Detail...)...)
 	}
-	s.eng.wmu.Lock()
+	s.eng.lockW()
 	defer s.eng.wmu.Unlock()
 	s.eng.setCur(doc)
 	_, err := s.eng.commit(ev, func(d *SecretsState) error {
