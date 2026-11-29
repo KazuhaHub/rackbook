@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -303,8 +304,6 @@ type PasswordRules struct {
 	Username string
 	// Host is the host name of --base-url.
 	Host string
-	// List is a list of common passwords to use instead of the embedded one; nil (always, in production) = the embedded list.
-	List *CommonList
 }
 
 // Password rule codes.
@@ -312,6 +311,7 @@ const (
 	PwTooShort         = "too_short"
 	PwTooLong          = "too_long"
 	PwCommon           = "common"
+	PwWeak             = "weak"
 	PwContainsUsername = "contains_username"
 	PwContainsHost     = "contains_host"
 )
@@ -329,7 +329,9 @@ func (e *PasswordError) Error() string {
 	case PwTooLong:
 		return fmt.Sprintf("the password must have at most %d characters", MaxPasswordLen)
 	case PwCommon:
-		return "that password is on a list of common passwords"
+		return "that password is on a list of common passwords, or is one of them with digits or symbols added or repeated"
+	case PwWeak:
+		return "that password is too easy to guess: it is too repetitive or a plain run of characters"
 	case PwContainsUsername:
 		return "the password must not contain the username"
 	}
@@ -342,68 +344,59 @@ var commonRaw string
 var (
 	commonOnce sync.Once
 	commonSet  map[string]bool
+	// commonBase holds the letters of each entry of the list once the digits and symbols around them are cut off
+	// ("password123456" gives "password"), for entries with at least minBaseLetters letters.
+	commonBase map[string]bool
 )
 
 var folder = cases.Fold()
 
 func fold(s string) string { return folder.String(norm.NFKC.String(s)) }
 
-// MinCommonPasswords is how many entries the list of common passwords must have before local sign-in may open: the design asks
-// for the 100 000 most common, and 10 000 is the floor under which the rule protects nobody.
-const MinCommonPasswords = 10_000
-
-// PasswordListReady says the embedded list of common passwords is complete enough for local sign-in (MinCommonPasswords entries).
-// It is the one gate: the server does not open local sign-in, and the command line does not invite or reset, while it is false.
-func PasswordListReady() bool { return len(common()) >= MinCommonPasswords }
-
-// EmbeddedCommonPasswords is the number of entries of the embedded list.
-func EmbeddedCommonPasswords() int { return len(common()) }
-
-// CommonList is a list of common passwords other than the embedded one. Production code never makes one (the server uses the
-// embedded list alone: there is no flag and no file); it exists so that tests can run sign-in with a list of the size the gate asks for.
-type CommonList struct{ set map[string]bool }
-
-// NewCommonList is the embedded list plus extra entries.
-func NewCommonList(extra ...string) *CommonList {
-	l := &CommonList{set: make(map[string]bool, len(common())+len(extra))}
-	for k := range common() {
-		l.set[k] = true
-	}
-	for _, e := range extra {
-		l.set[fold(e)] = true
-	}
-	return l
-}
-
-// Len is the number of entries.
-func (l *CommonList) Len() int { return len(l.set) }
-
-// ListReady says a list (nil: the embedded one) has the entries the gate asks for.
-func ListReady(l *CommonList) bool {
-	if l == nil {
-		return PasswordListReady()
-	}
-	return l.Len() >= MinCommonPasswords
-}
-
 func common() map[string]bool {
 	commonOnce.Do(func() {
 		commonSet = map[string]bool{}
+		commonBase = map[string]bool{}
 		sc := bufio.NewScanner(strings.NewReader(commonRaw))
 		for sc.Scan() {
 			l := strings.TrimSpace(sc.Text())
 			if l != "" && !strings.HasPrefix(l, "#") {
 				commonSet[fold(l)] = true
+				if b := letterCore(fold(l)); utf8.RuneCountInString(b) >= minBaseLetters {
+					commonBase[b] = true
+				}
 			}
 		}
 	})
 	return commonSet
 }
 
-// repeatedUnit says the password is one to four characters repeated ("aaaaaaaaaaaa", "abababababab").
-func repeatedUnit(s string) bool {
-	r := []rune(s)
-	for k := 1; k <= 4 && k <= len(r)/2; k++ {
+// Thresholds of the strength rules (design-local-accounts.md, 4.2). They are constants: there is no setting for them.
+const (
+	// minDistinct is the fewest different characters a password may have.
+	minDistinct = 5
+	// maxPeriod is the longest unit whose repetition makes a password too weak ("abcabcabcabc" is period 3).
+	maxPeriod = 4
+	// minRun is the shortest stretch counted as a run: characters that follow one another in the code point order ("abcd",
+	// "4321") or along a row of the keyboard ("qwer", "rewq").
+	minRun = 4
+	// minBaseLetters is the fewest letters a list entry must keep, once digits and symbols are cut off, to be a base word
+	// that padding or repetition is looked for.
+	minBaseLetters = 4
+)
+
+// keyboardRows are the rows whose neighbouring keys make a run, in the common layouts, typed forwards or backwards.
+var keyboardRows = []string{"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "azertyuiop", "qsdfghjklm", "qwertzuiop", "yxcvbnm"}
+
+// letterCore is s without the characters that are not letters at its start and its end.
+func letterCore(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return !unicode.IsLetter(r) })
+}
+
+// repeatedUnit says the password is one to maxPeriod characters repeated ("aaaaaaaaaaaa", "abababababab"); the last
+// repetition may be cut short ("abcabcabcabca").
+func repeatedUnit(r []rune) bool {
+	for k := 1; k <= maxPeriod && k <= len(r)/2; k++ {
 		ok := true
 		for i := k; i < len(r); i++ {
 			if r[i] != r[i-k] {
@@ -418,9 +411,90 @@ func repeatedUnit(s string) bool {
 	return false
 }
 
+// distinct counts the different characters.
+func distinct(r []rune) int {
+	seen := map[rune]bool{}
+	for _, c := range r {
+		seen[c] = true
+	}
+	return len(seen)
+}
+
+// runCovered is how many characters lie in a run of at least minRun characters that rise or fall by one in the code point
+// order, or step along a keyboard row in either direction. A character in two runs counts once.
+func runCovered(r []rune) int {
+	in := make([]bool, len(r))
+	mark := func(pos func(rune) (int, bool)) {
+		for _, dir := range []int{1, -1} {
+			start := 0
+			for i := 1; i <= len(r); i++ {
+				ok := false
+				if i < len(r) {
+					a, oka := pos(r[i-1])
+					b, okb := pos(r[i])
+					ok = oka && okb && b-a == dir
+				}
+				if ok {
+					continue
+				}
+				if i-start >= minRun {
+					for j := start; j < i; j++ {
+						in[j] = true
+					}
+				}
+				start = i
+			}
+		}
+	}
+	mark(func(c rune) (int, bool) { return int(c), true })
+	for _, row := range keyboardRows {
+		idx := map[rune]int{}
+		for i, c := range []rune(row) {
+			idx[c] = i
+		}
+		mark(func(c rune) (int, bool) { i, ok := idx[c]; return i, ok })
+	}
+	n := 0
+	for _, v := range in {
+		if v {
+			n++
+		}
+	}
+	return n
+}
+
+// weakByStructure says the folded password has too little in it to be a secret: fewer than minDistinct different
+// characters, one unit of at most maxPeriod characters repeated, or runs (see runCovered) that make up more than half of it.
+func weakByStructure(f string) bool {
+	r := []rune(f)
+	return distinct(r) < minDistinct || repeatedUnit(r) || 2*runCovered(r) > len(r)
+}
+
+// commonPadded says the folded password is an entry of the list of common passwords, or a base word of one, with digits or
+// symbols around it, or one of them repeated ("password1234", "!!passwordpassword").
+func commonPadded(f string) bool {
+	if commonSet[f] {
+		return true
+	}
+	core := letterCore(f)
+	if core == "" {
+		return false
+	}
+	for unit := range commonBase {
+		if core == unit {
+			return true
+		}
+		if n := len(unit); len(core) > n && len(core)%n == 0 && strings.Repeat(unit, len(core)/n) == core {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckPassword applies the rules of NIST SP 800-63B as the design states them: NFKC-normalised, at
 // least MinLen (12 to 64) and at most 128 characters, no composition rules and no expiry; refused
-// if it is on the embedded list of common passwords, or contains the username or the host name.
+// if it is on the embedded deny list of common passwords (alone, padded with digits or symbols, or repeated), if it is weak by
+// structure (weakByStructure), or if it contains the username or the host name.
 func CheckPassword(pw string, r PasswordRules) error {
 	min := r.MinLen
 	if min == 0 {
@@ -440,12 +514,12 @@ func CheckPassword(pw string, r PasswordRules) error {
 		return &PasswordError{Code: PwTooLong}
 	}
 	f := folder.String(n)
-	set := common()
-	if r.List != nil {
-		set = r.List.set
-	}
-	if set[f] || repeatedUnit(f) {
+	common()
+	if commonPadded(f) {
 		return &PasswordError{Code: PwCommon}
+	}
+	if weakByStructure(f) {
+		return &PasswordError{Code: PwWeak}
 	}
 	if u := fold(r.Username); len(u) >= minContained && strings.Contains(f, u) {
 		return &PasswordError{Code: PwContainsUsername}

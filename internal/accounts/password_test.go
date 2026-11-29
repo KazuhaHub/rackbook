@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -239,12 +238,12 @@ func TestPasswordRules(t *testing.T) {
 		{"twelve characters", "twelve chars", rules, ""},
 		{"no composition rules: lower case words only", "correcthorsebatterystaple", rules, ""},
 		{"no composition rules: no digit, no capital, no symbol", "just some plain words", rules, ""},
-		{"characters, not bytes", strings.Repeat("é", 12), PasswordRules{}, PwCommon}, // 12 characters, but one unit repeated
+		{"characters, not bytes", strings.Repeat("é", 12), PasswordRules{}, PwWeak}, // 12 characters, but one unit repeated
 		{"characters, not bytes (varied)", "éàüöçñßøåæœž", PasswordRules{}, ""},
 		{"U+FDFA is one character, not eighteen", "\ufdfa", PasswordRules{}, PwTooShort},
 		{"U+FDFA twelve times is 216 characters once folded", strings.Repeat("\ufdfa", 12), PasswordRules{}, PwTooLong},
 		{"U+FDFA among varied characters counts as one", "\ufdfa" + "abcdefghij", PasswordRules{}, PwTooShort},
-		{"128 characters", strings.Repeat("xk2q", 32), PasswordRules{}, PwCommon}, // long enough, but a repeated unit
+		{"128 characters", strings.Repeat("xk2q", 32), PasswordRules{}, PwWeak}, // long enough, but a repeated unit
 		{"128 varied characters", long(128), PasswordRules{}, ""},
 		{"129 characters", long(129), PasswordRules{}, PwTooLong},
 		{"NFKC: eleven full-width characters are eleven", "ｐａｓｓｗｏｒｄ１２３", PasswordRules{}, PwTooShort},
@@ -252,8 +251,8 @@ func TestPasswordRules(t *testing.T) {
 		{"common, any case", "PassWord123456", PasswordRules{}, PwCommon},
 		{"common: a keyboard walk", "1q2w3e4r5t6y", PasswordRules{}, PwCommon},
 		{"common: full-width form folds first", "ｐａｓｓｗｏｒｄ１２３４５６", PasswordRules{}, PwCommon},
-		{"one character repeated", "aaaaaaaaaaaa", PasswordRules{}, PwCommon},
-		{"a short unit repeated", "xyzxyzxyzxyz", PasswordRules{}, PwCommon},
+		{"one character repeated", "aaaaaaaaaaaa", PasswordRules{}, PwWeak},
+		{"a short unit repeated", "xyzxyzxyzxyz", PasswordRules{}, PwWeak},
 		{"contains the username", "my-alice-is-here-1", rules, PwContainsUsername},
 		{"contains the username, any case", "MY-ALICE-IS-HERE-1", rules, PwContainsUsername},
 		{"a short username is not looked for", "xx-has-an-a-in-it-1", PasswordRules{Username: "a"}, ""},
@@ -278,6 +277,101 @@ func TestPasswordRules(t *testing.T) {
 	}
 }
 
+// The strength rules (design-local-accounts.md, 4.2): each with passwords it refuses and passwords it accepts.
+func TestPasswordStrengthRules(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pw     string
+		want   string
+		reason string
+	}{
+		// fewer than 5 distinct characters
+		{"four distinct characters", "aabbccddaabbccddaabbccdd", PwWeak, "4 distinct"},
+		{"three distinct characters", "abcabcbacbbacabc", PwWeak, "3 distinct"},
+		{"five distinct characters is enough for this rule", "abcdeabdecaebdcbadec", "", "5 distinct"},
+		{"Chinese, four distinct characters", "你好你好好你你好好你你好", PwWeak, "4 distinct"},
+		// one short unit repeated (period 1 to 4)
+		{"period 1", "zzzzzzzzzzzz", PwWeak, ""},
+		{"period 2", "ababababababab", PwWeak, ""},
+		{"period 3, last unit cut short", "abcabcabcabca", PwWeak, ""},
+		{"period 4", "k7!qk7!qk7!qk7!q", PwWeak, ""},
+		{"period 4 in Chinese", "你好世界你好世界你好世界", PwWeak, ""},
+		{"period 4 with upper case folded", "XyZwxYzWXyzwxYzW", PwWeak, ""},
+		{"period 5 is not a short unit", "k7!qZk7!qZk7!qZ", "", ""},
+		// runs
+		{"digits ascending", "123456789012", PwCommon, "on the list as well"},
+		{"digits ascending, not on the list", "345678901234", PwWeak, ""},
+		{"digits descending", "987654321098", PwWeak, ""},
+		{"letters ascending", "cdefghijklmn", PwWeak, ""},
+		{"letters descending", "yxwvutsrqpon", PwWeak, ""},
+		{"keyboard row", "ertyuiopasdf", PwWeak, ""},
+		{"keyboard row backwards", "lkjhgfdsa9x7", PwWeak, ""},
+		{"keyboard row, any case", "AsDfGhJkL;mn", PwWeak, ""},
+		{"azerty row", "azertyuiopqs", PwWeak, ""},
+		{"two runs side by side", "abcdef" + "uvwxyz", PwWeak, ""},
+		{"a run with a short tail", "cdefghijklmn" + "9", PwWeak, ""},
+		{"a run of seven in twelve", "abcdefg" + "x9m2q", PwWeak, "7 of 12 is more than half"},
+		{"a run of six in twelve is not most", "abcdef" + "x9m2q!", "", "6 of 12 is half"},
+		{"a run of three is not a run", "abc" + "x9m2q!z4w8", "", ""},
+		{"passphrase with a few runs", "my password is abcd, then wxyz and 1234 again", "", ""},
+		// deny list entry padded with digits or symbols, or repeated
+		{"entry plus digits", "password1234", PwCommon, ""},
+		{"entry plus symbols", "password!!!!", PwCommon, ""},
+		{"entry, any case, plus digits", "PassWord2024!!", PwCommon, ""},
+		{"digits before the entry", "2024password!!", PwCommon, ""},
+		{"entry repeated", "passwordpassword", PwCommon, ""},
+		{"entry repeated three times with a tail", "iloveyouiloveyouiloveyou99", PwCommon, ""},
+		{"entry in full-width form", "ｐａｓｓｗｏｒｄ！！！！", PwCommon, ""},
+		{"an entry inside a longer phrase is fine", "my password is not what it was", "", ""},
+		{"an entry plus a word is fine", "password-and-a-giraffe", "", ""},
+		// passphrases and other realistic secrets are accepted, with no composition rule
+		{"four plain words", "correct horse battery staple", "", ""},
+		{"plain lower case words, no separators", "mytrainleavesatseven", "", ""},
+		{"a sentence", "The cat sat on 3 warm mats.", "", ""},
+		{"random-looking", "x7Qm2vRt9LpZ", "", ""},
+		{"Chinese sentence", "今天天气很好我们去公园散步吧", "", ""},
+		{"Chinese, 10 characters are 30 bytes and too short", "春眠不觉晓处处闻啼鸟", PwTooShort, "10 characters"},
+		{"Chinese, exactly 12 characters", "春眠不觉晓处处闻啼鸟夜来", "", ""},
+		{"Chinese, 11 characters is too short", "春眠不觉晓处处闻啼鸟夜", PwTooShort, ""},
+		{"Japanese and Latin mixed", "猫と犬とtea時間ですよ", "", ""},
+		{"Greek", "καλημέραστονκόσμο", "", ""},
+		{"accented Latin", "Ça va très bien, merci", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := CheckPassword(c.pw, PasswordRules{})
+			got := ""
+			var pe *PasswordError
+			if errors.As(err, &pe) {
+				got = pe.Code
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Fatalf("code = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Characters are counted as characters (runes after NFKC), never as bytes, by every strength rule.
+func TestPasswordStrengthCountsCharactersNotBytes(t *testing.T) {
+	// 12 characters of 3 bytes each: a run, a repeat and a distinct count are all about characters
+	if err := CheckPassword("一二三四五六七八九十甲乙", PasswordRules{}); err != nil {
+		t.Fatalf("twelve varied characters: %v", err)
+	}
+	if got := distinct([]rune("你好世界你好世界")); got != 4 {
+		t.Fatalf("distinct = %d, want 4 (not the bytes)", got)
+	}
+	if !repeatedUnit([]rune("你好你好你好你好")) {
+		t.Fatal("a repeated unit of two Chinese characters is a unit")
+	}
+	// consecutive code points are a run in any script
+	if got := runCovered([]rune("αβγδεζηθικλμ")); got != 12 {
+		t.Fatalf("covered = %d", got)
+	}
+}
+
+// The deny list stays small: it is a list of the most common passwords, not a gate on its size.
 func TestCommonListShape(t *testing.T) {
 	set := common()
 	if len(set) < 200 {
@@ -290,6 +384,9 @@ func TestCommonListShape(t *testing.T) {
 	}
 	if !set["123456789012"] || !set["qwertyuiop12"] {
 		t.Fatal("expected entries are missing")
+	}
+	if !commonBase["password"] {
+		t.Fatal("the base word of an entry is missing")
 	}
 }
 
@@ -309,45 +406,5 @@ func TestStoredParametersAtTheCapAreAccepted(t *testing.T) {
 		if _, err := parsePHC(h); err != nil {
 			t.Errorf("%s: %v", h, err)
 		}
-	}
-}
-
-// piece4SignInBuilt says local sign-in exists (piece 4), so the guard test is active. The embedded list is still a short
-// stand-in, and what makes that safe is the runtime gate: while it has fewer than MinCommonPasswords entries, PasswordListReady is false
-// and the server answers 503 password_list_incomplete on every local sign-in and setup route and the command line refuses invite,
-// reset and recover. The test holds the gate and the list to each other, so that neither can change without the other.
-const piece4SignInBuilt = true
-
-func TestFullCommonPasswordListIsInPlaceBeforeSignIn(t *testing.T) {
-	if !piece4SignInBuilt {
-		t.Skip("local sign-in is not built")
-	}
-	n := len(common())
-	if n != EmbeddedCommonPasswords() {
-		t.Fatal("the count is not the list's")
-	}
-	// the gate agrees with the list, both ways
-	if want := n >= MinCommonPasswords; PasswordListReady() != want {
-		t.Fatalf("the list has %d entries and the gate says ready = %v: sign-in needs at least %d", n, PasswordListReady(), MinCommonPasswords)
-	}
-	if MinCommonPasswords != 10_000 {
-		t.Fatal("the floor of the list is 10 000 entries (design-local-accounts.md, 4.2)")
-	}
-	// an injected list is how tests get a larger one; it never replaces the embedded one by itself
-	if ListReady(nil) != PasswordListReady() {
-		t.Fatal("nil is the embedded list")
-	}
-	big := make([]string, MinCommonPasswords)
-	for i := range big {
-		big[i] = fmt.Sprintf("filler-password-%d", i)
-	}
-	if l := NewCommonList(big...); !ListReady(l) || l.Len() < MinCommonPasswords {
-		t.Fatal("a list of the size the gate asks for is ready")
-	}
-	if err := CheckPassword("filler-password-77", PasswordRules{List: NewCommonList(big...)}); err == nil {
-		t.Fatal("an injected entry must be refused")
-	}
-	if err := CheckPassword("filler-password-77", PasswordRules{}); err != nil {
-		t.Fatalf("the embedded list is the default: %v", err)
 	}
 }

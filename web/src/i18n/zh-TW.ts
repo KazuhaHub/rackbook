@@ -89,6 +89,7 @@ const messages = {
           too_short: '密碼太短。',
           too_long: '密碼太長。',
           common: '這個密碼太常見，請換一個。',
+          weak: '這個密碼太容易被猜到（例如重複的字元、連續的字元，或常見密碼加數字），請換一個。',
           contains_username: '密碼不能包含你的使用者名稱。',
           contains_host: '密碼不能包含本站的名稱。',
         } as Record<string, string>,

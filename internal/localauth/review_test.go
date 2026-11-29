@@ -822,42 +822,20 @@ func TestRefundDoesNothingOnceTheWindowHasRolledOver(t *testing.T) {
 	}
 }
 
-// ---- the gate of the list of common passwords (design 4.2)
+// ---- no gate on the list of common passwords (design 4.2, decision of 2026-11-28)
 
-func TestLocalSignInIsClosedWhileTheListOfCommonPasswordsIsIncomplete(t *testing.T) {
-	e := newEnv(t, envOpts{mutate: func(o *Options) { o.CommonList = nil }}) // the embedded list: a short stand-in
-	if e.svc.Ready() {
-		t.Fatalf("the embedded list has %d entries: the gate must be closed", accounts.EmbeddedCommonPasswords())
-	}
+func TestLocalEndpointsAreNotClosedByTheListOfCommonPasswords(t *testing.T) {
+	e := newEnv(t, envOpts{})
 	b := e.browser(addrA)
 	for _, p := range []string{"/auth/local/login", "/auth/local/attempt", "/auth/local/reauth", "/auth/local/setup/open", "/auth/local/setup/totp", "/auth/local/setup/passkey", "/auth/local/setup/finish"} {
 		r := b.post(p, `{}`)
-		if r.Status != 503 || r.code() != "password_list_incomplete" {
+		if r.Status == 503 || r.code() == "password_list_incomplete" {
 			t.Errorf("%s: %d %s", p, r.Status, r.Body)
 		}
 	}
-	// the account commands refuse too: nobody is invited or reset (or recovered) into a sign-in that is closed
+	// the account commands open accounts with the embedded list alone
 	env := e.svc.AdminEnv()
-	for _, req := range []AdminRequest{{Cmd: "invite", Username: "dana"}, {Cmd: "reset", Username: "dana", Scope: "all"}, {Cmd: "recover", Username: "dana"}} {
-		req.Operator = "ops"
-		if r := env.Do(req); r.OK || r.Code != "password_list_incomplete" || !strings.Contains(r.Error, "common passwords") {
-			t.Errorf("%s: %+v", req.Cmd, r)
-		}
-	}
-	if e.account("dana") != nil {
-		t.Fatal("an account was made while sign-in is closed")
-	}
-	// the commands that only restrict stay open: a deployment must always be able to disable or end sessions
-	e.addAccount("bob")
-	for _, cmd := range []string{"end-sessions", "unlock", "disable"} {
-		if r := env.Do(AdminRequest{Cmd: cmd, Username: "bob", Operator: "ops"}); !r.OK {
-			t.Errorf("%s: %+v", cmd, r)
-		}
-	}
-	// the pages are only documents: they are served, and say nothing of an account
-	// with the list in place everything opens
-	open := newEnv(t, envOpts{})
-	if !open.svc.Ready() {
-		t.Fatal("a list of the size the gate asks for opens it")
+	if r := env.Do(AdminRequest{Cmd: "invite", Username: "dana", Operator: "ops"}); !r.OK {
+		t.Errorf("invite: %+v", r)
 	}
 }
