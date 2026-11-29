@@ -366,6 +366,91 @@ or, with `write.mode: pr`, a pull request. Design: `docs/design-audit.md`, secti
 | 403 | `read_only`, `forbidden`, `cross_site` | the gates above |
 | 503 | `config_error`, `repo_dirty`, `repo_diverged`, `pull_request_unavailable` | the write path, as for records |
 
+## Sign-in & security (`/api/admin/signin`)
+
+The page of the console where administrators change how people sign in (design:
+`docs/design-local-accounts.md`, section 9). It edits the non-secret `auth.*` keys of `rackbook.yml` as one commit through the
+normal write path, like the role editor (`yamledit`: comments, key order and layout stay; the `Edited-by` and `Edited-via`
+trailers; the audit `commit` event; or, with `write.mode: pr`, a pull request), and the two secrets, which are write-only and
+stored in `<state-dir>/secrets.enc`, never in Git. Who may reach it: an administrator signed in on the console. An API token, an
+OAuth or MCPHub access token, a viewer, an editor and an auditor who is not an administrator get `403 forbidden`. `POST` is subject
+to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in `--read-only` mode; the preview works there).
+
+- `GET /api/admin/signin` → `{version, loads, problem?, file, settings, defaults, bounds, writeMode, readOnly, authMode,
+  auditAvailable, trustedIssuers, oidcWarning, has_captcha_secret, has_oidc_client_secret, secrets, local, sso, pins, banners}`.
+  `settings` are the values in force (every default filled in), shaped like the keys of `rackbook.yml` under `auth`:
+  `login: {mode, sso_only}`, `local: {passwordless, password_min_length, invite_ttl, reset_ttl, reauth_window}`,
+  `captcha: {enabled, provider, site_key, login, links, trigger, threshold}`, `throttle: {max, window}`, `lock: {enabled, duration,
+  scope}`, `nist_cap`, `twofa_limits: {totp_per_day, passkey_path_per_hour}` and `oidc: {issuer, client_id, scopes, identity_claim,
+  identity, name_claim, label, allowed_tenants}` (`identity` is `claim` or `subject`). Durations are `90m`, `24h`, `72h`. `defaults`
+  has the same shape, `bounds` maps a key (`throttle.max`) to `{min, max}` (durations in seconds). `version` is a hash of `settings`
+  (not of the file: an unrelated change of `rackbook.yml` leaves it as it was). `loads` is false when the latest `rackbook.yml` does not
+  load: the settings are then those of the last good file and nothing can be saved. **Secrets**: only `has_captcha_secret` and
+  `has_oidc_client_secret` (whether one is in use) and `secrets: {available, captcha: {source, editable, bound}, oidc: {...}}`;
+  `source` is `env` (set by the deployment: no *Change*, no *Clear*), `console` or `none`; `available` is false without the state key
+  and `--state-dir` (a secret can then only come from the environment); `bound` (the client secret) says the stored one belongs to the
+  issuer and client id now in force. A secret value is in no answer. `local: {available, adminExists}` (the account store is open;
+  an active local administrator with a password and a second factor exists). `sso: {configured, active, problem?, source?}`
+  (`problem`: `oidc_secret_binding`, `oidc_pin_mismatch`, `oidc_secret_missing` or `oidc_invalid`; `active` means configured and enabled,
+  never "healthy"). `pins: {pinned, issuer?, clientId?, issuerValue?, clientIdValue?}`: `RACKBOOK_OIDC_ISSUER` and
+  `RACKBOOK_OIDC_CLIENT_ID`, which fix the provider (the console does not edit them). `trustedIssuers` lists
+  `auth.mcp.trusted_issuers` (`issuer`, `alias`, `kind`, `audience`, `introspection`), read-only. `banners` are `[{code, kind}]`:
+  the `settings_problem` codes that hold now (`sso_only_without_local_admin`, `oidc_secret_binding`, `oidc_pin_mismatch`),
+  `captcha_outage` and `audit_unavailable`.
+- `GET /api/admin/signin/banners` → `{banners}`: the same list, for the banner the console shows to administrators.
+- `POST /api/admin/signin/preview` `{version, settings?, secrets?, message?}` → `200 {version, changed, file, diff, subject, changes:
+  [{path, area, from, to}], areas, notes: [{code, message}], secrets: [{name, action}], repoints, fingerprint, pullRequest, readOnly,
+  refusal?}`. `settings` may leave keys out (they keep their value). `secrets` is `{set: {captcha_secret?, oidc_client_secret?},
+  clear: [name]}`: a blank value keeps what is stored (design 9.3: "empty means keep"), `clear` removes. `diff` is the unified diff
+  of `rackbook.yml` that saving would make, `changes` the keys that change (none of them holds a secret), `areas` the audit areas
+  (`security`, `captcha`, `lockout`, `sso`), `notes` the warnings that are not refusals (`sso_sessions_end`: everyone signed in through
+  SSO will be signed out, `sso_untested`, `identity_claim`), `repoints` whether the issuer, client id or identity claim change,
+  `fingerprint` names the SSO settings for the test sign-in, `secrets` what the save does with secrets (names only). A change a save
+  would refuse is answered `200` with `refusal: {code, message, field?, fields?}` so that the page can show everything.
+- `POST /api/admin/signin` `{version, settings?, secrets?, message?}` → `200 {changed, commit, pullRequest, subject, file, version,
+  settings, secrets, has_captcha_secret, has_oidc_client_secret}`; in pull request mode `{changed, pullRequest: true, pullRequestUrl,
+  ...}` and nothing changes until it is merged. Needs a recent authentication of a local account (`403 reauth_required`). Order: the CAPTCHA
+  secret, then `rackbook.yml`, then the client secret, bound to the issuer and client id the file now holds (removing single sign-on
+  takes it with it). Events: `settings_changed` once per area, after the commit (`identity`, `method`, `addr`, `area`, `detail`: `auth.<key>: old → new`;
+  none for a pull request: it is not in force until merged, and the pull that brings it writes the event with `cause: config`),
+  `settings_secret_set` and `settings_secret_cleared` (`detail: ["name:captcha_secret"]`). Refusals, each with `error` and `message`:
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `bad_request` | an unknown key, a secret that is too long or has control characters, `version` missing, invalid JSON |
+| 409 | `conflict` | the settings changed since `version`; `current: {version, settings}` |
+| 409 | `config_degraded` | the latest `rackbook.yml` does not load (`problem`) |
+| 403 | `reauth_required` | a local session whose last full authentication is older than `auth.local.reauth_window` (`reauth`: the page) |
+| 422 | `invalid_settings` | a value outside its bounds or not one of the choices, a bad duration or site key, an issuer that is not https, one of issuer and client id without the other, or `rackbook.yml`'s loader refuses the result; `field`, `fields: [{field, message}]` |
+| 422 | `sso_only_no_local_admin` | `sso_only` turned on with no active local administrator who has a password and a second factor |
+| 422 | `no_local_admin` | `login.mode: local_only`, or single sign-on removed, with no local administrator |
+| 422 | `sso_test_required` | who may sign in through SSO changes (issuer, client id, claims, scopes, tenants), there is no local administrator, and no test sign-in with these settings has succeeded as an administrator |
+| 422 | `captcha_secret_required` | a token provider enabled (or its secret cleared) with no secret in use |
+| 422 | `oidc_secret_required` | the issuer or client id changed with no new client secret in the same save; or the client secret cleared while SSO is on; or SSO has none |
+| 422 | `pinned_by_deployment` | the issuer or client id changed while `RACKBOOK_OIDC_ISSUER` / `RACKBOOK_OIDC_CLIENT_ID` pin them |
+| 422 | `secret_from_environment` | a secret set or cleared that the environment provides |
+| 422 | `secrets_unavailable` | a secret set or cleared with no state key |
+| 422 | `pr_mode_repoint` | the issuer or client id changed in pull request mode |
+| 422 | `unknown_secret` | a secret name other than `captcha_secret` and `oidc_client_secret` |
+| 422 | `unsupported` | the layout of `rackbook.yml` cannot be edited in place (a flow list inside a flow mapping, an alias, a block scalar); `message` names it |
+| 422 | `secret_detected` | the secret scan blocks a value |
+| 503 | `audit_unavailable` | the audit log cannot be written; with `committed: true` when the settings were saved and only their event is missing |
+| 403 | `read_only`, `forbidden`, `cross_site` | the gates above |
+| 503 | `config_error`, `repo_dirty`, `repo_diverged`, `pull_request_unavailable` | the write path, as for records |
+
+- `POST /api/admin/signin/sso/test` `{settings?: {oidc}, secret?}` → `200 {id, url, fingerprint, expires}`. Prepares a **test sign-in**
+  of the SSO settings as the page has them, saved or not; the browser then goes to `url` (`/auth/oidc/test/start?id=<id>`), signs in at the
+  provider, and comes back to the console at `/admin/signin/sso?sso_test=<id>`. Needs a recent authentication. `secret` is the client secret
+  typed for the test; without it the secret in use is taken, but only when the issuer and client id are the ones it is for (a secret is never
+  sent to another provider): `422 oidc_secret_required`. `422 invalid_settings` for settings that cannot be a provider, `429` for more than
+  eight tests at once. A test lives ten minutes, in memory.
+- `GET /api/admin/signin/sso/test/{id}` → `{id, state: "pending"|"ok"|"failed", reason?, identity?, name?, role?, admin, fingerprint,
+  expires}`. Only the administrator who made the test can read it (`404` for anyone else). `reason`: `session` (not signed in as the
+  same administrator), `idp_unavailable`, `idp_error` (the provider or the exchange refused), `claims`, `tenant`. The test ends in this
+  result and never in a session: it issues no cookie, writes no `login` event and changes nothing live, whether it succeeds or fails.
+- `GET /auth/oidc/test/start?id=<id>` — the browser's way into a test; it redirects to the provider only for the signed-in administrator who
+  made the test, and back to the console with the reason otherwise (`error=expired` for an unknown or finished test).
+
 ## Login (`--auth oidc`)
 
 Only with the built-in login (see the README and design-v0.2.md section 2).
@@ -453,7 +538,7 @@ Public endpoints (no session):
     ends every session of the account and clears the cookie), `401 login_required` without a local session.
   - **`403 reauth_required`** `{"error", "message", "reauth": "/auth/local/reauth?return=<path>"}` is what a local session whose
     last full authentication is older than `auth.local.reauth_window` (default 10 minutes) gets from `POST /api/admin/tokens`,
-    `POST /api/admin/roles` and `POST /api/oauth/consent` with `approve: true` (the consent request is not used up). The console goes
+    `POST /api/admin/roles`, `POST /api/admin/signin`, `POST /api/admin/signin/sso/test` and `POST /api/oauth/consent` with `approve: true` (the consent request is not used up). The console goes
     to `reauth` and comes back to `return`.
 - `GET /branding/logo`, `GET /branding/favicon` — the images of `branding.logo` and
   `branding.favicon` (also public; GET and HEAD only). They carry the exact

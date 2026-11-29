@@ -1,8 +1,9 @@
 # Local accounts beside SSO, and sign-in security settings
 
 Status: design. Decided by the owner on 2026-11-22, reviewed six times, then restructured the same day to follow
-the owner's own products, Passwall-Sub-Panel (PSP) and StockAnalysisPrediction-Report-Portal (RP). Pieces 2, 3 and 4 of
-section 13 are built (the audit and state foundations, the local identity, and local sign-in and setup, all 2026-11-28); the rest is not. Builds on [design-audit.md](design-audit.md) (the audit log, phase 2a) and
+the owner's own products, Passwall-Sub-Panel (PSP) and StockAnalysisPrediction-Report-Portal (RP). Pieces 2 to 6 of
+section 13 are built (the audit and state foundations, the local identity, local sign-in and setup, the CAPTCHA and the Sign-in &
+security page, all 2026-11-28 to 2026-11-29); piece 7 is not. Builds on [design-audit.md](design-audit.md) (the audit log, phase 2a) and
 [design-v0.2.md](design-v0.2.md) (the built-in login). Section 14 records the owner's last answers; nothing is
 open.
 
@@ -1181,7 +1182,8 @@ Each ships with a demo in three languages before merge.
    first brought `github.com/mojocn/base64Captcha` and its image libraries into `go.sum`; with authcore#44 it does not (see "As built,
    piece 5"). **Built (2026-11-28): see "As built, piece 5".**
 6. **The Sign-in & security page:** the Security and SSO tabs, `yamledit` commits with diff preview, secrets with
-   `has_*` and *Change*/*Clear*, the environment override, the OIDC test sign-in, `settings_changed`.
+   `has_*` and *Change*/*Clear*, the environment override, the OIDC test sign-in, `settings_changed`. **Built (2026-11-29): see
+   "As built, piece 6".**
 7. **My account, re-authentication and Users administration**, with revocation and `pending_revocations`.
 
 Piece 1 can ship on its own. The others are in order; piece 6 needs phase 2a's `yamledit` commit path.
@@ -1605,6 +1607,73 @@ vulnerability is reachable. The one module-level advisory left, GO-2026-5932 in 
 piece; its fix is not in a release yet.
 
 ---
+
+### As built, piece 6 (2026-11-29): the Sign-in & security page
+
+**Built.**
+
+- **The page** (`web/src/pages/SignInSecurity.tsx`, `/admin/signin` and `/admin/signin/sso`, in the admin menu), in zh-CN, zh-TW and en-US, laid out for
+  375 px, with a demo of every state in the mock (`MOCK_SIGNIN=<flags>`, listed in `web/dev/mockSignIn.ts`). Security tab: login mode and `sso_only`,
+  local accounts, the CAPTCHA (with the image warning of 8.5 whenever the image provider is chosen, and the outage banner), the throttle (with the
+  NAT note), the lock (with a warning for each scope), the NIST cap and the 2FA limits. SSO tab: the fields of 9.4, the client secret, the risk text,
+  **Test sign-in**, and the outside issuers read-only with the warning of 2.3. Saving shows the diff of `rackbook.yml` and the keys that change first;
+  conflicts, a degraded config, pull request mode, read-only mode, refusals and re-authentication are handled as on the role editor's page.
+- **`internal/signinedit`** plans a change as `internal/rolesedit` does: `Build` returns the new text of the file, its diff, the keys that change
+  (`Change`: path, area, old, new) and a `Refusal` when a save would be refused; `Apply` writes it. The new `yamledit.SetPaths` sets scalars at dotted
+  paths (in place in a block or a one-line flow mapping, a missing key at the end of its mapping, a missing mapping with its keys) and keeps every
+  other byte; `SetStringList` does the lists. The result is parsed with `rackbook.yml`'s own loader and must say what was asked. The version is a hash of
+  the settings. `internal/api/signin_admin.go` is the API (docs/api.md), `cmd/rackbook/signin_backend.go` gives it the account store, `secrets.enc` and the login.
+- **Secrets** (9.3) go through `accounts.Secrets.Apply`, one audited change each, with the issuer and client id the client secret is bound to. The
+  order of a save is the CAPTCHA secret, `rackbook.yml`, then the client secret. `GET` says only `has_captcha_secret`, `has_oidc_client_secret`, where
+  the secret in use comes from and whether the console may change it; the tests grep the API answers, the server's log, every file of the state
+  directory (`secrets.enc` is ciphertext), the audit log and `rackbook.yml` for the values.
+- **`serve` uses them.** `login.Service` reads `auth.oidc` from the current `rackbook.yml` on every use (`sso.go`) and takes the client secret from the
+  environment (`RACKBOOK_OIDC_CLIENT_SECRET`, which now needs `RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID`; the start refuses a `rackbook.yml`
+  that differs, and `gitstore.Options.ConfigCheck` refuses a pulled one like a config that does not load) or from `secrets.enc` for the issuer and
+  client id it is bound to; the provider is built again when the issuer, client id, scopes or secret change; `localauth` asks `SSOFunc` each time.
+  The CAPTCHA secret and provider were already read per request: the page's switch takes effect at once (tested through `POST /auth/local/attempt`).
+- **Sessions of a changed provider end:** `readSession` compares the issuer, client id and identity claim the cookie carries with the current ones.
+- **Test sign-in** (`login/ssotrial.go`): the same authorization-code flow and redirect URI with a provider built from the unsaved settings, bound to the
+  administrator who started it; it ends in a result (`Trial`) and never in a session. A save that changes who may sign in through SSO with no local
+  administrator needs a test that succeeded, as an administrator, with settings of the same fingerprint (`config.OIDC.Fingerprint`).
+- **Audit.** `settings_changed` once per area after the commit (`RecordSync`), `settings_secret_set` and `settings_secret_cleared`, `settings_problem`
+  (`oidc_secret_binding`, `oidc_pin_mismatch` from `login.Service.PollSSO`; `sso_only_without_local_admin` as before). `signinedit.Watcher` writes
+  `settings_changed` with `cause: config` (and the commit) for a change that a pull brought in, including `trusted_issuers`.
+- **Banners:** `GET /api/admin/signin/banners` lists the `settings_problem` codes that hold, the CAPTCHA outage (`Service.CaptchaOutage()`) and an audit log that
+  cannot be written; the page shows them on both tabs and the layout shows them to administrators.
+
+**Where it differs from, or fills in, the text above:**
+
+- **No `ssog` field in the cookie.** The session already carries the issuer, the client id and the identity claim (`Iss`, `Cli`, `Clm`), which is what the
+  generation of 6 hashes; `readSession` compares the three. A cookie that lacks `Cli` or `Clm` is compared on the issuer alone, as before.
+- **`RACKBOOK_OIDC_CLIENT_SECRET` needs both pins** (9.3), so existing deployments that set only the secret stop at start with a message that names the two values
+  to add. A `rackbook.yml` with no `auth.oidc` while the pins are set differs from them and is refused.
+- **A server with local accounts starts without a client secret** (it used to refuse): single sign-on is then "not configured" (2.1), with a warning at start and
+  `sso.problem` on the page. Without a state key the environment secret is still required.
+- **No "provider switched off" setting.** 9.2 has no key for it; single sign-on is removed by clearing the issuer and client id (the stored secret goes with them),
+  which the file's loader refuses while `auth.mode: oidc` is in the file (the page says so).
+- **Refusals the design leaves open, chosen conservatively:** `no_local_admin` for `login.mode: local_only` and for removing SSO with no local administrator
+  (nobody who signs in through SSO could); `sso_test_required` (above); `pr_mode_repoint` (a pull request is not in force until it is merged, and the client secret
+  is bound to the provider in force); `oidc_secret_required` also when SSO would have no secret, or the secret is cleared while SSO is on; `captcha_secret_required`
+  also when the secret of a provider in use is cleared; `secrets_unavailable` without the state key. A pull request still sets a secret at once (the CAPTCHA
+  secret is harmless until the file enables it, and the client secret is for the provider in force).
+- **`settings_changed` is written after the commit**, not before, because a commit cannot be audited first; the page checks that the log is writable before it starts
+  and, if the line cannot be written after, answers `503 audit_unavailable` with `committed: true`. A pull request writes none when it is opened; the pull that brings it in
+  writes it with `cause: config`, at the next poll (every five seconds): changes within one interval are one event, and changes made while the server was stopped are
+  not reported (the settings at start are the baseline). A deployment with no audit log can still edit the file.
+- **`settings_problem` banners and events cover the three codes of 10 only.** That SSO is off because the secret is missing or `auth.oidc` is invalid shows as
+  `sso.problem` (`oidc_secret_missing`, `oidc_invalid`) on the SSO tab and in the log, with no event.
+- **The test sign-in writes no event** (10 lists none), keeps its provider and secret in memory for ten minutes (at most eight at once), and drops them when it ends.
+  The administrator must be signed in as the one who started it, on this browser.
+- **Re-authentication** gates the save, the test sign-in and nothing else (the preview and the reads are free): only local accounts are asked, a person from single
+  sign-on re-authenticates at the provider (6).
+- **Outside issuers** (`auth.mcp.trusted_issuers`) are listed read-only with the warning of 2.3; the console does not edit them (a list of mappings with many optional
+  fields, and `yamledit` cannot start an empty list). A change by a pull is recorded under the area `trusted_issuers`.
+- **Passwordless** is shown, read-only, as "not built yet" (the loader refuses anything but `off`).
+- **The offline and online account commands** still decide the `sso_only` guard from "SSO is configured" (`ssoConfigured(cfg)`), which is stricter than "enabled".
+
+**Not done:** editing the outside issuers in the console; running the test sign-in against a real provider (Entra, Keycloak): the tests use a local fake provider on
+127.0.0.1, and no real provider key was used anywhere; the CSP sources of 5 were not run against a live CAPTCHA widget (as in piece 5).
 
 ## 14. Decisions on the last open points (2026-11-22)
 
