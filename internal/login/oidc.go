@@ -250,12 +250,6 @@ func (s *Service) identityFromSubject(claims map[string]json.RawMessage, str fun
 		OIDCClaim: "sub", OIDCTenant: roles.FoldASCII(strings.TrimSpace(tid))}, tid, ov, nil
 }
 
-// identityFromClaims decodes the verified ID token's claims with an explicit
-// schema: the identity and name claims must be JSON strings.
-func (s *Service) identityFromClaims(a *authoidc.Assertion) (*auth.Identity, string, overage, error) {
-	return s.identityFromClaimsWith(a, s.oidcSettings())
-}
-
 // identityFromClaimsWith is identityFromClaims under the given OIDC settings: the settings in force, or those of a test
 // sign-in that has not been saved.
 func (s *Service) identityFromClaimsWith(a *authoidc.Assertion, oc config.OIDC) (*auth.Identity, string, overage, error) {
