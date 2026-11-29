@@ -97,7 +97,7 @@ func (s *Service) reauth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// the reserved slot: a person who is signed in must not be queued behind a flood of guesses
-	ok, _, _, err := s.hasher.VerifyTimed(ctx, accounts.ClassPriority, in.Password, acct.Password)
+	ok, _, err := s.hasher.Verify(ctx, accounts.ClassPriority, in.Password, acct.Password)
 	if err != nil {
 		s.busy(w, f, err)
 		return

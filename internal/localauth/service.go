@@ -102,7 +102,9 @@ type Service struct {
 	degraded  atomic.Bool
 	probeMu   sync.Mutex
 	nextProbe time.Time
-	guard     *acctGuard
+	guard     *acctGuard // the reservations of the attempts in flight: held for a moment, never across a write
+	wguard    *acctGuard // the account's after-answer writes: held across them, and taken by no step before an answer
+	goodNets  netSet     // the networks that have had a successful sign-in: the reserved slot is theirs (classFor)
 	revMu     sync.Mutex
 	revoker   Revoker
 
@@ -142,7 +144,14 @@ func New(o Options) (*Service, error) {
 	s.spent, s.imgBudget = newSpentSet(s.now), newImageBudget(s.now)
 	s.siteverifySlots = make(chan struct{}, maxSiteverifyInFlight)
 	s.capFailed = newAggregator("captcha_failed", func(e audit.Event) { s.o.Audit.Record(e) })
-	s.guard = newAcctGuard()
+	s.guard, s.wguard = newAcctGuard(), newAcctGuard()
+	o.Store.Peek(func(st *accounts.State) { // the networks the accounts already know
+		for _, a := range st.Accounts {
+			for _, g := range a.GoodBuckets {
+				s.goodNets.Add(g.Bucket, g.Last)
+			}
+		}
+	})
 	if s.pk, err = newPasskeyKit(s.base, o.Store, o.Key, s.sealer, s.now, s.spent); err != nil {
 		return nil, err
 	}
@@ -365,11 +374,46 @@ func normalise(name string) string {
 	return name
 }
 
-func (s *Service) classFor(a *accounts.Account, bucket string) accounts.Class {
-	if a != nil && inGoodBuckets(a, bucket, s.now()) {
+// classFor is the slot class of a hash for a network. It is decided from the network alone, before and whatever the name is: a network
+// that has had a successful sign-in (goodNets) may use the reserved slot, for an unknown name as for an account, so that when the general
+// slots are full the answers of the two are the same. It changes only on a success.
+func (s *Service) classFor(bucket string) accounts.Class {
+	if s.goodNets.Has(bucket, s.now()) {
 		return accounts.ClassPriority
 	}
 	return accounts.ClassNormal
+}
+
+// netSet is the set of networks that have had a successful sign-in, with the time of the last, kept for goodBucketAge. Nothing but a
+// success adds to it, so nobody can put a network in by guessing; it is seeded at start from the good_buckets the accounts hold.
+type netSet struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}
+
+const maxGoodNets = 100_000
+
+func (n *netSet) Has(bucket string, now time.Time) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	t, ok := n.m[bucket]
+	return ok && now.Sub(t) < goodBucketAge
+}
+
+func (n *netSet) Add(bucket string, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.m == nil {
+		n.m = map[string]time.Time{}
+	}
+	if _, ok := n.m[bucket]; !ok && len(n.m) >= maxGoodNets {
+		for k, t := range n.m { // the oldest quarter goes, which only a long-lived server with this many networks ever needs
+			if now.Sub(t) >= goodBucketAge || len(n.m) >= maxGoodNets {
+				delete(n.m, k)
+			}
+		}
+	}
+	n.m[bucket] = now
 }
 
 const goodBucketAge = 30 * 24 * time.Hour

@@ -202,7 +202,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	f.reason = reason
 	if reason != "" {
-		if err := s.deadEnd(ctx, bucket, s.classFor(acct, bucket)); err != nil {
+		if err := s.deadEnd(ctx, bucket, s.classFor(bucket)); err != nil {
 			s.busy(w, f, err)
 			return
 		}
@@ -216,13 +216,14 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. the password, in a slot, and then the second factor
-	ok, rehash, _, err := s.hasher.VerifyTimed(ctx, s.classFor(acct, bucket), in.Password, acct.Password)
+	ok, rehash, err := s.hasher.Verify(ctx, s.classFor(bucket), in.Password, acct.Password)
 	if err != nil {
 		s.busy(w, f, err)
 		return
 	}
 	s.hashed.Add(1)
 	factor := ""
+	var totpStep int64 // the step of a code that checked out: recorded in the success write, where it must be newer than the last used
 	// Under sso_only an account that is not an administrator never has its second factor checked for real, whether its password was
 	// right or wrong. What an administrator's wrong code costs (the writer, the code against the account's secret) is done for them
 	// all the same, and its result dropped (ProbeTOTP: no step is stored, no counter moves), so that a right password of a non-administrator
@@ -254,8 +255,10 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		if res, held = s.reserveTOTP(name, res, set); !held {
 			f.reason = "totp_locked" // the limit was spent while this attempt waited: no code is checked
 			s.store.ProbeTOTP(name, in.Code, now)
-		} else if s.store.UseTOTP(name, in.Code, now, nil) == nil {
-			factor = "totp"
+		} else if step, err := s.store.CheckTOTP(name, in.Code, now); err == nil {
+			// checked against the committed state, with no lock a write holds; the step is recorded, and a replay refused, in the
+			// success write below, atomically with it
+			factor, totpStep = "totp", step
 		} else {
 			f.codeWrong, f.reason = true, "bad_credentials"
 		}
@@ -294,13 +297,27 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		if a.State == accounts.StateRestricted || a.State == accounts.StatePasskeyOnly {
 			a.State = accounts.StateActive
 		}
+		if factor == "totp" {
+			if a.TOTP == nil || totpStep <= a.TOTP.LastStep {
+				return errTOTPReplay // the code was used between the check and this write: refused, as a code that fails is
+			}
+			a.TOTP.LastStep = totpStep
+		}
 		a.LastLogin = &accounts.Seen{Time: now.UTC(), Addr: addr}
 		withGoodBucket(a, bucket, now)
 		return nil
 	}); err != nil {
+		if errors.Is(err, errTOTPReplay) {
+			f.codeWrong, f.reason = true, "bad_credentials"
+			s.answerFailed(w, ssoOnly)
+			finished = true
+			s.afterFailure(f, set, tk, res)
+			return
+		}
 		s.counterError(w, f, err)
 		return
 	}
+	s.goodNets.Add(bucket, now)
 	s.tables.Refund(tk)
 	res.release()
 	finished = true
@@ -338,6 +355,9 @@ func (s *Service) mayCommit(a *accounts.Account, viaPasskey bool, bucket string,
 }
 
 var errNotLive = errors.New("the account cannot sign in")
+
+// errTOTPReplay: the code checked out against the committed state, and its step was used before this write landed.
+var errTOTPReplay = errors.New("the code was used meanwhile")
 
 func (s *Service) isAdmin(name string) bool { return s.o.IsAdmin != nil && s.o.IsAdmin(name) }
 
@@ -380,7 +400,7 @@ func (s *Service) cannotSignIn(a *accounts.Account, in signInRequest, passkeyOK 
 // how fast other hashes are running, so load that an attacker shapes cannot separate a dead end from a wrong password (docs/
 // design-local-accounts.md, 8.6). When no slot frees in the queue time the answer is the 503 busy that a real check gives too.
 func (s *Service) deadEnd(ctx context.Context, bucket string, class accounts.Class) error {
-	if _, err := s.hasher.DummyTimed(ctx, class, "rackbook dummy password"); err != nil {
+	if err := s.hasher.Dummy(ctx, class, "rackbook dummy password"); err != nil {
 		return err
 	}
 	s.hashed.Add(1)
@@ -474,20 +494,26 @@ func (s *Service) settleFailure(f facts, set config.SignInSettings, tk ticket, r
 		ident = "local:" + f.name
 	}
 	full := s.refused.Note(now, f.bucket, f.addr, ident, f.reason)
-	if f.acct == nil {
-		if full {
-			s.o.Audit.Record(s.refusalEvent(f))
-		}
-		return nil
-	}
-	defer s.guard.lock(f.name)()
-	defer res.releaseLocked()
+	// the write lock of the account, which no step before an answer takes (the reservation stripe is only held for a moment, never across
+	// the write), so that the next request does not wait for this write: that would show by its time that the account exists
+	defer s.wguard.lock(f.name)()
+	defer res.release() // after the write has landed: for that moment a place may be counted twice (the stored count and the place), which is the safe way
 	cur := s.store.Lookup(f.name)
 	live := cur != nil && (cur.Live() || f.proof && cur.State == accounts.StateResetPending)
 	touches := live && (f.passwordWrong || f.codeWrong || tk.AccountLock() || f.reauth)
 	if !touches {
+		// Every refusal does the same work after its answer: a write of the account store, with the audit line when it is the first of its
+		// account in the network this minute. For a refusal that counts against nothing (an unknown name, an account that cannot sign in, a
+		// non-administrator's right password under sso_only) the write changes nothing; it is the same encryption, file write and fsync, taken
+		// under the same lock, as the write of a wrong password. Work done after an answer only for the accounts that exist would be seen by
+		// whatever else the machine is doing (another request's hash, on a loaded one), and would tell the two apart (8.8).
+		var ev *audit.Event
 		if full {
-			s.o.Audit.Record(s.refusalEvent(f))
+			p := s.refusalEvent(f)
+			ev = &p
+		}
+		if err := s.store.Counter(ev, func(*accounts.State) error { return nil }); err != nil {
+			s.degrade(err)
 		}
 		return nil
 	}

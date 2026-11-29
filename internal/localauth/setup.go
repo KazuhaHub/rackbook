@@ -400,7 +400,7 @@ func (s *Service) setupFinish(w http.ResponseWriter, r *http.Request) {
 			proofFailed(false)
 			return
 		}
-		ok, _, _, err := s.hasher.VerifyTimed(ctx, cls, in.CurrentPassword, a.Password)
+		ok, _, err := s.hasher.Verify(ctx, cls, in.CurrentPassword, a.Password)
 		if err != nil {
 			s.busy(w, f, err)
 			return
@@ -546,7 +546,9 @@ func (s *Service) signedInAfterSetup(w http.ResponseWriter, r *http.Request, f f
 		x.LastLogin = &accounts.Seen{Time: now.UTC(), Addr: f.addr}
 		withGoodBucket(x, f.bucket, now)
 		return nil
-	}); err != nil {
+	}); err == nil {
+		s.goodNets.Add(f.bucket, now)
+	} else {
 		// the setup is done and audited; only the sign-in could not be written: ask the person to sign in
 		s.log.Error("the login after setup could not be written", "err", err)
 		reply(w, http.StatusOK, map[string]any{"ok": true, "signedIn": false, "reason": "sign_in"})
