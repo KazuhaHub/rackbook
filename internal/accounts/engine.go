@@ -88,7 +88,9 @@ type engineConfig[D doc] struct {
 	// Hook is called after each step of a change (see commit); an error stops the writer
 	// as a crash would. Tests only.
 	Hook func(step string) error
-	New  func() D
+	// SlowWrite holds the writer longer in every counter write (tests: a slow disk).
+	SlowWrite time.Duration
+	New       func() D
 	// OnSet is called with the meta of every document that becomes current.
 	OnSet func(Meta)
 }
@@ -684,6 +686,9 @@ func (e *engine[D]) counter(ev *audit.Event, fn func(D) error, check func(cur, n
 	}
 	if err := writeFile(e.path(""), data); err != nil {
 		return err
+	}
+	if e.c.SlowWrite > 0 {
+		time.Sleep(e.c.SlowWrite)
 	}
 	e.setCur(next)
 	return nil

@@ -25,6 +25,9 @@ type Options struct {
 	Pin    *Pin
 	Now    func() time.Time
 	Logger *slog.Logger
+	// SlowWrite makes every counter write hold the writer this much longer, as a slow disk would. Tests only (the timing of what is read
+	// while a write is in progress): production leaves it zero.
+	SlowWrite time.Duration
 
 	hook func(step string) error // tests: crash points
 }
@@ -70,7 +73,7 @@ func newStore(o Options) (*Store, error) {
 	s := &Store{o: o, dir: dir}
 	s.eng = newEngine(engineConfig[*State]{
 		Dir: dir, Base: accountsFile, Purpose: statekey.PurposeAccounts, Marker: accountsMarker, Events: accountChangeEvents,
-		Key: o.Key, Log: o.Log, Now: o.Now, Logger: o.Logger, Hook: o.hook,
+		Key: o.Key, Log: o.Log, Now: o.Now, Logger: o.Logger, Hook: o.hook, SlowWrite: o.SlowWrite,
 		New: func() *State { return newState() },
 		OnSet: func(m Meta) {
 			if o.Pin != nil {
@@ -348,17 +351,29 @@ func (s *Store) UseTOTP(username, code string, now time.Time, ev *audit.Event) e
 
 var dummyTOTPSecret = make([]byte, 20)
 
-// ProbeTOTP takes the writer lock and checks a code against the account's secret (a dummy one when there is none), and
-// writes nothing: the work UseTOTP does for a code that fails, for the sign-in that must not tell a wrong password from a
-// right one by how long it holds the writer (5.6, 8.6).
-func (s *Store) ProbeTOTP(username, code string, now time.Time) {
-	s.eng.wmu.Lock()
-	defer s.eng.wmu.Unlock()
-	secret, last := dummyTOTPSecret, int64(0)
+// CheckTOTP checks a code against the account's secret as committed (a dummy secret when there is none, which never passes) and writes
+// nothing. It takes no lock a write holds: it reads the committed state under the read lock, which a write takes only to swap the state
+// in, never across its audit line or its fsync, so that a sign-in that checks a code before its answer never waits for another
+// attempt's write after its own (design-local-accounts.md, 8.6). The step it returns is what the caller records, in the same counter write
+// that records the sign-in, where it must be newer than the last one used: the check of the used step is atomic with its write there.
+func (s *Store) CheckTOTP(username, code string, now time.Time) (step int64, err error) {
+	secret, last, real := dummyTOTPSecret, int64(0), false
+	s.eng.mu.RLock()
 	if a := s.eng.cur.Accounts[username]; a != nil && a.TOTP != nil {
-		secret, last = a.TOTP.Secret, a.TOTP.LastStep
+		secret, last, real = a.TOTP.Secret, a.TOTP.LastStep, true
 	}
-	_, _ = VerifyTOTP(secret, code, now, last)
+	s.eng.mu.RUnlock()
+	step, err = VerifyTOTP(secret, code, now, last)
+	if err == nil && !real {
+		return 0, ErrBadCode
+	}
+	return step, err
+}
+
+// ProbeTOTP is CheckTOTP with the result dropped: the work a code check is, for the sign-in refusals that must not tell by their time whether
+// there was a code to check (5.6, 8.6, 8.8). It takes no writer lock.
+func (s *Store) ProbeTOTP(username, code string, now time.Time) {
+	_, _ = s.CheckTOTP(username, code, now)
 }
 
 // ErrNotCounterOnly is returned by Counter when its callback changed anything but counters.

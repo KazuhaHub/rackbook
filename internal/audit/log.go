@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
@@ -49,6 +50,9 @@ type Log struct {
 	opts Options
 	log  *slog.Logger
 
+	// down says the log is in its failed state. It is kept beside failed so that Writable never takes mu, which a RecordSync holds across
+	// its fsync: the sign-in asks before every attempt, and must not wait for another attempt's audit line.
+	down      atomic.Bool
 	mu        sync.Mutex
 	seq       int64
 	hash      string // "sha256:<hex>" of the last line, "" before the first
@@ -157,6 +161,7 @@ func (l *Log) check() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.failed = failed
+	l.down.Store(failed != "")
 	l.setState(s)
 	fresh := s.report.fresh()
 	var serious []Problem
@@ -406,6 +411,7 @@ func (l *Log) append(e Event) error {
 	if werr != nil && f.Truncate(size) != nil {
 		// a partial line may be left: never glue another one onto it
 		l.failed = "a write failed and the partial line could not be removed: " + werr.Error()
+		l.down.Store(true)
 		l.status = Status{Problem: l.failed, FirstBrokenSeq: l.seq + 1}
 	}
 	cerr := l.closeFile(f)

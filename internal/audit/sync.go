@@ -147,7 +147,5 @@ func (l *Log) Writable() bool {
 	if l == nil {
 		return false
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.failed == ""
+	return !l.down.Load()
 }

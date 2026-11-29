@@ -236,3 +236,33 @@ func TestRetentionPinOutranksAnUnfinishedDelete(t *testing.T) {
 		t.Fatalf("the pin must outrank a delete that an earlier run did not finish: %v", left)
 	}
 }
+
+// Writable is what the sign-in asks before every attempt. It must not wait for a RecordSync that is in its fsync (the log's mutex is held
+// across it): that would make an attempt wait for another's audit line, and show by its time that the other wrote one.
+func TestWritableDoesNotWaitForTheLogsMutex(t *testing.T) {
+	l, err := Open(t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.mu.Lock() // a RecordSync in its fsync holds this
+	got := make(chan bool, 1)
+	go func() { got <- l.Writable() }()
+	select {
+	case ok := <-got:
+		if !ok {
+			t.Error("a healthy log is writable")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("Writable waited for the mutex that a write holds")
+	}
+	l.mu.Unlock()
+	// and it still says so when the log has failed
+	l.mu.Lock()
+	l.failed = "a write failed"
+	l.down.Store(true)
+	l.mu.Unlock()
+	if l.Writable() {
+		t.Error("a failed log is not writable")
+	}
+}
