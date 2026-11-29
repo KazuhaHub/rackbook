@@ -128,9 +128,9 @@ jobs:
         env:
           RACKBOOK_REQUIRE_SOPS: "1"
         run: make test-shard SHARD=${{ matrix.shard }} TESTFLAGS=-count=1
-      # The strict statistical test of the sleepers' timing cannot run under the race detector (the -race run has a light version of it), so
-      # it has a step of its own, in the job that holds internal/localauth. It fails the job; it is never skipped.
-      - name: timing of the sleepers (strict, no race detector)
+      # The strict statistical tests of the timing of the names that cannot sign in (three phases each) cannot run under the race detector (the
+      # -race run has light versions), so they have a step of their own, in the job that holds internal/localauth. It fails the job; it is never skipped.
+      - name: timing of dead-end names (strict, no race detector)
         if: ${{ matrix.shard == 3 }}
         run: make test-timing
 

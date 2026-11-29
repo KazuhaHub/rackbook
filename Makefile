@@ -82,12 +82,12 @@ test-shard:
 	  *) echo "SHARD must be 1, 2 or 3"; exit 2 ;; \
 	esac && echo go test -race $(TESTFLAGS) $$pkgs && go test -race $(TESTFLAGS) $$pkgs
 
-# The strict statistical check of the sleepers' timing (docs/design-local-accounts.md, 8.6). It must run WITHOUT the race detector, which
-# slows the populations unevenly and makes a statistical claim meaningless, so make test and make test-shard (both -race) skip it for a
-# light version of the same test; CI runs this target in the go-test job of shard 3 on every change to Go code (the job runs for every PR
+# The strict statistical checks of the timing of the names that cannot sign in, in three phases (docs/design-local-accounts.md, 8.6, 8.8). It must run WITHOUT the race detector, which
+# slows the populations unevenly and makes a statistical claim meaningless, so make test and make test-shard (both -race) run a
+# light version of the same tests; CI runs this target in the go-test job of shard 3 on every change to Go code (the job runs for every PR
 # that touches internal/localauth). About 15 s.
 test-timing:
-	go test -count=1 -run '^TestPastTheBudgetTimingFollowsARealCheck$$' -v ./internal/localauth
+	go test -count=1 -run '^(TestUnknownNameIsNotDistinguishableFromAWrongPassword|TestSSOOnlyNonAdminIsNotDistinguishableFromAnAdminsWrongCode)$$' -v ./internal/localauth
 
 # The console checks (CI job web-check); run npm --prefix web ci first.
 web-check:

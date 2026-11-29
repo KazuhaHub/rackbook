@@ -4,17 +4,14 @@ package localauth
 
 import "testing"
 
-// With the race detector every population runs several times slower and unevenly, so no statistical claim is made here (the strict test,
-// timing_strict_test.go, runs without it: make test-timing). This only checks that the sleepers run, that they draw from the ring of real
-// checks, and that they are of the same order as a real check.
-func TestPastTheBudgetTimingFollowsARealCheck(t *testing.T) {
-	r := measureTiming(t, 200)
-	mr, mg := median(r.pooled()), median(r.ghost)
-	t.Logf("light check under the race detector: real median %.3fms, sleepers %.3fms", mr/1e6, mg/1e6)
-	if got := r.e.svc.fromRing.Load(); got < 150 {
-		t.Fatalf("only %d of the 200 sleepers drew from the ring", got)
-	}
-	if mg < mr/3 || mg > mr*3 {
-		t.Fatalf("a sleeper takes %.3fms, a real check %.3fms: not of the same order", mg/1e6, mr/1e6)
-	}
+// Under the race detector every population runs several times slower and unevenly, so no statistical claim is made here (the strict tests,
+// timing_strict_test.go, run without it: make test-timing). These check what holds in any build: every request hashed exactly once (inside
+// unknownVsWrongPassword), every sso_only refusal is the same 403, and the populations are of the same order in all three phases.
+
+func TestUnknownNameIsNotDistinguishableFromAWrongPassword(t *testing.T) {
+	report(t, "unknown name vs wrong password", unknownVsWrongPassword(t, 80, 6, 8), false)
+}
+
+func TestSSOOnlyNonAdminIsNotDistinguishableFromAnAdminsWrongCode(t *testing.T) {
+	report(t, "sso_only, non-admin right password vs admin right password and wrong code", ssoOnlyRefusals(t, 80, 6, 8), false)
 }
