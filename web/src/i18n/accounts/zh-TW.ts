@@ -210,7 +210,7 @@ export default {
     },
     never: '從未',
     revocations: {
-      title: '撤銷待處理',
+      title: '撤銷待處理：',
       body: (tokens: number, grants: number, all: boolean) =>
         all ? `這個帳號的所有 API 權杖與應用程式連線都將被撤銷${tokens + grants ? `（已知 ${tokens} 個權杖與 ${grants} 個連線）` : ''}。` : `將撤銷 ${tokens} 個 API 權杖與 ${grants} 個應用程式連線。`,
       retry: '立即重試',

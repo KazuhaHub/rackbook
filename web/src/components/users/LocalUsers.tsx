@@ -267,25 +267,27 @@ function AccountItem({ a, v, busy, auditUp, onAction, onRetry }: { a: Row; v: Ac
   }
   return (
     <li className="min-w-0 space-y-2 px-4 py-3" data-testid={`account-${a.username}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <div className="min-w-0 flex-1 basis-48">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-[0.8125rem] break-all">{a.username}</span>
-            {a.self && <Badge variant="outline">{U.you}</Badge>}
+      <div className="flex items-start gap-x-3">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[0.8125rem] break-all">{a.username}</span>
+              {a.self && <Badge variant="outline">{U.you}</Badge>}
+            </div>
+            {a.name && <div className="text-xs break-words text-muted-foreground">{a.name}</div>}
           </div>
-          {a.name && <div className="text-xs break-words text-muted-foreground">{a.name}</div>}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant={stateVariant(a.state)}>{U.states[a.state] ?? a.state}</Badge>
-          {a.pending?.held && <Badge variant="outline">{U.flags.link_held}</Badge>}
-          {a.pending && !a.pending.issued && <Badge variant="outline">{U.flags.link_none}</Badge>}
-          {a.pending?.issued && a.pending.expired && <Badge variant="outline">{U.flags.link_expired}</Badge>}
-          {a.locked && a.lockedUntil && <Badge variant="destructive">{U.flags.locked(formatDateTime(a.lockedUntil))}</Badge>}
-          {a.totpLocked && <Badge variant="destructive">{U.flags.totp_locked}</Badge>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={stateVariant(a.state)}>{U.states[a.state] ?? a.state}</Badge>
+            {a.pending?.held && <Badge variant="outline">{U.flags.link_held}</Badge>}
+            {a.pending && !a.pending.issued && <Badge variant="outline">{U.flags.link_none}</Badge>}
+            {a.pending?.issued && a.pending.expired && <Badge variant="outline">{U.flags.link_expired}</Badge>}
+            {a.locked && a.lockedUntil && <Badge variant="destructive">{U.flags.locked(formatDateTime(a.lockedUntil))}</Badge>}
+            {a.totpLocked && <Badge variant="destructive">{U.flags.totp_locked}</Badge>}
+          </div>
         </div>
         {actions.length > 0 && (
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy || !auditUp} aria-label={U.actions.menu(a.username)} title={U.actions.menu(a.username)} />}>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0" disabled={busy || !auditUp} aria-label={U.actions.menu(a.username)} title={U.actions.menu(a.username)} />}>
               <Ellipsis />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -336,7 +338,7 @@ function AccountItem({ a, v, busy, auditUp, onAction, onRetry }: { a: Row; v: Ac
       {pend && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-muted/60 px-3 py-2 text-xs" data-testid="revocations">
           <span className="min-w-0 flex-1 basis-56">
-            <strong className="font-medium">{U.revocations.title}.</strong> {U.revocations.body(a.revocations.tokens.length, a.revocations.grants.length, !!a.revocations.all)} {U.revocations.blocked}
+            <strong className="font-medium">{U.revocations.title}</strong> {U.revocations.body(a.revocations.tokens.length, a.revocations.grants.length, !!a.revocations.all)} {U.revocations.blocked}
           </span>
           {v.revoker && (
             <Button variant="outline" size="sm" onClick={onRetry} disabled={busy || !auditUp}>

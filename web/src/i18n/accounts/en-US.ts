@@ -210,7 +210,7 @@ export default {
     },
     never: 'Never',
     revocations: {
-      title: 'Revocations pending',
+      title: 'Revocations pending.',
       body: (tokens: number, grants: number, all: boolean) =>
         all ? `Every API token and app connection of the account is to be revoked${tokens + grants ? ` (${tokens} tokens and ${grants} connections are known)` : ''}.` : `${tokens} API tokens and ${grants} app connections are to be revoked.`,
       retry: 'Retry now',

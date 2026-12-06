@@ -210,7 +210,7 @@ export default {
     },
     never: '从未',
     revocations: {
-      title: '撤销待处理',
+      title: '撤销待处理：',
       body: (tokens: number, grants: number, all: boolean) =>
         all ? `这个账号的所有 API 令牌和应用连接都将被撤销${tokens + grants ? `（已知 ${tokens} 个令牌和 ${grants} 个连接）` : ''}。` : `将撤销 ${tokens} 个 API 令牌和 ${grants} 个应用连接。`,
       retry: '立即重试',
