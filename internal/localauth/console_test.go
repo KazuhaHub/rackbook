@@ -4,7 +4,6 @@ package localauth
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -28,8 +27,6 @@ import (
 var aliceAdmin = accountview.Actor{Identity: "local:alice", Name: "Alice", Method: "local", Addr: "203.0.113.5"}
 var ssoAdmin = accountview.Actor{Identity: "root@example.com", Name: "Root", Method: "oidc", Addr: "203.0.113.6"}
 
-func code(res accountview.Result) string { return res.Code }
-
 func tokenOf(l *accountview.Link) string {
 	if l == nil {
 		return ""
@@ -48,7 +45,7 @@ func (e *env) signedIn(p *person) *browser {
 }
 
 // call runs a console method with the browser's cookies and takes back the cookies it set.
-func (e *env) call(b *browser, f func(w http.ResponseWriter, r *http.Request) error) (error, *httptest.ResponseRecorder) {
+func (e *env) call(b *browser, f func(w http.ResponseWriter, r *http.Request) error) (*httptest.ResponseRecorder, error) {
 	r := httptestRequest(b)
 	r.RemoteAddr = b.addr + ":4000"
 	w := httptest.NewRecorder()
@@ -60,7 +57,7 @@ func (e *env) call(b *browser, f func(w http.ResponseWriter, r *http.Request) er
 			b.cookies[c.Name] = c.Value
 		}
 	}
-	return err, w
+	return w, err
 }
 
 func (e *env) mine(b *browser, name string) (accountview.Mine, error) {
@@ -482,7 +479,7 @@ func TestChangingThePasswordEndsOtherSessionsAndKeepsThisOne(t *testing.T) {
 
 	// the rules: weak and common passwords are refused with the rule, nothing changes
 	for pw, rule := range map[string]string{"aaaaaaaaaaaaaaaa": "weak", "password1234": "common", "short": "too_short"} {
-		err, _ := e.call(here, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", pw) })
+		_, err := e.call(here, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", pw) })
 		var ae *accountview.Error
 		if !errors.As(err, &ae) || ae.Code != "password_rules" || ae.Extra["rule"] == nil {
 			t.Fatalf("%q: %v", pw, err)
@@ -496,7 +493,7 @@ func TestChangingThePasswordEndsOtherSessionsAndKeepsThisOne(t *testing.T) {
 	}
 
 	const next = "a fresh passphrase for the ledger 2026"
-	err, w := e.call(here, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", next) })
+	w, err := e.call(here, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", next) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +536,7 @@ func TestReplacingTheAuthenticatorAndTheLastFactorRule(t *testing.T) {
 	b := e.signedIn(alice)
 
 	// the last factor cannot go
-	err, _ := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemoveTOTP(w, r, "alice") })
+	_, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemoveTOTP(w, r, "alice") })
 	if errCode(err) != "last_factor" {
 		t.Fatalf("%v", err)
 	}
@@ -550,13 +547,13 @@ func TestReplacingTheAuthenticatorAndTheLastFactorRule(t *testing.T) {
 	}
 	sec, _ := decodeBase32(en.Secret)
 	e.clk.Advance(31 * time.Second)
-	err, _ = e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+	_, err = e.call(b, func(w http.ResponseWriter, r *http.Request) error {
 		return e.svc.FinishTOTP(w, r, "alice", en.Enrol, "000000")
 	})
 	if errCode(err) != "bad_code" {
 		t.Fatalf("a wrong code confirmed an authenticator: %v", err)
 	}
-	err, _ = e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+	_, err = e.call(b, func(w http.ResponseWriter, r *http.Request) error {
 		return e.svc.FinishTOTP(w, r, "alice", en.Enrol, accounts.TOTPCode(sec, accounts.TOTPStep(e.clk.Now())))
 	})
 	if err != nil {
@@ -569,7 +566,7 @@ func TestReplacingTheAuthenticatorAndTheLastFactorRule(t *testing.T) {
 		t.Fatal("the authenticator was not replaced")
 	}
 	// a token of another account's enrolment, or of nobody's, is no good
-	if err, _ := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
 		return e.svc.FinishTOTP(w, r, "alice", "junk", "123456")
 	}); errCode(err) != "bad_code" {
 		t.Fatalf("%v", err)
@@ -578,12 +575,12 @@ func TestReplacingTheAuthenticatorAndTheLastFactorRule(t *testing.T) {
 	if err := e.store.AddPasskey("alice", "", accounts.Passkey{ID: []byte("k1"), PublicKey: []byte("p"), UserHandle: []byte("h"), Name: "Key", Added: e.clk.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err, _ := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemoveTOTP(w, r, "alice") }); err != nil {
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemoveTOTP(w, r, "alice") }); err != nil {
 		t.Fatal(err)
 	}
 	// and the passkey is now the last
 	id := accounts.CredentialID([]byte("k1"))
-	if err, _ := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemovePasskey(w, r, "alice", id) }); errCode(err) != "last_factor" {
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemovePasskey(w, r, "alice", id) }); errCode(err) != "last_factor" {
 		t.Fatalf("%v", err)
 	}
 	if err := e.svc.RenamePasskey(httptestRequest(b), "alice", id, "Work key"); err != nil {
@@ -631,7 +628,7 @@ func TestSignOutEverywhereEndsEverySessionAndCanRevoke(t *testing.T) {
 	if len(m.Tokens) != 1 || m.Tokens[0] != "ci" || len(m.Grants) != 1 {
 		t.Fatalf("the list of what can be revoked: %+v %+v", m.Tokens, m.Grants)
 	}
-	err, w := e.call(here, func(w http.ResponseWriter, r *http.Request) error {
+	w, err := e.call(here, func(w http.ResponseWriter, r *http.Request) error {
 		out, err := e.svc.EndMySessions(w, r, "alice", true)
 		if err == nil && (out.Revoked == nil || out.Revoked.Tokens != 1 || out.Revoked.Grants != 1 || out.Revoked.Pending) {
 			t.Errorf("%+v", out.Revoked)
@@ -657,7 +654,7 @@ func TestSignOutEverywhereEndsEverySessionAndCanRevoke(t *testing.T) {
 	// without revoking, the tokens stay
 	again := e.signedIn(alice)
 	e.rev.own("alice", []string{"second"}, nil)
-	if err, _ := e.call(again, func(w http.ResponseWriter, r *http.Request) error {
+	if _, err := e.call(again, func(w http.ResponseWriter, r *http.Request) error {
 		_, err := e.svc.EndMySessions(w, r, "alice", false)
 		return err
 	}); err != nil {
@@ -722,5 +719,3 @@ func TestTheSignInPathDoesNotReachTheConsole(t *testing.T) {
 		}
 	}
 }
-
-var _ = context.Background

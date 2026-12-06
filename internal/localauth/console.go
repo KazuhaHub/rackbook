@@ -1,7 +1,6 @@
 package localauth
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,10 +21,6 @@ import (
 // AdminEnv.Do with the administrator as the actor of their audit events; the holder's own changes are the store's self changes
 // (accounts/self.go), and every one of them is a change of the one writer, audited before it is made. The HTTP layer (internal/api) decides
 // who may call what (an administrator, a person's session, a recent authentication) and sees this through accountview's shapes only.
-
-var _ interface {
-	AccountList(self string) accountview.List
-} = (*Service)(nil)
 
 func apiErr(status int, code, msg string) *accountview.Error {
 	return &accountview.Error{Status: status, Code: code, Message: msg}
@@ -519,6 +514,3 @@ func (s *Service) NoticesSeen(r *http.Request, username string, upTo time.Time) 
 	_, addr := s.where(r)
 	return mapErr(s.store.NoticesSeen(username, addr, upTo))
 }
-
-// RetryAll is for tests and the retry loop's owner: it carries out every pending revocation now.
-func (s *Service) RetryAll(ctx context.Context) error { return s.ApplyAllRevocations(ctx) }
