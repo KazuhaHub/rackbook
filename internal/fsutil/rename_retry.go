@@ -3,6 +3,7 @@ package fsutil
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 	"syscall"
@@ -74,6 +75,36 @@ func winLongPath(p string) string {
 		return `\\?\UNC\` + clean[2:]
 	}
 	return `\\?\` + clean
+}
+
+// flushFile is FlushFile, a variable so that the tests can replace it.
+var flushFile = FlushFile
+
+// FlushLogged flushes the file as FlushFile does and, if that still fails, logs it and goes on. It is for the flush that
+// follows a rename or a link that has already happened: the rename was done with write-through, so a flush that fails
+// (a scanner holding the file) must not turn a completed operation into an error, and never lead a caller to delete a file
+// that is in place.
+func FlushLogged(path string) {
+	if err := flushFile(path); err != nil {
+		slog.Warn("could not flush a file after it was put in place; it was written through when it was renamed", "file", path, "err", err)
+	}
+}
+
+// retryFlush runs flush and runs it again, within the bound of the rename, while it fails with a sharing or lock violation.
+func retryFlush(flush func() error, sleep func(time.Duration)) error {
+	delay := 5 * time.Millisecond
+	for i := 0; ; i++ {
+		err := flush()
+		if err == nil {
+			return nil
+		}
+		var en syscall.Errno
+		if i == maxRetries || !errors.As(err, &en) || (en != errorSharingViolation && en != errorLockViolation) {
+			return err
+		}
+		sleep(delay)
+		delay *= 2
+	}
 }
 
 // retrier moves a file and tries again, for a short time, over the failures that pass. The seams are what the tests use.

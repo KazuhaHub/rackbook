@@ -425,13 +425,13 @@ func (l *Log) appendAll(es []Event) error {
 	if err != nil {
 		return err
 	}
-	st, err := l.stat(f)
-	if err != nil {
+	if _, err := l.stat(f); err != nil {
 		f.Close()
-		return err // the size is unknown: write nothing, never truncate blindly
+		return err // the file cannot be inspected: write nothing, never truncate blindly
 	}
-	size := st.Size()
-	if _, err := f.Seek(0, io.SeekEnd); err != nil { // where a write goes when appendFlag is empty
+	// where a write goes when appendFlag is empty, and the size to cut back to: the end the seek found, not the one a Stat said
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
 		f.Close()
 		return err
 	}

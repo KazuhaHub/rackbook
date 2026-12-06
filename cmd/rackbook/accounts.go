@@ -315,10 +315,8 @@ func writeKeyFileDurably(path, content string) error {
 		os.Remove(path)
 		return err
 	}
-	if err := fsutil.FlushFile(path); err != nil {
-		os.Remove(path)
-		return err
-	}
+	// the link is in place: a flush that fails is logged and never a reason to delete the key
+	fsutil.FlushLogged(path)
 	return nil
 }
 

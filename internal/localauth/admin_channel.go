@@ -221,6 +221,7 @@ func (a *AdminServer) loop() {
 	for {
 		c, err := a.ln.Accept()
 		if err != nil {
+			a.log("admin channel: the accept loop ended (a closed listener is the normal end; any other reason means no further commands are served until the server restarts)", "err", err)
 			return
 		}
 		select {

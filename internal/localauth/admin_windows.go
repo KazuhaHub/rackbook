@@ -55,9 +55,10 @@ type pipeListener struct {
 	once  sync.Once
 	first bool
 
-	// the Accept in flight, if any: Close cancels its wait, and Accept closes the instance it waited on
-	accepting bool
-	acceptEnd chan struct{} // closed when that Accept returns
+	// The instance an Accept is waiting on, if any. Accept takes it out of next and owns it; Close cancels the wait while
+	// pending is still it, and Accept clears pending, under mu, before it closes or uses the handle, so a cancel is never
+	// made on a handle that has been closed (and whose value may be reused).
+	pending windows.Handle
 }
 
 func (l *pipeListener) create(first bool) (windows.Handle, error) {
@@ -116,7 +117,7 @@ type pipeAddr string
 func (pipeAddr) Network() string  { return "pipe" }
 func (a pipeAddr) String() string { return string(a) }
 
-// connect waits for a client on the instance h, and gives up when Close cancels the wait.
+// connect waits for a client on the instance h. The wait ends when a client comes or when Close cancels it.
 func connect(h windows.Handle) error {
 	ev, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
@@ -135,52 +136,63 @@ func connect(h windows.Handle) error {
 	return err
 }
 
+// Accept is called by one goroutine at a time.
 func (l *pipeListener) Accept() (net.Conn, error) {
 	l.mu.Lock()
 	h := l.next
-	if h == 0 || l.accepting {
-		l.mu.Unlock()
+	l.next = 0
+	l.mu.Unlock()
+	if h == 0 {
 		return nil, net.ErrClosed
 	}
-	l.accepting, l.acceptEnd = true, make(chan struct{})
-	end := l.acceptEnd
-	l.mu.Unlock()
-	finish := func() {
+	for {
+		// Closed is checked and pending is set in one step under mu: a Close that has closed done and then looks at pending
+		// either finds this wait or is seen here, and never leaves a wait that nothing cancels.
 		l.mu.Lock()
-		l.accepting = false
-		l.mu.Unlock()
-		close(end)
-	}
-	if err := connect(h); err != nil {
-		windows.CloseHandle(h)
-		l.mu.Lock()
-		l.next = 0
-		l.mu.Unlock()
-		finish()
 		select {
 		case <-l.done:
+			l.mu.Unlock()
+			windows.CloseHandle(h)
 			return nil, net.ErrClosed
 		default:
 		}
+		l.pending = h
+		l.mu.Unlock()
+		err := connect(h)
+		l.mu.Lock()
+		l.pending = 0
+		l.mu.Unlock()
+		if err == nil {
+			break
+		}
+		select {
+		case <-l.done:
+			windows.CloseHandle(h)
+			return nil, net.ErrClosed
+		default:
+		}
+		if errors.Is(err, windows.ERROR_NO_DATA) {
+			// a client connected and went away before it was accepted: free the instance and wait again
+			_ = windows.DisconnectNamedPipe(h)
+			continue
+		}
+		windows.CloseHandle(h)
 		return nil, err
 	}
 	next, err := l.create(false)
 	if err != nil {
-		windows.CloseHandle(h)
-		finish()
+		windows.CloseHandle(h) // l.next is already 0: nothing else refers to h
 		return nil, err
 	}
 	l.mu.Lock()
-	l.next = next
 	closed := false
 	select {
 	case <-l.done:
 		closed = true
-		l.next = 0
 	default:
+		l.next = next
 	}
 	l.mu.Unlock()
-	finish()
 	if closed {
 		windows.CloseHandle(next)
 	}
@@ -191,26 +203,26 @@ func (l *pipeListener) Close() error {
 	l.once.Do(func() {
 		close(l.done)
 		l.mu.Lock()
-		h, accepting, end := l.next, l.accepting, l.acceptEnd
-		if !accepting {
-			l.next = 0
-		}
+		idle, p := l.next, l.pending
+		l.next = 0
 		l.mu.Unlock()
-		switch {
-		case h == 0:
-		case !accepting:
-			windows.CloseHandle(h)
-		default:
-			// Accept owns the instance and closes it when its wait ends. A cancel that arrives before the wait has begun
-			// finds nothing to cancel, so it is repeated until Accept has returned.
-			for done := false; !done; {
-				_ = windows.CancelIoEx(h, nil)
-				select {
-				case <-end:
-					done = true
-				case <-time.After(10 * time.Millisecond):
-				}
+		if idle != 0 {
+			windows.CloseHandle(idle)
+		}
+		// An Accept is waiting on p. A cancel that arrives before its wait has begun finds nothing to cancel, so it is
+		// repeated, but only while p is still pending: once Accept has cleared it, the handle is Accept's, and may be
+		// closed any moment.
+		for p != 0 {
+			l.mu.Lock()
+			still := l.pending == p
+			if still {
+				_ = windows.CancelIoEx(p, nil)
 			}
+			l.mu.Unlock()
+			if !still {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
 	return nil
@@ -229,7 +241,7 @@ func dialAdmin(ctx context.Context, stateDir string) (net.Conn, error) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OVERLAPPED, 0)
+		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if err == nil {
 			return &pipeConn{f: os.NewFile(uintptr(h), name)}, nil
 		}

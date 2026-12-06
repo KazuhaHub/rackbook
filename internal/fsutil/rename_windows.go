@@ -51,7 +51,8 @@ func rename(oldpath, newpath string) error {
 		return err
 	}
 	if serr == nil && src.Mode().IsRegular() {
-		return FlushFile(newpath)
+		// the move is done and was written through: a flush that fails now is logged, not returned
+		FlushLogged(newpath)
 	}
 	return nil
 }

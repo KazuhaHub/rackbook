@@ -134,3 +134,43 @@ func TestRetryIsBounded(t *testing.T) {
 		t.Errorf("the error does not name the move and its cause: %#v", err)
 	}
 }
+
+func TestFlushRetriesOnSharingAndGivesUpAtTheBound(t *testing.T) {
+	var slept time.Duration
+	sleep := func(d time.Duration) { slept += d }
+	calls := 0
+	err := retryFlush(func() error {
+		calls++
+		if calls < 3 {
+			return fmt.Errorf("flush: %w", errorSharingViolation)
+		}
+		return nil
+	}, sleep)
+	if err != nil || calls != 3 {
+		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+	// access denied, or another error, is not retried here
+	for _, e := range []error{errorAccessDenied, syscall.Errno(2), errors.New("boom")} {
+		calls = 0
+		if err := retryFlush(func() error { calls++; return e }, sleep); err == nil || calls != 1 {
+			t.Errorf("%v: err=%v calls=%d", e, err, calls)
+		}
+	}
+	calls, slept = 0, 0
+	err = retryFlush(func() error { calls++; return errorLockViolation }, sleep)
+	if err == nil || calls != maxRetries+1 || slept > 160*time.Millisecond {
+		t.Fatalf("err=%v calls=%d slept=%v", err, calls, slept)
+	}
+}
+
+// A flush that fails after the file is in place is logged and is not an error, so no caller can undo what was done.
+func TestAFailedFlushAfterTheMoveIsNotAnError(t *testing.T) {
+	old := flushFile
+	t.Cleanup(func() { flushFile = old })
+	var got string
+	flushFile = func(p string) error { got = p; return errorSharingViolation }
+	FlushLogged("the-file") // no result to check: it cannot fail
+	if got != "the-file" {
+		t.Fatalf("the flush was not tried: %q", got)
+	}
+}
