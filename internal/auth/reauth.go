@@ -10,8 +10,9 @@ import (
 
 // Re-authentication (docs/design-local-accounts.md, 6): a sensitive action needs a person who fully authenticated recently.
 // The session service answers whether a request's session did (login.Service.RecentAuth); the window is
-// auth.local.reauth_window. Only local accounts are asked here: a person who signed in through single sign-on
-// re-authenticates at the provider, and every other credential is not a person's session.
+// auth.local.reauth_window. A local account is sent to the re-authentication page, a person who signed in through single
+// sign-on is sent through the provider (the last sign-in at the provider counts), and every other credential is not a
+// person's session and is never asked.
 
 type recentAuther interface {
 	RecentAuth(r *http.Request, window time.Duration) bool
@@ -20,15 +21,20 @@ type recentAuther interface {
 // ReauthPath is the page that asks a local account for its password and second factor again.
 const ReauthPath = "/auth/local/reauth"
 
+// OIDCReauthPath is where a person from single sign-on goes to sign in at the provider again.
+const OIDCReauthPath = "/auth/oidc/start"
+
 // NeedsReauth says id is a local account's session whose last full authentication is older than the window, so that the
 // sensitive action it asks for must wait for a re-authentication.
 func (a *Authenticator) NeedsReauth(r *http.Request, id *Identity) bool {
-	if id == nil || id.Method != MethodLocal {
+	if id == nil || (id.Method != MethodLocal && id.Method != MethodOIDC) {
 		return false
 	}
 	ra, ok := a.cfg.Sessions.(recentAuther)
 	if !ok {
-		return true // a local session that cannot say when it authenticated is not recent
+		// a local session that cannot say when it authenticated is not recent; a single sign-on identity whose session service cannot
+		// say (a deployment that vouches for people some other way) is not asked
+		return id.Method == MethodLocal
 	}
 	window := 10 * time.Minute
 	if a.cfg.Config != nil {
@@ -55,10 +61,14 @@ func (a *Authenticator) RequireRecentAuth(w http.ResponseWriter, r *http.Request
 			back = u.RequestURI()
 		}
 	}
+	path, msg := ReauthPath, "confirm it is you with your password and second factor, then try again"
+	if id.Method == MethodOIDC {
+		path, msg = OIDCReauthPath, "sign in again at your organisation's provider, then try again"
+	}
 	b, _ := json.Marshal(map[string]string{
 		"error":   "reauth_required",
-		"message": "confirm it is you with your password and second factor, then try again",
-		"reauth":  ReauthPath + "?return=" + url.QueryEscape(back),
+		"message": msg,
+		"reauth":  path + "?return=" + url.QueryEscape(back),
 	})
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")

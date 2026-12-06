@@ -20,6 +20,9 @@ type LocalGrant struct {
 	Name     string
 	// Factor is totp or passkey, the factor that was verified.
 	Factor string
+	// AuthAt, when set, is when the person last fully authenticated: a session issued again after the account renewed its session id
+	// (a new password, a changed factor) keeps the time of the authentication it replaces. Zero means now.
+	AuthAt time.Time
 }
 
 // LocalInfo is what a valid local session says about its holder.
@@ -28,6 +31,8 @@ type LocalInfo struct {
 	Name     string
 	// AuthAt is when the person last fully authenticated (sign-in or re-authentication).
 	AuthAt time.Time
+	// Issued is when this session was issued.
+	Issued time.Time
 	Factor string
 }
 
@@ -60,7 +65,11 @@ func (s *Service) IssueLocal(w http.ResponseWriter, r *http.Request, g LocalGran
 		return roles.None, ErrLocalSessionRefused
 	}
 	now := s.now()
-	sess := session{ID: id.ID, Name: g.Name, Method: auth.MethodLocal, Issued: now.Unix(), Seen: now.Unix(), Sid: sid, AuthAt: now.Unix(), Factor: g.Factor}
+	authAt := now
+	if !g.AuthAt.IsZero() && g.AuthAt.Before(now) {
+		authAt = g.AuthAt
+	}
+	sess := session{ID: id.ID, Name: g.Name, Method: auth.MethodLocal, Issued: now.Unix(), Seen: now.Unix(), Sid: sid, AuthAt: authAt.Unix(), Factor: g.Factor}
 	sent, _, _, err := s.setSession(w, sess)
 	if err != nil {
 		return roles.None, err
@@ -81,17 +90,23 @@ func (s *Service) LocalSession(r *http.Request) (LocalInfo, bool) {
 	if !ok {
 		return LocalInfo{}, false
 	}
-	return LocalInfo{Username: name, Name: sess.Name, AuthAt: time.Unix(sess.AuthAt, 0), Factor: sess.Factor}, true
+	return LocalInfo{Username: name, Name: sess.Name, AuthAt: time.Unix(sess.AuthAt, 0), Issued: time.Unix(sess.Issued, 0), Factor: sess.Factor}, true
 }
 
-// RecentAuth says the request's local session fully authenticated within window (design 6, re-authentication).
-// It is false for every other session and for a request with none.
+// RecentAuth says the request's session fully authenticated within window (design 6, re-authentication): a local session by its
+// last sign-in or re-authentication, a single sign-on session by its last sign-in at the provider. It is false for every other
+// session and for a request with none.
 func (s *Service) RecentAuth(r *http.Request, window time.Duration) bool {
-	info, ok := s.LocalSession(r)
-	if !ok || info.AuthAt.IsZero() {
+	var at time.Time
+	if info, ok := s.LocalSession(r); ok {
+		at = info.AuthAt
+	} else if sess, err := s.readSession(r); err == nil && sess.Method == auth.MethodOIDC && sess.OIDCAt != 0 {
+		at = time.Unix(sess.OIDCAt, 0)
+	}
+	if at.IsZero() {
 		return false
 	}
-	age := s.now().Sub(info.AuthAt)
+	age := s.now().Sub(at)
 	return age >= -time.Minute && age < window
 }
 

@@ -24,6 +24,10 @@ type AdminRequest struct {
 	Scope    string `json:"scope,omitempty"`
 	All      bool   `json:"all,omitempty"`
 	Operator string `json:"operator"`
+	// Actor, when set, is the administrator who runs the command from the console: the same operations run, with this actor in
+	// their audit events (method local or oidc, the administrator as identity) instead of the command line's operator. It is
+	// never read from the wire.
+	Actor *accounts.Actor `json:"-"`
 	// GrantAdmin (recover): also commit local:<username> to auth.roles.admin, online only.
 	GrantAdmin bool `json:"grant_admin,omitempty"`
 	// Secret is the CAPTCHA secret of captcha-secret-set. It crosses only the sealed admin channel (or stays in the offline
@@ -54,6 +58,16 @@ type AdminResponse struct {
 	Links []AdminLink `json:"links,omitempty"`
 	// Lines are what to tell the operator besides.
 	Lines []string `json:"lines,omitempty"`
+	// Revoked is how many API tokens and OAuth grants were revoked now, and RevokePending says some are still to be (they are retried
+	// every minute); the console words these, the command line prints Lines.
+	Revoked       *RevokedCount `json:"revoked,omitempty"`
+	RevokePending bool          `json:"revoke_pending,omitempty"`
+}
+
+// RevokedCount is the outcome of a revocation.
+type RevokedCount struct {
+	Tokens int `json:"tokens"`
+	Grants int `json:"grants"`
 }
 
 // AdminLink is a link for one account.
@@ -88,6 +102,9 @@ type AdminEnv struct {
 	EnvSecretSet func() bool
 	// LiveProvider is the CAPTCHA provider in force now (the running server's); nil = not known (the offline command line).
 	LiveProvider func() string
+	// ConsoleGuard is run, in addition to Guard, inside every disable, remove and reset an administrator makes on the console: it
+	// refuses what would leave nobody able to sign in as an administrator.
+	ConsoleGuard func(st *accounts.State, username string) error
 }
 
 func (e AdminEnv) now() time.Time {
@@ -114,6 +131,14 @@ func fail1(err error) AdminResponse {
 		r.Code = "last_local_admin"
 	case errors.Is(err, accounts.ErrBadState):
 		r.Code = "bad_state"
+	case errors.Is(err, accounts.ErrNotYourself):
+		r.Code = "not_yourself"
+	case errors.Is(err, accounts.ErrRevocations):
+		r.Code = "revocations_pending"
+	case errors.Is(err, accounts.ErrBadScope):
+		r.Code = "bad_scope"
+	case errors.Is(err, accounts.ErrBadName):
+		r.Code = "bad_name"
 	}
 	return r
 }
@@ -127,6 +152,13 @@ func (e AdminEnv) Do(req AdminRequest) AdminResponse {
 		return e.captchaSecret(req)
 	}
 	by := accounts.CLI(strings.TrimSpace(req.Operator))
+	console := req.Actor != nil
+	if console {
+		by = *req.Actor
+		if req.All {
+			return AdminResponse{Error: "every account at once is for the command line", Code: "cli_only"}
+		}
+	}
 	now := e.now()
 	user := normalise(req.Username)
 	if req.Cmd != "reset" && req.Cmd != "end-sessions" || !req.All {
@@ -134,9 +166,27 @@ func (e AdminEnv) Do(req AdminRequest) AdminResponse {
 			return fail1(errors.New("a username matches ^[a-z][a-z0-9._-]{0,31}$"))
 		}
 	}
+	if console && by.Identity == "local:"+user {
+		switch req.Cmd {
+		case "disable", "remove", "reset", "recover":
+			// 5.8, 5.9: not on yourself. A person who is locked out of their own account has the command line.
+			return fail1(accounts.ErrNotYourself)
+		}
+	}
 	check := accounts.Check(nil)
 	if e.Guard != nil {
 		check = func(st *accounts.State) error { return e.Guard(st, user) }
+	}
+	if console && e.ConsoleGuard != nil {
+		inner := check
+		check = func(st *accounts.State) error {
+			if inner != nil {
+				if err := inner(st); err != nil {
+					return err
+				}
+			}
+			return e.ConsoleGuard(st, user)
+		}
 	}
 	switch req.Cmd {
 	case "invite":
@@ -151,7 +201,11 @@ func (e AdminEnv) Do(req AdminRequest) AdminResponse {
 			scope = accounts.ScopeAll
 		}
 		if !req.All {
-			tok, err := e.Store.Reset(by, user, accounts.ResetOptions{Scope: scope, TTL: e.ResetTTL(), Revoke: e.revocation(user)}, now)
+			ro := accounts.ResetOptions{Scope: scope, TTL: e.ResetTTL(), Revoke: e.revocation(user)}
+			if console {
+				ro.Check = check
+			}
+			tok, err := e.Store.Reset(by, user, ro, now)
 			if err != nil {
 				return fail1(err)
 			}
@@ -204,7 +258,11 @@ func (e AdminEnv) Do(req AdminRequest) AdminResponse {
 		return out
 	case "end-sessions":
 		if !req.All {
-			if err := e.Store.EndSessions(by, user, "cli", now); err != nil {
+			reason := "cli"
+			if console {
+				reason = "admin"
+			}
+			if err := e.Store.EndSessions(by, user, reason, now); err != nil {
 				return fail1(err)
 			}
 			return AdminResponse{OK: true, Lines: []string{"the sessions of " + user + " ended"}}
@@ -327,10 +385,11 @@ func (e AdminEnv) resetLink(user, scope, tok string, now time.Time) AdminLink {
 func (s *Service) AdminEnv() AdminEnv {
 	return AdminEnv{
 		Store: s.store, BaseURL: s.base.String(),
-		InviteTTL: func() time.Duration { return s.settings().InviteTTL },
-		ResetTTL:  func() time.Duration { return s.settings().ResetTTL },
-		Guard:     s.lastAdminGuard,
-		Unlocked:  s.tables.ClearName,
+		InviteTTL:    func() time.Duration { return s.settings().InviteTTL },
+		ResetTTL:     func() time.Duration { return s.settings().ResetTTL },
+		Guard:        s.lastAdminGuard,
+		ConsoleGuard: s.consoleGuard,
+		Unlocked:     s.tables.ClearName,
 		GrantAdmin: func(username, operator string) error {
 			if s.o.GrantAdmin == nil {
 				return errors.New("not available")
@@ -352,6 +411,13 @@ func (s *Service) currentRevoker() Revoker {
 // lastAdminGuard refuses to disable or remove the last active local administrator while sso_only is on (5.9, 2.1).
 func (s *Service) lastAdminGuard(st *accounts.State, target string) error {
 	return LastAdminGuard(func() bool { return s.ssoOnly(s.settings()) }, s.o.IsAdmin)(st, target)
+}
+
+// consoleGuard is what an administrator on the console may not do (conservative, beyond 5.9): disable, remove or reset the last active
+// local administrator while local accounts are the only way in as an administrator, that is while sso_only is in force or single
+// sign-on is not available at all. With single sign-on available and sso_only off, administrators can still arrive through it.
+func (s *Service) consoleGuard(st *accounts.State, target string) error {
+	return LastAdminGuard(func() bool { return s.ssoOnly(s.settings()) || !s.sso() }, s.o.IsAdmin)(st, target)
 }
 
 // LastAdminGuard is the guard of 5.9: while ssoOnly says sso_only is in force, the last local administrator (an account that is
@@ -412,14 +478,21 @@ func (e AdminEnv) revocation(user string) accounts.Revocations {
 // background and nobody waits for it.
 func (e AdminEnv) revoke(by accounts.Actor, user string, out *AdminResponse) {
 	if e.Revoker == nil {
+		out.RevokePending = true
 		out.Lines = append(out.Lines, "the API tokens and app connections of "+user+" are recorded to be revoked: the server does it when it starts")
 		return
 	}
 	n, m, err := ApplyRevocations(context.Background(), e.Store, e.Revoker, by, user)
 	if err != nil {
+		out.RevokePending = true
 		out.Lines = append(out.Lines, fmt.Sprintf("revoking the API tokens and app connections of %s failed (%v): they stay pending and are retried every minute", user, err))
 		return
 	}
+	if out.Revoked == nil {
+		out.Revoked = &RevokedCount{}
+	}
+	out.Revoked.Tokens += n
+	out.Revoked.Grants += m
 	out.Lines = append(out.Lines, fmt.Sprintf("revoked %d API tokens and %d app connections of %s: refused from now on", n, m, user))
 	go func() { _ = RecordRevoked(context.Background(), e.Store, e.Revoker) }()
 }

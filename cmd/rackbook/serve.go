@@ -416,8 +416,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		signInWatch.Poll() // the settings as they are at start are the ones later changes are compared with
 		go runSignInWatch(ctx, signInWatch, loginSvc)
 	}
+	// local accounts' My account and Users screens: the sign-in service of local accounts is their backend (nil interface without it)
+	var accountsConsole api.AccountsBackend
+	if localSvc != nil {
+		accountsConsole = localSvc
+	}
 	handler := api.New(api.Options{
-		SignIn: signIn, SignInWatch: signInWatch, TrustedProxies: proxies,
+		Accounts: accountsConsole, SignIn: signIn, SignInWatch: signInWatch, TrustedProxies: proxies,
 		CaptchaSources: captchaSources,
 		Local:          roster, Store: store, Auth: authn, ReadOnly: readOnly, BaseURL: baseURL, Web: dist, Logger: logger, RestrictHost: mode == auth.ModeNone, Login: loginMount,
 		MCP:    mcpauth.Handler(mcpserver.Handler(mcpSrv, mode != auth.ModeNone || baseURL != "" || cfg.Auth.MCP.Enabled())),
