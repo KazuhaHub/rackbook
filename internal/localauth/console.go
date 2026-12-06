@@ -320,9 +320,10 @@ func (s *Service) selfInfo(r *http.Request, username string) (login.LocalInfo, e
 }
 
 // ref names the request's session for the writer, which refuses a change when the session was ended meanwhile.
-func (s *Service) ref(info login.LocalInfo) accounts.SessionRef {
+func (s *Service) ref(r *http.Request, info login.LocalInfo) accounts.SessionRef {
 	cap := s.settings().NISTCap
-	return accounts.SessionRef{SID: info.Sid, Issued: info.Issued, NISTCap: cap}
+	bucket, _ := s.where(r)
+	return accounts.SessionRef{SID: info.Sid, Issued: info.Issued, NISTCap: cap, Bucket: bucket}
 }
 
 // reissue gives the browser a session again after the account renewed its session id (a new password, a changed factor): every other
@@ -353,7 +354,7 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request, usernam
 	if err != nil {
 		return apiErr(http.StatusServiceUnavailable, "busy", msgBusy)
 	}
-	sid, err := s.store.ChangePassword(s.ref(info), username, addr, h)
+	sid, err := s.store.ChangePassword(s.ref(r, info), username, addr, h)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -395,7 +396,7 @@ func (s *Service) FinishTOTP(w http.ResponseWriter, r *http.Request, username, e
 		return apiErr(http.StatusUnprocessableEntity, "bad_code", "the code is not right")
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.SetTOTP(s.ref(info), username, addr, tf)
+	sid, err := s.store.SetTOTP(s.ref(r, info), username, addr, tf)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -409,7 +410,7 @@ func (s *Service) RemoveTOTP(w http.ResponseWriter, r *http.Request, username st
 		return err
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.RemoveTOTP(s.ref(info), username, addr)
+	sid, err := s.store.RemoveTOTP(s.ref(r, info), username, addr)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -452,7 +453,7 @@ func (s *Service) FinishPasskey(r *http.Request, username, ceremony string, cred
 	if err != nil {
 		return apiErr(http.StatusUnprocessableEntity, "passkey_failed", "the passkey could not be added")
 	}
-	return mapErr(s.store.AddPasskey(s.ref(info), username, addr, *pk))
+	return mapErr(s.store.AddPasskey(s.ref(r, info), username, addr, *pk))
 }
 
 // RenamePasskey gives one of the account's passkeys a new name.
@@ -466,7 +467,7 @@ func (s *Service) RenamePasskey(r *http.Request, username, id, name string) erro
 		return apiErr(http.StatusBadRequest, "bad_name", "a passkey needs a name")
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.RenamePasskey(s.ref(info), username, addr, id, name))
+	return mapErr(s.store.RenamePasskey(s.ref(r, info), username, addr, id, name))
 }
 
 // RemovePasskey removes one of the account's passkeys; the last second factor cannot be removed.
@@ -476,7 +477,7 @@ func (s *Service) RemovePasskey(w http.ResponseWriter, r *http.Request, username
 		return err
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.RemovePasskey(s.ref(info), username, addr, id)
+	sid, err := s.store.RemovePasskey(s.ref(r, info), username, addr, id)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -495,6 +496,7 @@ func (s *Service) EndMySessions(w http.ResponseWriter, r *http.Request, username
 	}
 	_, addr := s.where(r)
 	by := accounts.Self(username, a.Name, addr)
+	by.Bucket, _ = s.where(r)
 	now := s.now()
 	env := s.AdminEnv()
 	out := accountview.Ended{OK: true}
@@ -531,5 +533,5 @@ func (s *Service) NoticesSeen(r *http.Request, username string, upTo time.Time) 
 		upTo = s.now()
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.NoticesSeen(s.ref(info), username, addr, upTo))
+	return mapErr(s.store.NoticesSeen(s.ref(r, info), username, addr, upTo))
 }

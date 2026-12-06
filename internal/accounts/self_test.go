@@ -281,64 +281,111 @@ func TestThePasskeyOfAPasskeyOnlyAccountStays(t *testing.T) {
 	}
 }
 
-// A self change must not take the account's way in: a restricted account signs in only from a known network, so a new password, a changed
-// factor and the holder's own sign out everywhere keep them. An administrator's end of the sessions forgets them (4.2).
-func TestSelfChangesKeepTheKnownNetworksOfARestrictedAccount(t *testing.T) {
+// A self change keeps, of the known networks, only the one the holder is on, and only if it is already known: a restricted account can still
+// sign in from where the holder works, and a network that someone else (Mallory) made known stays known no longer than the holder's change.
+func TestSelfChangesKeepOnlyTheCurrentKnownNetwork(t *testing.T) {
 	e := newEnv(t)
 	s := e.mustOpen()
 	e.setupActive(s, "alice")
 	phc, _ := hashPassword("another long passphrase here")
+	const bob, mallory = "198.51.100.0", "192.0.2.0" // the holder's network, and the one an attacker signed in from
 	seed := func() {
 		if err := s.Counter(nil, func(st *State) error {
 			a := st.Accounts["alice"]
 			a.State = StateRestricted
-			a.GoodBuckets = []GoodBucket{{Bucket: "203.0.113.0", Last: e.clk.Now()}}
+			a.GoodBuckets = []GoodBucket{{Bucket: mallory, Last: e.clk.Now()}, {Bucket: bob, Last: e.clk.Now()}}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	kept := func(what string) {
+	only := func(what string, want ...string) {
 		t.Helper()
 		a := s.Snapshot().Accounts["alice"]
-		if len(a.GoodBuckets) != 1 || a.State != StateRestricted {
-			t.Fatalf("%s took the known networks or the state: %+v", what, a)
+		var got []string
+		for _, g := range a.GoodBuckets {
+			got = append(got, g.Bucket)
+		}
+		if len(got) != len(want) || (len(want) == 1 && got[0] != want[0]) || a.State != StateRestricted {
+			t.Fatalf("%s: known networks %v, want %v (state %s)", what, got, want, a.State)
 		}
 	}
+	ref := SessionRef{Bucket: bob}
 	seed()
-	if _, err := s.ChangePassword(SessionRef{}, "alice", "", phc); err != nil {
+	if _, err := s.ChangePassword(ref, "alice", "", phc); err != nil {
 		t.Fatal(err)
 	}
-	kept("a new password")
-	if err := s.AddPasskey(SessionRef{}, "alice", "", e.pk("k1", "Key")); err != nil {
+	only("a new password", bob) // Mallory's network is no longer known; Bob's is
+	if err := s.AddPasskey(ref, "alice", "", e.pk("k1", "Key")); err != nil {
 		t.Fatal(err)
 	}
+	seed()
 	sec, _ := NewTOTPSecret()
 	f, _ := NewTOTPFactor(sec, TOTPCode(sec, TOTPStep(e.clk.Now())), e.clk.Now())
-	if _, err := s.SetTOTP(SessionRef{}, "alice", "", f); err != nil {
+	if _, err := s.SetTOTP(ref, "alice", "", f); err != nil {
 		t.Fatal(err)
 	}
-	kept("a replaced authenticator")
-	if _, err := s.RemovePasskey(SessionRef{}, "alice", "", CredentialID([]byte("k1"))); err != nil {
+	only("a replaced authenticator", bob)
+	seed()
+	if _, err := s.RemoveTOTP(ref, "alice", ""); err != nil {
 		t.Fatal(err)
 	}
-	kept("a removed passkey")
-	if _, err := s.RemoveTOTP(SessionRef{}, "alice", ""); !errors.Is(err, ErrLastFactor) {
-		t.Fatalf("%v", err)
-	}
-	if err := s.EndSessions(Self("alice", "Alice", ""), "alice", "self", e.clk.Now()); err != nil {
+	only("a removed authenticator", bob)
+	seed()
+	self := Self("alice", "Alice", "")
+	self.Bucket = bob
+	if err := s.EndSessions(self, "alice", "self", e.clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	kept("sign out everywhere")
-	if err := s.EndSessionsRevoking(Self("alice", "Alice", ""), "alice", "self", Revocations{Tokens: []string{"ci"}}, e.clk.Now()); err != nil {
+	only("sign out everywhere", bob)
+	seed()
+	if err := s.EndSessionsRevoking(self, "alice", "self", Revocations{Tokens: []string{"ci"}}, e.clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	kept("sign out everywhere with revocations")
+	only("sign out everywhere with revocations", bob)
+	// a network that is not already known is never added: the holder on a new network ends up with none
+	seed()
+	if _, err := s.ChangePassword(SessionRef{Bucket: "203.0.113.0"}, "alice", "", phc); err != nil {
+		t.Fatal(err)
+	}
+	only("a change from a network that is not known")
+	// an administrator, the command line, and an administrator who passes the reason "self" forget every network
+	for name, by := range map[string]Actor{"admin": rootActor, "cli": CLI("op"), "admin saying self": func() Actor { a := rootActor; a.Bucket = bob; return a }()} {
+		seed()
+		if err := s.EndSessions(by, "alice", "self", e.clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+		only(name)
+	}
+	seed()
 	if err := s.EndSessions(rootActor, "alice", "admin", e.clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Snapshot().Accounts["alice"].GoodBuckets) != 0 {
-		t.Fatal("an administrator ending the sessions must forget the known networks")
+	only("an administrator's end of the sessions")
+}
+
+// A restricted account whose current network is not known keeps its last passkey: the passkey is the only way in from there.
+func TestTheLastPasskeyOfARestrictedAccountOnAnUnknownNetworkStays(t *testing.T) {
+	e := newEnv(t)
+	s := e.mustOpen()
+	e.setupActive(s, "alice")
+	if err := s.AddPasskey(SessionRef{}, "alice", "", e.pk("k1", "Key")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Counter(nil, func(st *State) error {
+		a := st.Accounts["alice"]
+		a.State = StateRestricted
+		a.GoodBuckets = []GoodBucket{{Bucket: "198.51.100.0", Last: e.clk.Now()}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := CredentialID([]byte("k1"))
+	if _, err := s.RemovePasskey(SessionRef{Bucket: "192.0.2.0"}, "alice", "", id); !errors.Is(err, ErrLastFactor) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := s.RemovePasskey(SessionRef{Bucket: "198.51.100.0"}, "alice", "", id); err != nil {
+		t.Fatalf("from a known network the authenticator signs the account in: %v", err)
 	}
 }
 

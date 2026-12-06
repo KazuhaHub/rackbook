@@ -44,6 +44,9 @@ type SessionRef struct {
 	// NISTCap is the cap in force (8.4), so that the rules below read the state the failures in memory lead to, as sign-in does, and
 	// not only the stored one that the next tick writes. 0 = the stored state.
 	NISTCap int
+	// Bucket is the network of the request (8.1). A change that ends the sessions keeps this network among the account's known ones, only if it is
+	// already known, and forgets every other.
+	Bucket string
 }
 
 // derived is the state of the account as sign-in sees it: the stored one moved forward by the failures in its cell.
@@ -100,10 +103,34 @@ func (s *Store) selfChange(ref SessionRef, username, addr, event, code string, d
 	return sid, err
 }
 
-// endSessions renews the session id and secret, as EndSessions does. The known networks stay: ending sessions is about cookies, and a self
-// change (a new password, a changed factor) must not take away the account's way in: a restricted account signs in only from a known
-// network (8.4), so forgetting them would lock the holder out once the session expires.
-func endSessions(a *Account) error {
+// keepOnly keeps, among the account's known networks, only bucket, and only if it is already known and fresh. It never adds one.
+func keepOnly(a *Account, bucket string, now time.Time) {
+	var keep []GoodBucket
+	for _, g := range a.GoodBuckets {
+		if bucket != "" && g.Bucket == bucket && now.Sub(g.Last) < goodNetworkAge {
+			keep = append(keep, g)
+		}
+	}
+	a.GoodBuckets = keep
+}
+
+// knows says the account knows bucket now.
+func (a *Account) knows(bucket string, now time.Time) bool {
+	for _, g := range a.GoodBuckets {
+		if bucket != "" && g.Bucket == bucket && now.Sub(g.Last) < goodNetworkAge {
+			return true
+		}
+	}
+	return false
+}
+
+// endSessions renews the session id and secret, as EndSessions does, and forgets the known networks except the one the holder is on, when
+// that one is already known (4.2). A restricted account signs in only from a known network (8.4), so the network the holder is working from
+// is kept and they can sign in again; every other is forgotten, because a network that stays known for thirty days would let whoever
+// last signed in from it push the account to passkey_only again after the holder changed their password (and the holder with only an
+// authenticator would be locked out). Nothing is ever added here.
+func endSessions(a *Account, bucket string, now time.Time) error {
+	keepOnly(a, bucket, now)
 	a.ReauthFailures = 0 // the sessions that failed re-authentications are gone: the count starts again (5.7)
 	a.ReauthEpoch++
 	return a.RenewSessions()
@@ -117,7 +144,7 @@ func (s *Store) ChangePassword(ref SessionRef, username, addr, phc string) (stri
 	}
 	return s.selfChange(ref, username, addr, "password_changed", "", nil, func(a *Account, _ *State) error {
 		a.Password = phc
-		return endSessions(a)
+		return endSessions(a, ref.Bucket, s.eng.c.Now())
 	})
 }
 
@@ -131,7 +158,7 @@ func (s *Store) SetTOTP(ref SessionRef, username, addr string, t *TOTP) (string,
 		replace := a.TOTP != nil
 		a.TOTP = t
 		if replace {
-			return endSessions(a)
+			return endSessions(a, ref.Bucket, s.eng.c.Now())
 		}
 		return nil
 	})
@@ -148,7 +175,7 @@ func (s *Store) RemoveTOTP(ref SessionRef, username, addr string) (string, error
 			return ErrLastFactor
 		}
 		a.TOTP = nil
-		return endSessions(a)
+		return endSessions(a, ref.Bucket, s.eng.c.Now())
 	})
 }
 
@@ -212,11 +239,16 @@ func (s *Store) RemovePasskey(ref SessionRef, username, addr, id string) (string
 		}
 		// a factor that exists is not a factor that works: in passkey_only (8.4) only a passkey signs the account in, so its last
 		// passkey stays whatever else the account holds
-		if s.derived(a, ref.NISTCap) == StatePasskeyOnly && len(a.Passkeys) == 1 {
+		eff := s.derived(a, ref.NISTCap)
+		if eff == StatePasskeyOnly && len(a.Passkeys) == 1 {
+			return ErrLastFactor
+		}
+		// a restricted account signs in with its password only from a known network: without this network known, its last passkey is the way in
+		if eff == StateRestricted && len(a.Passkeys) == 1 && !a.knows(ref.Bucket, s.eng.c.Now()) {
 			return ErrLastFactor
 		}
 		a.Passkeys = slices.Delete(a.Passkeys, i, i+1)
-		return endSessions(a)
+		return endSessions(a, ref.Bucket, s.eng.c.Now())
 	})
 }
 
@@ -256,17 +288,11 @@ func (s *Store) EndSessionsRevoking(by Actor, username, reason string, rev Revoc
 		}
 		a.CredentialsValidAfter = now.UTC()
 		mergeRevocations(&a.PendingRevocations, rev)
-		return endSessionsFor(a, reason)
+		if by.Identity == "local:"+username && by.Method == "local" && reason == "self" { // the holder's own: the network they are on stays
+			return endSessions(a, by.Bucket, now)
+		}
+		a.GoodBuckets = nil
+		return endSessions(a, "", now)
 	})
 	return err
-}
-
-// endSessionsFor is the end of the sessions for a reason: the holder's own (self) keeps the known networks, as a self change does; an
-// administrator's or the command line's forgets them (4.2).
-func endSessionsFor(a *Account, reason string) error {
-	if reason == "self" {
-		return endSessions(a)
-	}
-	a.GoodBuckets = nil
-	return endSessions(a)
 }
