@@ -85,6 +85,9 @@ type Options struct {
 	// content-security policy, per directive; nil = none (the CAPTCHA is off or is the image one). Only the pages that carry the widget
 	// get any.
 	CaptchaSources func(path string) map[string][]string
+	// Accounts is what My account and the Users administration of local accounts need of the account store and the sign-in of local
+	// accounts; nil = a deployment without local accounts.
+	Accounts AccountsBackend
 	// SignIn is what the Sign-in & security page needs of the account store, the secrets and the login service; nil = a
 	// deployment with none of them (rackbook.yml can still be edited).
 	SignIn SignInBackend
@@ -200,15 +203,16 @@ func build(o Options) (http.Handler, []string) {
 	mux.HandleFunc("DELETE /api/c/{collection}/{id}", s.del)
 	s.historyRoutes(mux) // history.go: versions, restore, deleted records
 	mux.HandleFunc("POST /api/admin/accept-remote", s.acceptRemote)
-	s.accountRoutes(mux)    // account.go
-	s.tokenRoutes(mux)      // tokens.go
-	s.typesRoutes(mux)      // types.go
-	s.modulesRoutes(mux)    // modules.go
-	s.rolesAdminRoutes(mux) // roles_admin.go: the role editor
-	s.signinRoutes(mux)     // signin_admin.go: the Sign-in & security page
-	s.brandingRoutes(mux)   // branding.go: public
-	s.infraRoutes(mux)      // infra.go: only with Options.Infra
-	s.activityRoutes(mux)   // activity.go
+	s.accountRoutes(mux)         // account.go
+	s.tokenRoutes(mux)           // tokens.go
+	s.typesRoutes(mux)           // types.go
+	s.modulesRoutes(mux)         // modules.go
+	s.rolesAdminRoutes(mux)      // roles_admin.go: the role editor
+	s.signinRoutes(mux)          // signin_admin.go: the Sign-in & security page
+	s.accountsConsoleRoutes(mux) // accounts_console.go: My account and Users of local accounts
+	s.brandingRoutes(mux)        // branding.go: public
+	s.infraRoutes(mux)           // infra.go: only with Options.Infra
+	s.activityRoutes(mux)        // activity.go
 	public := map[string]http.Handler{}
 	for p, h := range o.Public {
 		public[p] = h

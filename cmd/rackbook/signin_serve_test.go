@@ -77,6 +77,11 @@ func (h headerSessions) Identify(w http.ResponseWriter, r *http.Request) (*auth.
 	return h.inner.Identify(w, r)
 }
 func (h headerSessions) Public(r *http.Request) bool { return h.inner.Public(r) }
+
+// RecentAuth: the header's person authenticated just now; a session cookie says for itself.
+func (h headerSessions) RecentAuth(r *http.Request, window time.Duration) bool {
+	return r.Header.Get("X-User") != "" || h.inner.RecentAuth(r, window)
+}
 func (h headerSessions) Reject(w http.ResponseWriter, r *http.Request, err error) {
 	h.inner.Reject(w, r, err)
 }
@@ -177,7 +182,11 @@ func newStack(t *testing.T, o stackOpts) *stack {
 	s.watch = &signinedit.Watcher{Config: s.store.Config, Record: s.log.Record}
 	s.watch.Poll()
 	s.backend = &signinBackend{accounts: s.acct, secrets: s.secrets, local: s.local, login: s.login, config: s.store.Config, envOIDC: o.envOIDC != "", pins: pins}
-	h := api.New(api.Options{Store: s.store, Auth: authn, BaseURL: "https://ledger.example.com", Logger: logger, Audit: s.log, SignIn: s.backend, SignInWatch: s.watch, Login: loginMount})
+	var console api.AccountsBackend
+	if s.local != nil {
+		console = s.local
+	}
+	h := api.New(api.Options{Accounts: console, Store: s.store, Auth: authn, BaseURL: "https://ledger.example.com", Logger: logger, Audit: s.log, SignIn: s.backend, SignInWatch: s.watch, Login: loginMount})
 	s.srv = httptest.NewServer(h)
 	t.Cleanup(s.srv.Close)
 	return s

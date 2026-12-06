@@ -104,6 +104,7 @@ function RefineApp() {
           <Route path="account" element={<Account />} />
           <Route path="admin/users" element={<Users />} />
           <Route path="admin/users/roles" element={<Users />} />
+          <Route path="admin/users/local" element={<Users />} />
           <Route path="admin/signin/*" element={<SignInSecurity />} />
           <Route path="admin/tokens" element={<Tokens />} />
           <Route path="admin/grants" element={<AdminGrants />} />

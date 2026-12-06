@@ -51,6 +51,8 @@ type Actor struct {
 	Method   string
 	Operator string
 	Addr     string
+	// Bucket is the network of the request, which a holder's own end of the sessions keeps among the known networks (self.go).
+	Bucket string
 }
 
 // CLI is the actor of the command line.
@@ -568,10 +570,18 @@ func (s *Store) EndSessions(by Actor, username, reason string, now time.Time) er
 		if a.State == StateRemoved {
 			return fmt.Errorf("%w: the account is removed", ErrBadState)
 		}
-		a.GoodBuckets = nil
 		a.ReauthFailures = 0 // the sessions that failed re-authentications are gone: the count starts again (5.7)
 		a.ReauthEpoch++
-		return a.RenewSessions()
+		if by.Identity == "local:"+username && by.Method == "local" && reason == "self" {
+			return endSessions(a, by.Bucket, now) // the holder's own: the network they are on stays, if it is known (self.go)
+		}
+		if by.Identity == "local:"+username && by.Method == "local" && reason == "reauth_failed" {
+			// three failed re-authentications end the sessions, but the known networks are untouched: a stolen cookie gains nothing from the
+			// list, and the holder must not be locked out by somebody else's failed attempts
+			return a.RenewSessions()
+		}
+		a.GoodBuckets = nil
+		return endSessions(a, "", now)
 	})
 	return err
 }

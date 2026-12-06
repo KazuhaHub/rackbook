@@ -397,6 +397,8 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   `auth.mcp.trusted_issuers` (`issuer`, `alias`, `kind`, `audience`, `introspection`), read-only. `banners` are `[{code, kind}]`:
   the `settings_problem` codes that hold now (`sso_only_without_local_admin`, `oidc_secret_binding`, `oidc_pin_mismatch`),
   `captcha_outage` and `audit_unavailable`.
+**Recovery from a broken single sign-on configuration.** Saving the sign-in settings (and starting a test sign-in) from a single sign-on session needs a recent sign-in at the provider (design 6), so it needs a working live provider. If the provider is misconfigured or down, an administrator cannot save through an SSO session: sign in as a **local administrator** (`/auth/login?local=1`; a local session re-authenticates with its own password and second factor), or edit `auth.oidc` in `rackbook.yml` directly (a commit to the data repository, which the server reads on its next pull), and use `rackbook accounts recover <username> --grant-admin` if no local administrator exists.
+
 - `GET /api/admin/signin/banners` → `{banners}`: the same list, for the banner the console shows to administrators.
 - `POST /api/admin/signin/preview` `{version, settings?, secrets?, message?}` → `200 {version, changed, file, diff, subject, changes:
   [{path, area, from, to}], areas, notes: [{code, message}], secrets: [{name, action}], repoints, fingerprint, pullRequest, readOnly,
@@ -410,7 +412,7 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   would refuse is answered `200` with `refusal: {code, message, field?, fields?}` so that the page can show everything.
 - `POST /api/admin/signin` `{version, settings?, secrets?, message?}` → `200 {changed, commit, pullRequest, subject, file, version,
   settings, secrets, has_captcha_secret, has_oidc_client_secret}`; in pull request mode `{changed, pullRequest: true, pullRequestUrl,
-  ...}` and nothing changes until it is merged. Needs a recent authentication of a local account (`403 reauth_required`). Order: the CAPTCHA
+  ...}` and nothing changes until it is merged. Needs a recent authentication (`403 reauth_required`; a person from single sign-on signs in at the provider again). Order: the CAPTCHA
   secret, then `rackbook.yml`, then the client secret, bound to the issuer and client id the file now holds (removing single sign-on
   takes it with it). Events: `settings_changed` once per area, after the commit (`identity`, `method`, `addr`, `area`, `detail`: `auth.<key>: old → new`;
   none for a pull request: it is not in force until merged, and the pull that brings it writes the event with `cause: config`),
@@ -457,6 +459,90 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   result and never in a session: it issues no cookie, writes no `login` event and changes nothing live, whether it succeeds or fails.
 - `GET /auth/oidc/test/start?id=<id>` — the browser's way into a test; it redirects to the provider only for the signed-in administrator who
   made the test, and back to the console with the reason otherwise (`error=expired` for an unknown or finished test).
+
+## Local accounts: Users and My account (`/api/admin/accounts`, `/api/account/local`)
+
+The screens of the console for local accounts (design: `docs/design-local-accounts.md`, sections 5 and 12). Both are served only when the
+server has local accounts (a state key); without one `GET /api/admin/accounts` answers `{available: false, accounts: []}` and every other
+call `404 local_unavailable`. A refusal is `{error, message, ...}`; the console words the stable `error` code in the person's language and
+never shows `message`.
+
+### Users: `/api/admin/accounts` (administrators)
+
+Who may call: an administrator signed in on the console, on a person's session. An API token, an OAuth or MCPHub access token, a viewer, an
+editor, an auditor and a person with no role get `403 forbidden`. Every change is a `POST` and needs, besides the usual gates (`403
+cross_site`, `415`), a **recent authentication**: `403 reauth_required` with `reauth`, the page to go to (a local account is sent to
+`/auth/local/reauth?return=…`; a person who signed in through single sign-on is sent to `/auth/oidc/start?return=…` to sign in at the provider
+again, because their last sign-in must be within `auth.local.reauth_window`; the same gate now applies to saving roles, saving the sign-in settings, starting a test sign-in and creating an API token). Every change **fails closed** with `503 audit_unavailable` while the
+audit log cannot be written (every `POST` of this section). The operations are the commands of `rackbook accounts` run by the same code, with the administrator as the
+actor of their audit events (`identity`, `method` `local` or `oidc`, `addr`, `target: local:<username>`, a `change:<id>` detail), so
+a console operation and the command line give the same account.
+
+- `GET /api/admin/accounts` → `{available, accounts, evidence, sso, ssoOnly, canAssignRole, inviteTtl, resetTtl, minLength, revoker,
+  auditUp, readOnly, self?}`. Each account: `{username, name, state, role, roleEntry, created, createdBy, lastLogin?: {time, addr},
+  hasPassword, totp, passkeys, locked, lockedUntil?, totpLocked, pending?: {kind, scope?, expires, expired, issued, held, heldUntil?, by},
+  revocations: {tokens, grants, all?}, notices, self}`. `state` is `invited`, `active`, `restricted`, `passkey_only`, `reset_pending`, `disabled`
+  or `removed`; `role` is what `auth.roles` gives `local:<username>` (or `local:*`) whatever the state, `roleEntry` says an entry names the
+  account itself; `totp` and `passkeys` say which second factors exist (a count, never their material); `revocations` are the API token names and
+  OAuth grant ids still to be revoked (`all`: "everything the account owns when it is applied", 5.11); `evidence` is the names of the files a start
+  set aside. Nothing in it is a password, a hash, a seed, a key or a link.
+- `POST /api/admin/accounts` `{username, name?, role?}` → `201 {ok, link, account, role?}`: an invite (5.1). `username` matches
+  `^[a-z][a-z0-9._-]{0,31}$` and has never been used (`409 username_used`; a removed name stays used). `role` (`admin`, `editor`, `viewer`) is saved as
+  `local:<username>` through the role editor's write path (its refusals apply); if that fails the invite stands and `role` is `{role, assigned:
+  false, error}`, and Users shows "no role" with *Assign*. `link` is `{username, kind, scope?, url, expires}`: **shown once**, here and nowhere
+  else; the list never holds it, the audit log never records it, the server never logs it, and the answer is `Cache-Control: no-store`. Event `account_invited`.
+- `POST /api/admin/accounts/{username}/{action}`, with `{}` or the body the action takes:
+  - `reset` `{scope}` (`password`, `second_factor`, `all`) → `{ok, link, revoked?, account}`. The account is `reset_pending` (no role), its sessions end, its API tokens and
+    OAuth grants are revoked (5.11), a link is made. Not on yourself (`409 not_yourself`); refused for a disabled or removed account (`409 bad_state`); an
+    invited account gets a new invite. Event `account_reset_issued` (`code: <scope>`, `detail: expires, tokens, grants`).
+  - `disable` → `{ok, revoked?, account}` (`account_disabled`), `enable` (`account_enabled`, refused with `409 revocations_pending` while revocations are
+    pending), `remove` (`account_removed`: credentials deleted, a tombstone stays), `unlock` (`account_unlocked`: locks and counters cleared, `restricted` and
+    `passkey_only` lifted), `end-sessions` (`sessions_ended`, `reason: admin`). `disable`, `remove` and `reset` are refused on yourself (`409
+    not_yourself`) and on the last active local administrator while local accounts are the only way in as an administrator, that is while `sso_only` is in force or
+    single sign-on is not available (`409 last_local_admin`).
+  - `revocations` → `{ok, revoked: {tokens, grants, pending}, account}` carries out the pending revocations now (they are also retried every minute and at start);
+    `409 no_revoker` when the server cannot revoke at the moment, `503 revocations_failed` when they could not be carried out (`revoked.pending: true`).
+  - `role` `{role}` → `{ok, role}` gives an account that has no entry in `auth.roles` its role, through the role editor's write path (`404 no_such_account` for a name that is not an existing local account; `409 has_role` when an entry exists: the
+    role editor owns changes; `403 read_only`; the role editor's refusals by their code, such as `last_admin`).
+
+  `revoked` is `{tokens, grants, pending}`: how many were revoked now, and whether some are still pending. A refusal can carry `account` (the row after the attempt).
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `bad_request`, `bad_username`, `bad_scope`, `bad_role` | invalid JSON or an unknown key; a username, scope or role that is not one |
+| 403 | `forbidden`, `cross_site`, `reauth_required`, `read_only` | the gates above (`read_only`: only for `role`) |
+| 404 | `no_such_account`, `local_unavailable`, `not_found` | no such account; no local accounts here; no such action |
+| 409 | `username_used`, `bad_state`, `not_yourself`, `last_local_admin`, `revocations_pending`, `no_revoker`, `has_role` | as above |
+| 503 | `audit_unavailable`, `revocations_failed` | the audit log cannot be written; the revocations could not be made |
+
+### My account: `/api/account/local` (a local account)
+
+The signed-in local account's own, nobody else's: the account is the one the session names, and no request names another (an unknown key is `400`). A person
+from single sign-on gets `403 local_only`, an API token or an OAuth or MCPHub access token `403 forbidden`. Every call that changes something needs a recent authentication
+(`403 reauth_required`, as above), except `notices/seen`, which only records that the holder read what administrators did and needs none (reading is free). **Which calls answer `503
+audit_unavailable`:** the ones that write the account store, since they are audited first and fail closed: `password`, `totp/finish`, `DELETE totp`, `passkeys/finish`, `PUT` and `DELETE`
+`passkeys/{id}`, `sessions/end` and `notices/seen`. `totp/begin` and `passkeys/begin` write nothing (a sealed token, a ceremony) and do not. The writer checks, inside the change, that the
+calling session is still the account's current one: a session that was ended meanwhile (sign out everywhere, an administrator's *End sessions*, a password change) gets `401 login_required`
+and nothing is changed or issued. A password change, a replaced or removed factor and *Sign out everywhere* renew the account's session id and secret, which ends **every** session of the account; the
+browser that made the change is given a session again with the time of the authentication **and the start** of the one it replaces (the absolute lifetime does not begin again, and no sign-in is recorded), but only if the
+sessions were not ended in between; if they were, the change **was made** and the answer is `200 {ok: true, signed_out: true}` with the cookie cleared (the console says so and goes to the sign-in), never an error. Every change of the holder's own that ends the sessions, *Sign out everywhere* included, keeps of the account's known networks (`good_buckets`) **only the network of the request, and only if it is already known** (a restricted account signs in only from a known network, so the holder keeps the one they are on); it never adds one and forgets the rest, so a network somebody else made known does not outlive the holder's change. An administrator's, the command line's, a reset's and a disable's end of the sessions forgets them all. The last passkey of a restricted account is refused (`409 last_factor`) while the request's network is not known. A `password` change and a `totp/finish` are refused with `409 unknown_network_locks_out` while the account is `restricted` or `passkey_only` (the state its failures lead to), has no passkey and the request's network is not known: they would forget every known network and lock the holder out. *Sign out everywhere* is never refused; `GET /api/account/local` has `signOutLocksOut`, true in exactly that situation, and the console warns before it is confirmed (afterwards only a passkey or an administrator's *Unlock* signs the account in).
+
+- `GET /api/account/local` → `{username, name, state, created, hasPassword, totp?, passkeys: [{id, name, added, backupEligible}], maxPasskeys, minLength, lastLogin?,
+  lastSecondFactorFailure?, session: {issued, authAt, factor, recent, windowSeconds}, warnings, notices: [{time, kind, by}], tokens, grants, revocations}`.
+  `totp` is when the authenticator was added; a TOTP seed, a passkey's key and a password hash are never returned, now or after enrolment. `warnings` are codes:
+  `second_factor_failed`, `restricted`, `passkey_only`, `one_factor`. `tokens` and `grants` are what *Sign out everywhere* can also revoke (names and ids).
+  Sessions are stateless cookies, so only this session is described.
+- `POST /api/account/local/password` `{password}`: a new password under the rules of 4.2. `422 password_rules` with `rule` (`too_short`, `too_long`, `common`, `weak`,
+  `contains_username`, `contains_host`) and `min`. Event `password_changed`.
+- `POST /api/account/local/totp/begin` → `{enrol, secret, uri}` (the seed is shown here, once); `POST …/totp/finish` `{enrol, code}` confirms it and replaces the
+  authenticator (`422 bad_code`); `DELETE …/totp` removes it. Events `factor_added` / `factor_removed` (`code: totp`).
+- `POST /api/account/local/passkeys/begin` → `{ceremony, options}`; `POST …/passkeys/finish` `{ceremony, credential, name?}` (`422 passkey_failed`, `409 too_many_passkeys`,
+  `409 passkey_used`); `PUT …/passkeys/{id}` `{name}` renames (`factor_renamed`); `DELETE …/passkeys/{id}` removes (`factor_removed`, `detail: name, credential:<id>`).
+- **The last working second factor is never removed**: `409 last_factor` (the second factor is mandatory, design 2.2). Working, not only present: in `passkey_only` the last passkey stays even with an authenticator beside it. A passkey's name has control characters, zero-width and bidi characters dropped and is cut at 60 characters.
+- `POST /api/account/local/sessions/end` `{revoke?}` → `{ok, revoked?}`: *Sign out everywhere*. With `revoke` the account's API tokens and OAuth grants are revoked as well (5.11,
+  `pending_revocations`). Event `sessions_ended` (`reason: self`, `detail: tokens, grants`). The cookie is cleared.
+- `POST /api/account/local/notices/seen` `{upTo?}`: the holder has been shown the notices of an administrator's actions up to `upTo` (all when it is left out); they
+  are cleared (`account_notices_seen`). It needs no fresh authentication.
 
 ## Login (`--auth oidc`)
 

@@ -134,7 +134,7 @@ const goodNetworkAge = 30 * 24 * time.Hour
 
 // KnownNetwork says the network has had a successful sign-in of an account that still exists and can sign in, within thirty days: the union
 // of the live accounts' good_buckets (at most ten each). It is read without any lock, from a set that is rebuilt whenever a document
-// becomes current, so it changes only by a success or by an administrator's change. The reserved hashing slot is its networks' (8.8).
+// becomes current, so it grows only by a success and shrinks by an administrator's change or by the holder's own authenticated change that ends the sessions (a new password, a changed factor, sign out everywhere: they keep only the network the request comes from, self.go). Both are made by an authenticated request of an account that exists, never by what a name typed at the sign-in does, so the set stays a function of the network alone as far as an unauthenticated request can tell. The reserved hashing slot is its networks' (8.8).
 func (s *Store) KnownNetwork(bucket string, now time.Time) bool {
 	m := s.nets.Load()
 	if m == nil {

@@ -1,9 +1,9 @@
 # Local accounts beside SSO, and sign-in security settings
 
-Status: design. Decided by the owner on 2026-11-22, reviewed six times, then restructured the same day to follow
-the owner's own products, Passwall-Sub-Panel (PSP) and StockAnalysisPrediction-Report-Portal (RP). Pieces 2 to 6 of
-section 13 are built (the audit and state foundations, the local identity, local sign-in and setup, the CAPTCHA and the Sign-in &
-security page, all 2026-11-28 to 2026-11-29); piece 7 is not. Builds on [design-audit.md](design-audit.md) (the audit log, phase 2a) and
+Status: design, **built** (2026-12-06). Decided by the owner on 2026-11-22, reviewed six times, then restructured the same day to follow
+the owner's own products, Passwall-Sub-Panel (PSP) and StockAnalysisPrediction-Report-Portal (RP). All seven pieces of
+section 13 are built (the audit and state foundations, the local identity, local sign-in and setup, the CAPTCHA, the Sign-in &
+security page, and My account with the Users administration, 2026-11-28 to 2026-12-06). Builds on [design-audit.md](design-audit.md) (the audit log, phase 2a) and
 [design-v0.2.md](design-v0.2.md) (the built-in login). Section 14 records the owner's last answers; nothing is
 open.
 
@@ -207,7 +207,7 @@ Small (tens of accounts), decrypted once at start and kept in memory. Per accoun
 | `totp_failures`, `passkey_path_failures` | 8.4 |
 | `reauth_failures` | failed re-authentications since the last success (5.7) |
 | `locks` | active locks of scope `account` (8.3) |
-| `good_buckets` | up to 10 address buckets with a successful sign-in in the last 30 days; cleared on every reset, on disable and on *sessions ended* |
+| `good_buckets` | up to 10 address buckets with a successful sign-in in the last 30 days; cleared on every reset, on disable and on *sessions ended*; the holder's own change that ends the sessions keeps only the network the request comes from, and only if it is already known; three failed re-authentications leave them untouched (see "As built, piece 7") |
 | `pending` | an invite or reset: SHA-256 of the token, kind, scope, expires, issued by; the hold |
 | `pending_revocations` | API token names and OAuth grant ids still to revoke (5.11) |
 | `last_login`, `last_second_factor_failure` | time and address, shown on *My account* |
@@ -445,7 +445,7 @@ not required. When on, a user-verified passkey signs a local account in without 
 
 The same one-step form, in the reserved hashing slot, with one answer. `reauth_failures` is per account, in the
 store; a success resets it, and **three failures end every session of the account** (`sessions_ended`, `reason:
-reauth_failed`). A failure also counts toward `consecutive_failures`. SSO identities re-authenticate through the
+reauth_failed`); the account's known networks are **left untouched** by it (a stolen cookie gains nothing from the list, and the holder must not be locked out by someone else's failed attempts). A failure also counts toward `consecutive_failures`. SSO identities re-authenticate through the
 provider.
 
 ### 5.8 Admin reset
@@ -878,6 +878,8 @@ dead end does moves it. What it costs: any name typed from a known network can u
 network, such as an office, competes for it with that office's own people, bounded by the throttle), and a network stays "known" for 30
 days after its last success whoever signed in from it. Re-authentication keeps the reserved slot through its session.
 
+The set of known networks also **shrinks** on the holder's own authenticated changes: a new password, a changed factor or *Sign out everywhere* keeps only the network the request comes from (4.2, "As built, piece 7"), and an administrator's change clears them as before. 8.8 still holds, because the rule is about requests that differ only in the typed name: the set is changed only by an authenticated request of an account that exists (a success adds, the holder's own change or an administrator's removes), never by anything a typed name does at the sign-in, so before an answer and at every tick the same operations are done for a name that is an account and one that is not, and the class of a hash is still decided from the network alone. What changes is which networks are known, which the holder's own request decides, not what an unauthenticated attacker can observe or cause.
+
 **Parameters.** A real check verifies with the parameters its stored hash carries; the dummy hash is made with the current ones. They are
 the same for every account that has signed in since the parameters were last changed, because a successful sign-in rehashes. The remaining
 window is after a change of parameters, until each user next signs in: an account that is due a rehash takes the time of its old
@@ -1058,8 +1060,9 @@ recorded. New field **`target`**: the account acted on when that is not the acto
 | `account_link_opened` | the account | `addr`, `code`: `invite` or `reset` |
 | `account_setup_completed` | the account | `addr`, `code`: `invite` or `reset`, `detail: ["factor:…", "scope:…"]` |
 | `account_reset_issued` | the admin | `target`, `code`: `password`, `second_factor`, `all`; `detail: ["expires:<time>", "tokens:<names>", "grants:<ids>"]` |
-| `password_changed`, `factor_added`, `factor_removed` | the account | `addr`; factors: `code`, `detail: ["name:…", "credential:<id>"]` |
-| `sessions_ended` | the account, or the admin/CLI with `target` | `reason`: `self`, `reauth_failed`, `cli`; `detail: ["tokens:<names>", "grants:<ids>"]` |
+| `password_changed`, `factor_added`, `factor_removed`, `factor_renamed` | the account | `addr`; factors: `code`, `detail: ["name:…", "credential:<id>"]` (a rename has the credential only) |
+| `account_notices_seen` | the account | `addr`: the holder was shown an administrator's actions on the account (7: `notices`) |
+| `sessions_ended` | the account, or the admin/CLI with `target` | `reason`: `self`, `reauth_failed`, `admin`, `cli`; `detail: ["tokens:<names>", "grants:<ids>"]` |
 | `account_disabled`, `account_enabled`, `account_removed` | the admin | `target`; disable and remove list revocations |
 | `settings_changed` | the admin, or none with `because: config` for a change that arrived by a pull | `area`: `security`, `captcha`, `lockout`, `sso`, `trusted_issuers`; `detail`: the keys changed (names, and old → new for non-secret values); the commit is its own `commit` line |
 | `settings_secret_set`, `settings_secret_cleared` | the admin | `detail: ["name:captcha_secret"]` or `oidc_client_secret`; a clear caused by an issuer or client id change says `because: binding` |
@@ -1184,7 +1187,8 @@ Each ships with a demo in three languages before merge.
 6. **The Sign-in & security page:** the Security and SSO tabs, `yamledit` commits with diff preview, secrets with
    `has_*` and *Change*/*Clear*, the environment override, the OIDC test sign-in, `settings_changed`. **Built (2026-11-29): see
    "As built, piece 6".**
-7. **My account, re-authentication and Users administration**, with revocation and `pending_revocations`.
+7. **My account, re-authentication and Users administration**, with revocation and `pending_revocations`. **Built (2026-12-06): see
+   "As built, piece 7".**
 
 Piece 1 can ship on its own. The others are in order; piece 6 needs phase 2a's `yamledit` commit path.
 
@@ -1481,7 +1485,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
   `disable` and `reset --all` ask for confirmation (`--yes` skips it).
 - **Administrators act through the command line only.** The `/api/admin/accounts` endpoints and the Users screens are piece 7;
   every command is `account_*` with `method: cli`. The holder's `notices` (reset, disable, enable, unlock) are recorded and not
-  shown yet.
+  shown yet. (Built in piece 7, see "As built, piece 7".)
 - **Offline command line.** Without a server there is no `rackbook.yml` to read: the link lifetimes are `--invite-ttl` and
   `--reset-ttl` (72 h and 24 h by default), the link is `--base-url` (else it starts at `/auth/local/setup`), and the `sso_only`
   guard and `--grant-admin` are online only.
@@ -1694,6 +1698,103 @@ piece; its fix is not in a release yet.
 
 **Not done:** editing the outside issuers in the console; running the test sign-in against a real provider (Entra, Keycloak): the tests use a local fake provider on
 127.0.0.1, and no real provider key was used anywhere; the CSP sources of 5 were not run against a live CAPTCHA widget (as in piece 5).
+
+### As built, piece 7 (2026-12-06): My account, re-authentication and Users administration
+
+**Built.** With this piece the design is complete.
+
+- **Users → Local accounts** (`/admin/users/local`, `web/src/components/users/LocalUsers.tsx`) and the endpoints `GET|POST /api/admin/accounts`
+  and `POST /api/admin/accounts/{username}/{action}` (`reset`, `unlock`, `disable`, `enable`, `remove`, `end-sessions`, `revocations`, `role`),
+  documented in docs/api.md. Administrators only, on a person's session (`humanOnly`: no API token, OAuth or MCPHub access token), same-origin and
+  JSON checks as every `/api` write, `RequireRecentAuth` on every change, and `503 audit_unavailable` before anything runs while the audit log cannot
+  be written. The list shows state, the role `auth.roles` gives, which factors exist (a count, never material), last sign-in, a running `account` lock,
+  an exhausted authenticator, the pending link (held, expired, not yet issued) and the pending revocations, and the evidence files a start set aside.
+- **One path.** The operations are `localauth.AdminEnv.Do`, the code of the online command line, which now takes an optional `Actor` (never read from the
+  wire): the administrator is the identity of the audit events, `method` is `local` or `oidc`, `addr` is the client's, `target` the account, and
+  every change carries its `change:` id. A test runs the same operation through the console and through the command line on twin accounts and compares the
+  accounts. `AccountDo` is the only thing the HTTP layer calls (`internal/accountview` holds the shapes: no secret, no hash, no seed, no link outside the
+  answer that made it). **The link of an invite or a reset is in the answer of that one call and nowhere else**: not in the list, not in the audit
+  log, not in a log line, and `Cache-Control: no-store`; a test searches the logs, every file of the state directory, the audit log and every later read for
+  the token.
+- **Refusals.** On yourself: `disable`, `remove`, `reset` (and `recover`) answer `not_yourself`. The last active local administrator cannot be disabled, removed or
+  reset by an administrator on the console while local accounts are the only way in as an administrator, that is while `sso_only` is in force **or single sign-on is
+  not available** (`last_local_admin`; see the deviations). Enable and the completion of a setup are refused while revocations are pending, as before.
+- **Revocation** is piece 4's (the store's revocation list, `credentials_valid_after`, the record in `.rackbook/tokens.yml` retried every minute and at start);
+  piece 7 shows what is pending on the row (names, ids, or "everything it owns") and adds **Retry now** (`revocations`), which runs `ApplyRevocations` for the
+  account at once (`no_revoker` when the server has no revoker, `revocations_failed` when it could not be carried out). Disable, remove and every reset report how
+  many tokens and grants were revoked and whether some are still pending. The note of piece 2 that API token names would be "a commit to the data repository,
+  piece 7" is closed by piece 4's revoker and its direct commit; nothing is left of it.
+- **An invite's role** is saved as `local:<username>` through the role editor's own write path (`rolesedit.Apply`, with the caller evaluated, so its last-admin and
+  self-lockout refusals apply). If that commit fails the invite stands and the answer says why (`role: {assigned: false, error}`); the row then offers **Assign a role**
+  (`POST …/role`), which only adds an entry to an account that has none (`has_role` otherwise: the role editor owns changes).
+- **My account** for a local account (`web/src/components/account/LocalAccount.tsx`; the page of everybody else is untouched) and `/api/account/local`: details, last
+  sign-in, warnings (`second_factor_failed`, `restricted`, `passkey_only`, `one_factor`), the notices of administrators' actions with *Dismiss*
+  (`account_notices_seen`), the password, the authenticator (enrol with the seed shown once, replace, remove), passkeys (add, rename, remove, at most ten), and *Sign
+  out everywhere* with "Also revoke my API tokens and app connections" ticked by default and the list shown. The account is the one the session names; no request
+  names another, and an unknown key in a body is `400`. A person from single sign-on gets `403 local_only`; tokens and grants `403 forbidden`. Everything that
+  changes needs a recent authentication. **The last second factor is never removed** (`last_factor`), by the store, inside the change.
+- **Sessions.** A new password, a replaced or removed authenticator, a removed passkey and *Sign out everywhere* renew the account's session id and secret, which
+  ends every session of the account; the browser that made the change is given a session again with the time of the authentication it replaces
+  (`login.LocalGrant.AuthAt`), so the re-authentication window is not extended. Adding a factor ends nothing. An administrator's *End sessions* is `sessions_ended` with
+  `reason: admin` and the target. Sessions are stateless cookies: My account describes this session (when it started, when the person last confirmed, with which
+  factor) and does not list the others.
+- **Re-authentication.** `403 reauth_required` carries the page to go to: a local account to `/auth/local/reauth` (piece 4), and now a person who signed in through
+  single sign-on to `/auth/oidc/start?return=…`, because design 6 counts "the last SSO sign-in within `auth.local.reauth_window`". `login.Service.RecentAuth` says it for
+  both, from the session's `aat` or `oidc` time; `auth.RequireRecentAuth` is the gate (see the deviations for its one exception). The console follows the `reauth` path
+  for both.
+- **New change events** (the writer recognises only the names it lists): `factor_renamed` and `account_notices_seen`. The table of section 10 also has `sessions_ended`
+  with `reason: admin`. All carry `change:<id>`, the identity of the person (or administrator) and, for an administrator, the `target`.
+- **Words.** Every refusal is a stable code (`internal/accountview/codes.go`); the console words it in zh-CN, zh-TW and en-US (`web/src/i18n/accounts/`) and never shows
+  the server's sentence. `scripts/check-i18n.mts` fails when a code of `codes.go` or a note code of the role editor (`local_unavailable`, `local_no_account`,
+  `local_inactive` among them, worded since piece 6) has no words, and when My account or Users read an error's `message`; the language check loads both pages
+  (`/account?as=local`, `/admin/users/local`) with the warnings, the evidence, the revocations and the audit banner on. `codes_test.go` fails when the Go sources answer
+  with a code that is not listed.
+- **Console.** 375 px with no horizontal scroll (checked), dates through `formatDateTime`, a mock for every state (`MOCK_ACCOUNTS=<flags>`, `MOCK_ACCOUNT_KIND=local`, or `?as=local`;
+  list in `web/dev/mockAccounts.ts`): every account state, restricted and locked accounts, pending revocations (the first retry fails), a link shown once, the refusals,
+  re-authentication, and a degraded audit log.
+- **Tests.** `internal/accounts` (the self changes, the last-factor rule, no key material in the log), `internal/localauth` (`console_test.go`: the console and the command line
+  agree, targets and actors in the events, refusals, pending revocations shown and retried, links and secrets nowhere, My account never returns secrets, an account cannot act on
+  another, the password and factor flows, sign out everywhere, and a source test that the sign-in path does not reach the console), `internal/api`
+  (`accounts_console_test.go`: administrators only, tokens and grants refused, a recent authentication on every change, cross-site and non-JSON refused, the refusals' codes, the role
+  of an invite), `internal/auth` and `internal/login` (recent sign-in), `cmd/rackbook` (`TestUsersAndMyAccountEndToEnd`: invite, follow the link, My account, change the
+  password, administrator operations, the audit log, with the real parts wired as `serve` wires them). The piece-5 trace tests and the timing tests are unchanged and pass.
+
+**Where it differs from, or fills in, the text above:**
+
+- **Single sign-on re-authentication follows design 6 everywhere, with one exception.** `auth.RequireRecentAuth` asks local accounts and people from single sign-on: creating an API token,
+  saving roles, saving the sign-in settings, starting a test sign-in and every account change. The one exception is **approving an MCP client** in the built-in authorization server
+  (`RequireRecentLocalAuth`, local accounts alone): that server was built to approve a grant on an SSO session up to a day old, and its claims are bounded from that sign-in
+  (`TestGrantClaimsAreBoundedFromTheApprovingSignIn`). A test holds the gates (`TestSensitiveActionsAskSingleSignOnAdministratorsToSignInAgain`). An SSO session that cannot say when it signed in
+  (a deployment whose session layer has no `RecentAuth`) is not asked.
+- **The provider is not told to ask for a password.** `auth.oidc` has no `prompt=login` (authcore's `Begin` takes none), so an administrator sent through the provider is signed in
+  silently if the provider's own session is alive. That still refreshes the session's sign-in time, which is what the design counts; a provider that must prove the person again has to
+  set a short session itself.
+- **The last administrator, beyond 5.9.** 5.9 refuses disabling or removing the last local administrator only while `sso_only` is on, and 5.8 does not mention it for reset. The console also
+  refuses them (and a reset) when single sign-on is not available at all, because then nobody could sign in as an administrator; with single sign-on available and `sso_only` off the
+  administrators arriving through it make it safe. The command line keeps its piece-4 guard, because it is the way out of a lockout.
+- **`reset` on yourself and `end-sessions`.** 5.8 forbids reset on yourself and 5.9 disable and remove; the console refuses `recover` too (it is the command line's). *End sessions* on your own
+  account is allowed (it is *Sign out everywhere* without the tokens), the reason being `admin`.
+- **Password change without the old password.** 5.12 asks for re-authentication only, which proves the password and a second factor; no field for the current password was added.
+- **Notices are cleared by the holder.** 4.2 keeps `notices` "not yet shown to the holder", and gives no way to say they were: *Dismiss* writes `account_notices_seen` (a change of the store, so the log says
+  when) up to the time of the last notice shown, so one that arrived meanwhile stays.
+- **Passkey rename** is a change with its own event, `factor_renamed` (section 10 lists add and remove only), because every write of the store is audited.
+- **Failed re-authentications keep the known networks.** `sessions_ended` with `reason: reauth_failed`, made by the account itself, renews the session id and secret and leaves `good_buckets` alone (4.2, 5.7); the same reason passed by anyone else still clears them.
+- **Self changes keep one known network, never more and never a new one.** 4.2 says `good_buckets` are cleared "on *sessions ended*". A change of the holder's own that ends the sessions (a new password, a replaced or removed authenticator, a removed passkey, *Sign out everywhere*) keeps, of the known networks, **only the network the request comes from, and only if it is already known**; it never adds one. Reason: a restricted account signs in with its password only from a known network (8.4), so forgetting all of them would lock a holder out once their session expires; but keeping all of them would let whoever last signed in from some network (Mallory) keep it known for thirty days, push the account to `passkey_only` again after the holder changed their password, and lock out a holder who has only an authenticator, even after *Unlock*. The holder's own network is the one they have just proved they are on. The holder's own end is recognised by the actor (`local:<username>`, method `local`) together with the reason `self`, never by the reason alone: an administrator, the command line, a reset and a disable clear every network, whatever reason they pass. The last passkey of a restricted account is also kept while the request's network is not known (it is then the only way in). For the same reason a new password and an authenticator replacement are **refused** (`unknown_network_locks_out`) while the account is `restricted` or `passkey_only` (derived state), has no passkey and the request's network is not known: they would forget every known network. *Sign out everywhere* is never refused; the page is told (`signOutLocksOut`) and warns first that afterwards only a passkey or an administrator's *Unlock* signs the account in. The last-factor rule reads the state the failures in memory lead to (`StateForCount` with the cap in force), as sign-in does.
+- **A change whose session could not continue** (the sessions ended between the change and the cookie) answers `200 {ok, signed_out}`: the change was made and audited, and the console says so and goes to the sign-in.
+- **Recovery without single sign-on.** Saving the sign-in settings from an SSO session needs a recent sign-in at the provider, so a broken provider is recovered through a local administrator (`/auth/login?local=1`) or by editing `auth.oidc` in `rackbook.yml` (and `rackbook accounts recover --grant-admin` when none exists).
+- **A session cannot outlive its end through a change in flight.** Every self change carries the calling session's id (`accounts.SessionRef`) into the writer, which refuses it (`ErrSessionEnded`, `401 login_required`) when the
+  sessions were ended since the request began (the hash of a password, the check of a code); the cookie issued afterwards is bound to the id the change left, keeps the original start and records no sign-in.
+- **The last working factor.** `last_factor` counts factors that can sign the account in under its present state: in `passkey_only` the last passkey stays even with an authenticator beside it (which, then, may go).
+  Under `sso_only` the last local administrator keeps a working factor by the same rule.
+- **Adding a factor does not end sessions; replacing or removing one does.** The design does not say. A replaced authenticator or a removed passkey may be the one that was lost or stolen, so
+  the sessions end; adding changes nothing for the sessions that exist.
+- **No QR code**, as in piece 4: the seed is shown for typing, with an `otpauth://` link.
+- **Not on the Users screen:** *invite revoked* (`account_invite_revoked`: disabling or removing an invited account does the same thing), the people who signed in through single sign-on (the
+  *Sign-ins* tab, which was there), and the per-account counters.
+- **The passkey ceremony is bound to the account** (`self:<username>`), not to a link hold; the ceremony tokens are sealed and single-use as before.
+
+**Not done:** running the passkey registration against a real authenticator (the tests check that the ceremony starts, that its options are a credential creation, and that a junk
+attestation is refused and stores nothing; the browser prompt was not driven), the Windows build of the admin channel (unchanged since piece 4), and a visual check in dark mode.
 
 ## 14. Decisions on the last open points (2026-11-22)
 

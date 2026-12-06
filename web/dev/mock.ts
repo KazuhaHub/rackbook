@@ -17,6 +17,9 @@
 // MOCK_LEGACY_EDITORS=a@x,b@x the read-only note about the legacy auth.editors list.
 // MOCK_SIGNIN=<scenarios> picks what the Sign-in & security page (/admin/signin, with MOCK_LOGIN=1) shows: the secrets set or not, the
 // deployment's environment override, the pins, the banners, a conflict, a pull request, a refused change, ... (list in dev/mockSignIn.ts).
+// MOCK_ACCOUNTS=<scenarios> picks what My account of a local account (/account, with MOCK_ACCOUNT_KIND=local, or any page with ?as=local) and
+// Users → Local accounts (/admin/users/local) show: every state, locked and restricted accounts, revocations pending, a link shown once, the
+// refusals, re-authentication, a degraded audit log (list in dev/mockAccounts.ts).
 // MOCK_CAPTCHA=image|turnstile|recaptcha|hcaptcha turns the CAPTCHA of the local sign-in and of the setup links on (the sign-in
 // page at /auth/login, the link page at /auth/local/setup#invite-demo): the image provider's answer is 12345, the third-party
 // widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
@@ -31,6 +34,7 @@ import { parse } from 'yaml'
 import type { Plugin } from 'vite'
 import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
+import { asLocal, createAccountsMock } from './mockAccounts.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
 type Data = Record<string, any>
@@ -442,7 +446,7 @@ export function mockApi(root: string): Plugin {
       ...(tagsOnly(cfg.i18n) ? { i18n: pickKeys(tagsOnly(cfg.i18n), 'title', 'description') } : {}),
       readOnly,
       writeMode: cfg.write?.mode ?? 'push',
-      user: { ...user, ...(userLocale ? { locale: userLocale } : {}) },
+      user: { ...user, ...(asLocal(req.headers.referer) ? { id: 'local:alice', name: 'Alice Admin', email: '', authMethod: 'local', role: 'admin', canAdmin: true, canEdit: true } : {}), ...(userLocale ? { locale: userLocale } : {}) },
       ...(alert ? { alert } : {}),
       ...(auditProblem && seesAudit ? { auditAlert: { problems: 1, firstSeq: 41 } } : {}),
       modules,
@@ -643,6 +647,8 @@ export function mockApi(root: string): Plugin {
   }
   // the Sign-in & security page (MOCK_SIGNIN, see dev/mockSignIn.ts)
   const signInMock = createSignInMock({ id: user.id, name: user.name }, writeModePR)
+  // My account of a local account and Users → Local accounts (MOCK_ACCOUNTS, see dev/mockAccounts.ts)
+  const accountsMock = createAccountsMock()
   const readBody = (req: IncomingMessage) =>
     new Promise<any>((resolve) => {
       let s = ''
@@ -787,6 +793,12 @@ export function mockApi(root: string): Plugin {
       }
       roleLists = lists
       return send(res, 200, { changed: true, pullRequest: false, commit: createHash('sha1').update(String(Date.now())).digest('hex').slice(0, 7), subject: plan.subject, file: 'rackbook.yml', ...rolesViewLists() }), true
+    }
+    if ((head === 'account' || head === 'admin') && (cname === 'local' || cname === 'accounts') && (head === 'account') === (cname === 'local')) {
+      if (head === 'admin' && !user.canAdmin) return send(res, 403, { error: 'forbidden', message: 'only administrators may manage local accounts' }), true
+      const body = method === 'GET' ? {} : await readBody(req)
+      const r = head === 'admin' ? accountsMock.admin(method, rest, body) : accountsMock.mine(method, rest, body)
+      return send(res, r.status, r.body), true
     }
     if (head === 'admin' && cname === 'signin') {
       if (!user.canAdmin) return send(res, 403, { error: 'forbidden', message: 'only administrators signed in on the console may change the sign-in settings' }), true

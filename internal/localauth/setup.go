@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -520,18 +521,23 @@ func existingFactor(p *struct {
 	return "totp"
 }
 
+// cleanKeyName makes the name of a passkey safe to show and to log: control characters (C0 and C1), line and paragraph separators, zero-width
+// and invisible formatting characters, and every bidirectional override, embedding, isolate and mark are dropped, spaces are trimmed
+// and the length is capped at 60 characters.
 func cleanKeyName(n string) string {
-	r := []rune(n)
-	if len(r) > 60 {
-		r = r[:60]
-	}
-	out := make([]rune, 0, len(r))
-	for _, c := range r {
-		if c >= 0x20 && c != 0x7f {
-			out = append(out, c)
+	out := make([]rune, 0, 60)
+	for _, c := range n {
+		switch {
+		case c < 0x20, c >= 0x7f && c <= 0x9f, c == 0x2028, c == 0x2029, c == 0x061c, c == 0x200b, c == 0x200c, c == 0x200d, c == 0x200e, c == 0x200f,
+			c >= 0x202a && c <= 0x202e, c >= 0x2060 && c <= 0x206f, c == 0xfeff, c == 0x00ad, c == 0x180e, c >= 0xfff9 && c <= 0xfffb, c == 0xfffd:
+			continue
+		}
+		out = append(out, c)
+		if len(out) >= 60 {
+			break
 		}
 	}
-	return string(out)
+	return strings.TrimSpace(string(out))
 }
 
 // signedInAfterSetup writes the login event of the new account and issues its session. An account with no role is set

@@ -32,7 +32,7 @@ function store(l: Locale) {
  * shares one identity (or none), so the choice stays in each browser.
  */
 export const canSavePreference = (user?: { authMethod?: string; id?: string } | null) =>
-  !!user?.id && (user.authMethod === 'oidc' || user.authMethod === 'passkey' || user.authMethod === 'cloudflare-access')
+  !!user?.id && (user.authMethod === 'oidc' || user.authMethod === 'passkey' || user.authMethod === 'local' || user.authMethod === 'cloudflare-access')
 
 type Sources = { server?: string | null; detected?: string | null; fallback?: string | null }
 

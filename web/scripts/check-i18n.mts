@@ -58,14 +58,27 @@ const wanted: [string, string, string, string][] = [
   ['internal/signinedit/plan.go', 'Code', 'signin.refusals', 'refusal'],
   ['internal/signinedit/plan.go', 'Note', 'signin.save.noteCodes', 'note'],
   ['internal/login/sso.go', 'Problem', 'signin.ssoProblems', 'single sign-on problem'],
+  // the roles editor's notes (the local-account ones, local_no_account and local_inactive, among them) and the codes of My account and Users
+  ['internal/rolesedit/rolesedit.go', 'Note', 'auth.rolesEditor.notes', 'role editor note'],
+  ['internal/accountview/codes.go', 'Code', 'accounts.errors', 'My account and Users refusal'],
 ]
 for (const [name, msgs] of [['zh-CN', zhCN], ['zh-TW', zhTW], ['en-US', enUS]] as const) {
   for (const [file, prefix, at, what] of wanted) {
     const table = at.split('.').reduce<any>((o, p) => o?.[p], msgs)
     for (const code of goConsts(file, prefix)) {
       if (code === 'captcha_secret' || code === 'oidc_client_secret') continue // names of secrets, not codes
+      if (code === 'also_in') continue // worded by the function alsoIn, which takes the other list
       if (!table || !(code in table)) problems.push(`${name}: ${at} has no words for the ${what} code ${code} (${file})`)
     }
+  }
+}
+
+// 5. no raw server text on My account and Users: the pages word a failure by its code (accounts.errors), never by the sentence the
+// server sends for logs and other clients (the `message` of an error).
+for (const f of ['src/components/account/LocalAccount.tsx', 'src/components/users/LocalUsers.tsx']) {
+  const text = fs.readFileSync(path.resolve(root, f), 'utf8')
+  for (const m of text.matchAll(/\b(?:e|err|error)\??\.message\b|errorMessage\(/g)) {
+    problems.push(`${f}: reads the server's own text (${m[0]}): word it by its code in accounts.errors`)
   }
 }
 

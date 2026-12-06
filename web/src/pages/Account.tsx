@@ -17,6 +17,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { GrantsList } from '@/components/GrantsList'
+import { LocalAccount } from '@/components/account/LocalAccount'
 import { PageHeader } from '@/components/common'
 import { roleLabel } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
@@ -36,7 +37,13 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
+/** My account: a local account has its own page (password, second factors, sessions); everybody else keeps this one. */
 export default function Account() {
+  const { meta } = useMeta()
+  return meta.user?.authMethod === 'local' ? <LocalAccount /> : <OtherAccount />
+}
+
+function OtherAccount() {
   const A = t.auth.account
   const { meta } = useMeta()
   const u = meta.user
