@@ -837,7 +837,9 @@ func TestTheLastLocalAdminKeepsTheirWayInAfterAPasswordChange(t *testing.T) {
 	if !e.svc.LocalAdminExists() {
 		t.Fatal("a restricted administrator is still the local administrator")
 	}
-	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026") }); err != nil {
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+		return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026")
+	}); err != nil {
 		t.Fatal(err)
 	}
 	a := e.store.Lookup("alice")
