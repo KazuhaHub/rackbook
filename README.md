@@ -2236,8 +2236,9 @@ tells ids apart and is not secure.
 
 Release archives for Windows (amd64 and arm64) are zips containing
 `rackbook.exe`. The test suite and a smoke test of the built binary run natively
-on Windows Server (amd64) and Windows 11 (arm64) for every change, and every
-command works there: `check`, `export`, `list`, `get`, `add`, `set`, `rm`,
+on Windows Server (amd64) and Windows 11 (arm64) on every push to `main`, at
+release, and on a pull request that carries the label `verify-all` (see
+Development), not on every pull request. Every command works there: `check`, `export`, `list`, `get`, `add`, `set`, `rm`,
 `token`, `mcp` and `serve` (console, API, MCP, Git-backed writes and pull
 requests).
 
@@ -2252,10 +2253,21 @@ requests).
   repositories whose files are LF already (the usual case).
 - Paths in `rackbook.yml` are relative, with `/` or `\`; drive letters, UNC
   paths, rooted paths and `:` in a name are refused.
-- Not exercised on Windows (skipped in the tests, with a message): committing
-  symbolic links, and directory permission bits (`chmod`), which Windows does
-  not have. The race detector is not available on Windows arm64, so the tests
-  there run without `-race`.
+- Not exercised on Windows (skipped or relaxed in the tests, with a message):
+  committing symbolic links, file and directory permission bits (`chmod`, so the
+  mode checks), tests that make a directory read-only to force a write error, and
+  file names with a newline in them. The race detector is not available on
+  Windows arm64, so the tests there run without `-race`.
+- Windows has no mode 0600. The files that hold secrets (`secrets.enc`, the
+  state key file, the OAuth signing key) rely on the access rights the state
+  directory inherits, which for a directory under the user's profile means that
+  user, Administrators and SYSTEM. Keep the state directory there, not in a
+  shared folder.
+- Durability: a directory cannot be fsynced on Windows. Rackbook fsyncs the
+  file's contents and renames with write-through (`MoveFileEx` with
+  `MOVEFILE_WRITE_THROUGH`), which covers the replace-by-rename writes; a file
+  created in place, such as a new audit month file, has its directory entry
+  flushed by NTFS's own journal, which is lazy.
 
 ## Development
 

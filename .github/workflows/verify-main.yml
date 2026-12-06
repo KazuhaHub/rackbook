@@ -24,16 +24,17 @@ on:
       - "**.md"
       - "docs/**"
   pull_request:
-    types: [labeled, synchronize, opened, reopened]
+    types: [labeled, unlabeled, synchronize, opened, reopened]
     paths-ignore:
       - "**.md"
       - "docs/**"
   workflow_dispatch:
 
-# A pull request run that is skipped (no label, or another label was added) gets a
-# group of its own, so that it cannot cancel a matrix that is running.
+# A pull request run that is skipped (no label, or another label was added or removed)
+# gets a group of its own, so that it cannot cancel a matrix that is running. Removing
+# verify-all itself joins the group of the matrix and cancels it; the job is then skipped.
 concurrency:
-  group: verify-main-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'verify-all') && (github.event.action != 'labeled' || github.event.label.name == 'verify-all'))) && 'run' || github.run_id }}
+  group: verify-main-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name != 'pull_request' || (github.event.action == 'unlabeled' && github.event.label.name == 'verify-all') || (contains(github.event.pull_request.labels.*.name, 'verify-all') && (github.event.action != 'labeled' || github.event.label.name == 'verify-all'))) && 'run' || github.run_id }}
   cancel-in-progress: true
 
 permissions: {}

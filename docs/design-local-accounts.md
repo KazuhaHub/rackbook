@@ -258,9 +258,16 @@ passwords that would be among the first guesses.
 ### 4.3 Writing: one writer, audit first, and start
 
 Every write of the account store, change or counter, goes through **one writer**: a single mutex held from building
-the new state to the directory `fsync`. The in-memory state is replaced only after a write has landed, so a counter
+the new state to the directory `fsync` (on Windows, to the write-through rename: see below). The in-memory state is replaced only after a write has landed, so a counter
 write always encrypts the last *committed* state and can never persist an unaudited change. Every file is written
 as `*.tmp`, `fsync`ed, renamed into place, and the directory `fsync`ed, so a named file is always complete.
+
+*Windows.* A directory cannot be opened and fsynced there (the call fails with "Access is denied"), so on Windows the
+directory `fsync` is not done anywhere (`fsutil.SyncDir` does nothing). In its place the file's contents are still `fsync`ed
+and the rename is `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH` (`fsutil.Rename`), which returns only
+when the move is on disk. A file that is created in place and not renamed, such as a new audit month file, has its directory
+entry written by NTFS's journal, which is lazy: a power cut right after can lose the entry although the contents were
+`fsync`ed. Everything below that says "the directory `fsync`" means this on Windows.
 
 - **Counters** (failure counts, locks, `good_buckets`, `last_login`, `last_second_factor_failure`) keep the store's
   current `change` and `audit_seq` and carry no `change:` id. A failed attempt writes **nothing**: its counters live in
@@ -1270,7 +1277,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
     `--audit-retention-months` never deletes a month from the oldest account-store change on while files exist; this is the choice made for the
     time before serve reads the key, and piece 3 or 4 replaces it with the exact month. The pin outranks the "unfinished delete" of `head.json`.
     A hold that happened before the stores opened is remembered for each store, and each writes its own checkpoint.
-  - *Audit durability.* If the line is written and fsynced but closing the file or the fsync of the directory of a new month file fails, the line
+  - *Audit durability.* If the line is written and fsynced but closing the file or the fsync of the directory of a new month file fails (there is none on Windows), the line
     keeps its seq (the next append never reuses it) and `RecordSync` returns `ErrNotDurable`; the account writer then stops and leaves `.pending`
     for the next start to finish.
   - *Cipher.* XChaCha20-Poly1305 with a random 192-bit nonce replaces AES-256-GCM with 96 bits, because the store is rewritten at every counter and
@@ -1279,7 +1286,7 @@ and the online admin channel with `recover`, `invite`, `reset`, `unlock`, `disab
     the typed and the NFKC-folded length (U+FDFA is one character, not eighteen), the maximum the larger.
   - *Common-password list.* Superseded: the guard test and the 10 000-entry floor were removed (section 15).
   - *discard-store* shows the key id it tried and the one each file was encrypted under, and refuses unless `--key-is-lost` says that key is lost.
-  - *rekey --generate* writes the key file through a temporary file, fsyncs it, links it into place and fsyncs the directory before anything is
+  - *rekey --generate* writes the key file through a temporary file, fsyncs it, links it into place and fsyncs the directory (not possible on Windows, where the file's fsync is all there is) before anything is
     re-encrypted; a failure leaves nothing behind. A key file that is a symlink into the state directory is refused.
   - *wrong_key* messages say which key id each file needs.
   - *Second review.* For `secrets.enc`, `accept-restore` clears every secret when the log cannot be trusted, and also when the retained log holds,

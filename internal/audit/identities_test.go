@@ -226,7 +226,11 @@ func TestIdentitiesSurviveARestartAndAnUnreadableFileIsSetAside(t *testing.T) {
 	if got := l3.Identities(); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "identities.json.unreadable")); err != nil || !strings.Contains(string(b), "not json") {
+	asides, _ := filepath.Glob(filepath.Join(dir, "identities.json.unreadable-*"))
+	if len(asides) != 1 {
+		t.Fatalf("set aside: %v", asides)
+	}
+	if b, err := os.ReadFile(asides[0]); err != nil || !strings.Contains(string(b), "not json") {
 		t.Fatalf("%v %s", err, b)
 	}
 	// a nil log does nothing

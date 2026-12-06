@@ -193,6 +193,16 @@ func TestServeCaptchaEndToEnd(t *testing.T) {
 			return
 		}
 		stopped = true
+		// a server that has already ended cannot take the interrupt, and with no handler installed it would end this
+		// whole test binary
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("serve: %v", err)
+			}
+			return
+		default:
+		}
 		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
 		select {
 		case err := <-done:

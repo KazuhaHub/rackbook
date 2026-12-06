@@ -204,11 +204,17 @@ func (s *Slots) acquire(ctx context.Context, c Class) (func(), error) {
 	}
 }
 
-// Hold takes a slot as a hash would and keeps it until release is called, without hashing anything. It exists for
-// tests that need the slots full: filling them with real hashes costs memory and CPU, and on a small shared machine
-// that load slows the very check the test makes. The server never calls it.
+// Hold takes a slot as a hash would and keeps it until release is called, without hashing anything. TEST ONLY: the server
+// never calls it. It exists for tests that need the slots full: filling them with real hashes costs memory and CPU, and
+// on a small shared machine that load slows the very check the test makes. release may be called more than once; only
+// the first call frees the slot.
 func (s *Slots) Hold(ctx context.Context, c Class) (release func(), err error) {
-	return s.acquire(ctx, c)
+	rel, err := s.acquire(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(rel) }, nil
 }
 
 // Hasher runs argon2id in the slots.

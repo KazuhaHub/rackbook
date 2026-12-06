@@ -19,6 +19,7 @@ env:
 jobs:
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     defaults:
@@ -47,6 +48,8 @@ jobs:
     name: ${{ matrix.name }}
     needs: web
     runs-on: ${{ matrix.runner }}
+    # the slowest platform took about 15 minutes in run 47654384672 (macos-amd64, with failures); a hang must not hold a runner for the 6 hours of the default
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
