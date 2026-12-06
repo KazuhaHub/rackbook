@@ -41,6 +41,7 @@ import {
   type Mine,
   type MyPasskey,
 } from '@/lib/accountsApi'
+import { apiFetch } from '@/lib/api'
 import { logout } from '@/lib/auth'
 import { createCredential, isCancelled, passkeysSupported } from '@/lib/webauthn'
 import { useMeta } from '@/providers/meta'
@@ -541,6 +542,16 @@ function SessionsCard({ m }: { m: Mine }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const owned = m.tokens.length + m.grants.length
+  // the warning is read again when the dialog opens, so that it reflects the current network and state; if that fails it is shown, to be safe
+  const [locksOut, setLocksOut] = useState(m.signOutLocksOut)
+  const openDialog = () => {
+    setLocksOut(m.signOutLocksOut)
+    setOpen(true)
+    apiFetch<Mine>('/account/local').then(
+      (fresh) => setLocksOut(fresh.signOutLocksOut),
+      () => setLocksOut(true),
+    )
+  }
   const out = async () => {
     setBusy(true)
     setError('')
@@ -568,7 +579,7 @@ function SessionsCard({ m }: { m: Mine }) {
           </Row>
         </dl>
         {(pending > 0 || m.revocations.all) && <p className="text-xs text-muted-foreground">{A.pending}</p>}
-        <Button variant="outline" onClick={() => setOpen(true)}>
+        <Button variant="outline" onClick={openDialog}>
           <LogOut /> {A.signOut}
         </Button>
       </CardContent>
@@ -578,7 +589,7 @@ function SessionsCard({ m }: { m: Mine }) {
             <AlertDialogTitle>{A.dialogTitle}</AlertDialogTitle>
             <AlertDialogDescription>{A.dialogBody}</AlertDialogDescription>
           </AlertDialogHeader>
-          {m.signOutLocksOut && (
+          {locksOut && (
             <Alert variant="destructive" data-testid="locks-out">
               <TriangleAlert />
               <AlertDescription>{A.locksOut}</AlertDescription>

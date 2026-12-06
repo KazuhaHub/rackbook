@@ -575,6 +575,11 @@ func (s *Store) EndSessions(by Actor, username, reason string, now time.Time) er
 		if by.Identity == "local:"+username && by.Method == "local" && reason == "self" {
 			return endSessions(a, by.Bucket, now) // the holder's own: the network they are on stays, if it is known (self.go)
 		}
+		if by.Identity == "local:"+username && by.Method == "local" && reason == "reauth_failed" {
+			// three failed re-authentications end the sessions, but the known networks are untouched: a stolen cookie gains nothing from the
+			// list, and the holder must not be locked out by somebody else's failed attempts
+			return a.RenewSessions()
+		}
 		a.GoodBuckets = nil
 		return endSessions(a, "", now)
 	})

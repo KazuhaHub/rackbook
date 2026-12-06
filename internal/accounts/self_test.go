@@ -453,3 +453,32 @@ func TestTheLastPasskeyRuleReadsTheStateTheFailuresLeadTo(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Three failed re-authentications end the sessions and leave the known networks alone: a stolen cookie gains nothing from the list, and the
+// holder is not locked out by somebody else's failed attempts. An administrator's end of the sessions still forgets them.
+func TestFailedReauthenticationsKeepTheKnownNetworks(t *testing.T) {
+	e := newEnv(t)
+	s := e.mustOpen()
+	e.setupActive(s, "alice")
+	if err := s.Counter(nil, func(st *State) error {
+		st.Accounts["alice"].GoodBuckets = []GoodBucket{{Bucket: "198.51.100.0", Last: e.clk.Now()}, {Bucket: "192.0.2.0", Last: e.clk.Now()}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Snapshot().Accounts["alice"].SID
+	if err := s.EndSessions(Self("alice", "Alice", ""), "alice", "reauth_failed", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a := s.Snapshot().Accounts["alice"]
+	if a.SID == before || len(a.GoodBuckets) != 2 {
+		t.Fatalf("sid renewed %v, known networks %d", a.SID != before, len(a.GoodBuckets))
+	}
+	// anyone else passing that reason forgets them
+	if err := s.EndSessions(rootActor, "alice", "reauth_failed", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Snapshot().Accounts["alice"].GoodBuckets) != 0 {
+		t.Fatal("an administrator's end must forget the networks")
+	}
+}

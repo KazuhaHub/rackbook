@@ -207,7 +207,7 @@ Small (tens of accounts), decrypted once at start and kept in memory. Per accoun
 | `totp_failures`, `passkey_path_failures` | 8.4 |
 | `reauth_failures` | failed re-authentications since the last success (5.7) |
 | `locks` | active locks of scope `account` (8.3) |
-| `good_buckets` | up to 10 address buckets with a successful sign-in in the last 30 days; cleared on every reset, on disable and on *sessions ended*; the holder's own change that ends the sessions keeps only the network the request comes from, and only if it is already known (see "As built, piece 7") |
+| `good_buckets` | up to 10 address buckets with a successful sign-in in the last 30 days; cleared on every reset, on disable and on *sessions ended*; the holder's own change that ends the sessions keeps only the network the request comes from, and only if it is already known; three failed re-authentications leave them untouched (see "As built, piece 7") |
 | `pending` | an invite or reset: SHA-256 of the token, kind, scope, expires, issued by; the hold |
 | `pending_revocations` | API token names and OAuth grant ids still to revoke (5.11) |
 | `last_login`, `last_second_factor_failure` | time and address, shown on *My account* |
@@ -445,7 +445,7 @@ not required. When on, a user-verified passkey signs a local account in without 
 
 The same one-step form, in the reserved hashing slot, with one answer. `reauth_failures` is per account, in the
 store; a success resets it, and **three failures end every session of the account** (`sessions_ended`, `reason:
-reauth_failed`). A failure also counts toward `consecutive_failures`. SSO identities re-authenticate through the
+reauth_failed`); the account's known networks are **left untouched** by it (a stolen cookie gains nothing from the list, and the holder must not be locked out by someone else's failed attempts). A failure also counts toward `consecutive_failures`. SSO identities re-authenticate through the
 provider.
 
 ### 5.8 Admin reset
@@ -1778,6 +1778,7 @@ piece; its fix is not in a release yet.
 - **Notices are cleared by the holder.** 4.2 keeps `notices` "not yet shown to the holder", and gives no way to say they were: *Dismiss* writes `account_notices_seen` (a change of the store, so the log says
   when) up to the time of the last notice shown, so one that arrived meanwhile stays.
 - **Passkey rename** is a change with its own event, `factor_renamed` (section 10 lists add and remove only), because every write of the store is audited.
+- **Failed re-authentications keep the known networks.** `sessions_ended` with `reason: reauth_failed`, made by the account itself, renews the session id and secret and leaves `good_buckets` alone (4.2, 5.7); the same reason passed by anyone else still clears them.
 - **Self changes keep one known network, never more and never a new one.** 4.2 says `good_buckets` are cleared "on *sessions ended*". A change of the holder's own that ends the sessions (a new password, a replaced or removed authenticator, a removed passkey, *Sign out everywhere*) keeps, of the known networks, **only the network the request comes from, and only if it is already known**; it never adds one. Reason: a restricted account signs in with its password only from a known network (8.4), so forgetting all of them would lock a holder out once their session expires; but keeping all of them would let whoever last signed in from some network (Mallory) keep it known for thirty days, push the account to `passkey_only` again after the holder changed their password, and lock out a holder who has only an authenticator, even after *Unlock*. The holder's own network is the one they have just proved they are on. The holder's own end is recognised by the actor (`local:<username>`, method `local`) together with the reason `self`, never by the reason alone: an administrator, the command line, a reset and a disable clear every network, whatever reason they pass. The last passkey of a restricted account is also kept while the request's network is not known (it is then the only way in). For the same reason a new password and an authenticator replacement are **refused** (`unknown_network_locks_out`) while the account is `restricted` or `passkey_only` (derived state), has no passkey and the request's network is not known: they would forget every known network. *Sign out everywhere* is never refused; the page is told (`signOutLocksOut`) and warns first that afterwards only a passkey or an administrator's *Unlock* signs the account in. The last-factor rule reads the state the failures in memory lead to (`StateForCount` with the cap in force), as sign-in does.
 - **A change whose session could not continue** (the sessions ended between the change and the cookie) answers `200 {ok, signed_out}`: the change was made and audited, and the console says so and goes to the sign-in.
 - **Recovery without single sign-on.** Saving the sign-in settings from an SSO session needs a recent sign-in at the provider, so a broken provider is recovered through a local administrator (`/auth/login?local=1`) or by editing `auth.oidc` in `rackbook.yml` (and `rackbook accounts recover --grant-admin` when none exists).
