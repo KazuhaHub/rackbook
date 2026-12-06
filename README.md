@@ -1218,9 +1218,9 @@ passkey ceremony is rate limited per client (the first `CF-Connecting-IP` /
 
 Local accounts (a username, a password and a mandatory second factor) sign in **beside** single sign-on, not instead of
 it: `--auth login` offers whichever of SSO and local accounts are configured. The design is
-[docs/design-local-accounts.md](docs/design-local-accounts.md); pieces 1 to 6 are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
-read from `rackbook.yml` and flags, and edited on the [Sign-in & security page](#the-sign-in--security-page); My account and Users
-administration (piece 7) are not built yet.
+[docs/design-local-accounts.md](docs/design-local-accounts.md); all seven pieces are built (third-party notices: [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)). The sign-in settings below are
+read from `rackbook.yml` and flags, and edited on the [Sign-in & security page](#the-sign-in--security-page); people are managed in [Users](#users-local-accounts) and
+look after their own account on [My account](#my-account-a-local-account).
 
 **What you need.** `--auth login`, `--state-dir`, `--base-url` (https, the relying-party ID of passkeys), a session key,
 and a state key. The state key is 32 or more random bytes (`openssl rand -base64 32`), different from the session key.
@@ -1505,6 +1505,38 @@ there or a DNS rebinding is refused too; private, loopback and Tailscale (100.64
 it is treated as off), `oidc_secret_binding` and `oidc_pin_mismatch` (SSO is off), a CAPTCHA provider outage, and an audit log that cannot be
 written. Console demos of every state: `MOCK_LOGIN=1 MOCK_SIGNIN=<flags> npm --prefix web run dev:mock` (the flags are listed at the top of
 `web/dev/mockSignIn.ts`).
+
+### Users (local accounts)
+
+**Users → Local accounts** (`/admin/users/local`, administrators only; an API token, an OAuth or MCPHub access token, a viewer, an editor and an auditor
+with no admin role never reach it) lists the accounts with their state (invited, active, restricted, passkey only, reset pending, disabled, removed), role,
+which second factors they have (never their secrets), last sign-in, a running lock or an exhausted authenticator, the pending link, and the pending revocations. What
+an administrator can do is what `rackbook accounts` does, by the same code, with the administrator as the actor of the audit events (`target`, a `change:` id):
+
+- **Invite** a username (`^[a-z][a-z0-9._-]{0,31}$`, never used before, a removed name stays used) with a display name and, optionally, a role, which is saved
+  as `local:<username>` in `auth.roles` through the role editor's write path (if that fails the invite stands and the list offers *Assign a role*). The **link** (an invite or a reset)
+  is shown once, to the administrator who made it: it is not in the list, the audit log or the server log, and nothing is e-mailed. Copy it and pass it on yourself.
+- **Reset** (password, second factor, or a *full reset*, which says that whoever opens the link takes the account over), **Disable**, **Enable**, **Remove**
+  (a tombstone stays, so the name is never used again), **End sessions**, **Unlock** (clears the locks and counters and lifts *restricted* and *passkey only*).
+  Disable, remove and reset end the sessions and revoke the account's API tokens and OAuth grants.
+- **Revocations** are first recorded as pending in the same change and then carried out: a revocation that cannot be made yet (tokens.yml unreadable) stays listed on the row
+  with *Retry now*, is retried every minute and at start, and keeps the account from being enabled until it is done.
+- **What it refuses.** Disabling, removing or resetting **yourself**, and disabling, removing or resetting the **last active local administrator** while local accounts are the
+  only way in as an administrator (`sso_only` in force, or no single sign-on), are refused (`not_yourself`, `last_local_admin`); the command line is the way out of a lockout
+  (`rackbook accounts recover`). Every change needs a **recent authentication** (`403 reauth_required`: a local account re-authenticates with its password and second factor;
+  a person from single sign-on signs in at the provider again, within `auth.local.reauth_window`) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
+  The API is in [docs/api.md](docs/api.md#local-accounts-users-and-my-account-apiadminaccounts-apiaccountlocal).
+
+### My account (a local account)
+
+**My account** (`/account`) for a signed-in local account shows its details, last sign-in, warnings (a wrong second factor since the last sign-in, *restricted*, *passkey only*, only one
+second factor) and the notices of what an administrator did to it (reset, disabled, enabled, unlocked; *Dismiss* records that they were seen). Behind a recent authentication it can
+**change the password** (the strength rules of the design, with the `weak` and `common` messages), **add or replace the authenticator app**, **add, rename and remove passkeys**
+(up to ten; **the last second factor can never be removed**, because the second factor is mandatory), and **sign out everywhere**, with "Also revoke my API tokens and app connections"
+ticked by default and the list shown. A new password, a replaced or removed factor and signing out everywhere end every session of the account; the browser that made the change keeps
+its own. Sessions are stateless cookies, so the page describes this session rather than listing the others. A person who signs in through single sign-on keeps the page they had: identity,
+role, sign-in method and authorised MCP clients; nothing local appears there, and the local endpoints answer them `403 local_only`.
+Console demos of every state: `MOCK_LOGIN=1 MOCK_ACCOUNTS=<flags> MOCK_ACCOUNT_KIND=local npm --prefix web run dev:mock` (the flags are listed at the top of `web/dev/mockAccounts.ts`).
 
 ## Audit log
 
