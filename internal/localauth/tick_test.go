@@ -11,6 +11,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/audit"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 // Everything the memory of a refusal can hold is bounded, whatever the names (design 8.6): the throttle's tables by their fixed caps, the
@@ -274,6 +275,7 @@ func TestAFailedAuditBatchIsRequeuedAndTheStoreIsNotWritten(t *testing.T) {
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n"})
 	alice := e.addAccount("alice")
 	e.clk.Advance(40 * 24 * time.Hour) // the next month's file cannot be made once the directory is read-only
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(e.dir+"/audit", 0o500); err != nil {
 		t.Skip(err)
 	}

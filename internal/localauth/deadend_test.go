@@ -1,9 +1,7 @@
 package localauth
 
 import (
-	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -139,7 +137,10 @@ func TestDeadEndsAndWrongPasswordsLeaveTheSameState(t *testing.T) {
 // When the general slots are full, a network that is not known gets busy, after the queue time, and the reserved slot still serves a
 // network the account signs in from: the one hash a flood cannot take away. (8.6, "Hashing capacity under attack".)
 func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *testing.T) {
-	slots := accounts.NewSlots(3, 300*time.Millisecond) // two general slots and one reserved
+	// The queue is long enough that a slow runner cannot be mistaken for the queue: a check that is served at once is
+	// far inside the time a refused one waits.
+	const queue = time.Second
+	slots := accounts.NewSlots(3, queue) // two general slots and one reserved
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) {
 		o.Hasher = accounts.NewHasherCost(slots, 4096, 2, 1)
 	}})
@@ -147,30 +148,22 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	if r := e.login1(e.browser(addrA), alice, goodPassword, e.code(alice)); r.Status != 200 {
 		t.Fatalf("%d %s", r.Status, r.Body)
 	}
-	// fill the two general slots with long hashes
-	heavy := accounts.NewHasherCost(slots, 131072, 16, 1)
-	start := time.Now()
-	if _, err := heavy.Hash(t.Context(), accounts.ClassNormal, "x"); err != nil {
-		t.Fatal(err)
-	}
-	one := time.Since(start)
-	if one < time.Second {
-		heavy = accounts.NewHasherCost(slots, 131072, uint32(16*(1500*time.Millisecond/one))+1, 1)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var wg sync.WaitGroup
+	// Fill the two general slots. They are held, not used by real hashes: two 128 MiB hashes at once starve a small
+	// runner (the checks below then take longer than the bound for reasons that have nothing to do with the slots), and
+	// a hash cannot be stopped when the test ends.
 	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); heavy.Hash(ctx, accounts.ClassNormal, "x") }()
+		release, err := slots.Hold(t.Context(), accounts.ClassNormal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
 	}
-	time.Sleep(150 * time.Millisecond) // both hold a general slot now
 	hashed := e.svc.hashed.Load()
 	// networks it does not know: unknown names and real accounts alike are busy after the queue time, and no hash ran for them
 	for i, who := range []*person{{name: "ghost"}, alice} {
 		begin := time.Now()
 		r := e.login1(e.browser(fmt.Sprintf("198.51.100.%d", i+1)), who, "wrong wrong wrong", "")
-		if r.Status != 503 || r.code() != "busy" || r.Header.Get("Retry-After") == "" || time.Since(begin) < 250*time.Millisecond {
+		if r.Status != 503 || r.code() != "busy" || r.Header.Get("Retry-After") == "" || time.Since(begin) < queue*4/5 {
 			t.Fatalf("a new network, %s: %d %s after %v", who.name, r.Status, r.Body, time.Since(begin))
 		}
 	}
@@ -183,7 +176,7 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	for i, who := range []*person{alice, {name: "ghost"}, {name: "another ghost"}} {
 		begin := time.Now()
 		r := e.login1(e.browser(addrA), who, "wrong wrong wrong", "")
-		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) > 250*time.Millisecond {
+		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) > queue/2 {
 			t.Fatalf("the reserved slot, %s: %d %s after %v", who.name, r.Status, r.Body, time.Since(begin))
 		}
 		if i == 0 {
@@ -195,6 +188,4 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	if e.svc.hashed.Load() != hashed+3 {
 		t.Fatal("each reserved check hashed once")
 	}
-	cancel()
-	wg.Wait()
 }

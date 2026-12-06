@@ -15,6 +15,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/edit"
 	"github.com/kazuhahub/rackbook/internal/ledger"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 const miniConfig = `title: t
@@ -522,7 +523,7 @@ func TestDeletedCacheIsKeptCanBeDeletedAndIsExtendedFromTheLastTip(t *testing.T)
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal("no cache file: ", err)
 	}
-	if st, _ := os.Stat(file); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(file); testutil.UnixModes && st.Mode().Perm() != 0o600 {
 		t.Fatalf("%v", st.Mode())
 	}
 	if b, _ := os.ReadFile(file); strings.Contains(string(b), "ann@example.com") == false || !strings.Contains(string(b), `"tip"`) {

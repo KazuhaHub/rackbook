@@ -12,6 +12,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/statekey"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func TestChangeIsAuditedFirstAndSurvivesRestart(t *testing.T) {
@@ -65,7 +66,7 @@ func TestFileModes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Mode().Perm() != want {
+		if testutil.UnixModes && st.Mode().Perm() != want {
 			t.Errorf("%s has mode %v, want %v", path, st.Mode().Perm(), want)
 		}
 	}
@@ -75,7 +76,7 @@ func TestFileModes(t *testing.T) {
 	}
 	e.restart()
 	e.mustOpen()
-	if st, _ := os.Stat(filepath.Join(e.dir, "accounts")); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(filepath.Join(e.dir, "accounts")); testutil.UnixModes && st.Mode().Perm() != 0o700 {
 		t.Fatalf("the accounts directory is %v after start", st.Mode().Perm())
 	}
 }

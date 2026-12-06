@@ -9,6 +9,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 )
 
 // identitiesName is the file in the audit directory that remembers, for each
@@ -135,7 +137,7 @@ func (s *identityStore) load(l *Log) {
 		}
 		aside := s.path(l) + ".unreadable"
 		l.log.Error("audit log: identities.json cannot be read; it is set aside and the store starts empty", "err", err, "aside", filepath.Base(aside))
-		_ = os.Rename(s.path(l), aside)
+		_ = fsutil.Rename(s.path(l), aside)
 		return
 	}
 	for id, r := range f.Identities {
@@ -255,7 +257,7 @@ func (s *identityStore) write(l *Log) error {
 		os.Remove(tmp)
 		return werr
 	}
-	if err := os.Rename(tmp, s.path(l)); err != nil {
+	if err := fsutil.Rename(tmp, s.path(l)); err != nil {
 		return err
 	}
 	return syncDir(l.dir)

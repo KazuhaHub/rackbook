@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 )
 
 const migratedName = "migrated"
@@ -195,7 +196,7 @@ func (l *Log) writeMarker(m marker) error {
 		os.Remove(tmp)
 		return werr
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.Rename(tmp, path); err != nil {
 		return err
 	}
 	return syncDir(l.dir)

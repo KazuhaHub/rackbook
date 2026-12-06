@@ -204,6 +204,13 @@ func (s *Slots) acquire(ctx context.Context, c Class) (func(), error) {
 	}
 }
 
+// Hold takes a slot as a hash would and keeps it until release is called, without hashing anything. It exists for
+// tests that need the slots full: filling them with real hashes costs memory and CPU, and on a small shared machine
+// that load slows the very check the test makes. The server never calls it.
+func (s *Slots) Hold(ctx context.Context, c Class) (release func(), err error) {
+	return s.acquire(ctx, c)
+}
+
 // Hasher runs argon2id in the slots.
 type Hasher struct {
 	slots  *Slots

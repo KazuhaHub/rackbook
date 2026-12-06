@@ -17,6 +17,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/statekey"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func (e *env) serveAdmin() *AdminServer {
@@ -266,7 +267,7 @@ func TestAdminSocketIsPrivateAndExclusive(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	e.serveAdmin()
 	st, err := os.Stat(socketPath(e.dir))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("%v %v", st, err)
 	}
 	// the socket was made in a private directory (no process-wide umask) and moved to its name: nothing is left behind

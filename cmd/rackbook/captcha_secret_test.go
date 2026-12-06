@@ -208,6 +208,9 @@ func TestServeCaptchaEndToEnd(t *testing.T) {
 	for {
 		select {
 		case err := <-done:
+			// the server is gone, so there is nobody to take the interrupt that stop would send: without a handler it
+			// would end the whole test binary, and every test after this one with it
+			stopped = true
 			t.Fatalf("serve ended: %v\n%s", err, serveOut.String())
 		default:
 		}

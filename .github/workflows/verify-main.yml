@@ -1,0 +1,35 @@
+# Runs the full cross-platform verification (verify.yml: the Go tests natively on
+# Linux, macOS and Windows, amd64 and arm64, and a smoke test of the built binary)
+# outside a release. Pull request CI (ci.yml) runs Linux only, so a change that
+# works on Linux and breaks on macOS or Windows used to be found only when a tag
+# was pushed and release.yml called verify.yml, with nothing yet published.
+#
+# - Every push to main is checked, so a platform failure is seen at the merge and
+#   not at the tag. A newer push cancels a run that is still going: the newest
+#   commit contains everything before it, and nothing is lost by skipping the
+#   verdict of the commits in between.
+# - "Run workflow" (workflow_dispatch) on any branch checks it before it is merged:
+#   gh workflow run verify-main.yml --ref <branch>
+#   Use it for a pull request that touches file modes, sockets, paths, locking,
+#   signals or anything else that differs by operating system.
+name: verify-main
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+concurrency:
+  group: verify-main-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml

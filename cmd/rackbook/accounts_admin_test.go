@@ -120,7 +120,7 @@ func TestOnlineCommandsGoOverTheAdminChannelWhenAServerRuns(t *testing.T) {
 		return localauth.AdminEnv{Store: s, BaseURL: "https://ledger.example.com", InviteTTL: func() time.Duration { return 72 * time.Hour }, ResetTTL: func() time.Duration { return 24 * time.Hour }}
 	}, nil)
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err) // a skip here once hid a socket path that was too long for macOS
 	}
 	defer srv.Close()
 	// the offline path would fail: the running "server" holds the account store open, and the lock is not ours to take

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 )
 
 // Options configures a Log.
@@ -501,17 +502,10 @@ func (l *Log) writeHead() error {
 		os.Remove(tmp)
 		return werr
 	}
-	if err := os.Rename(tmp, filepath.Join(l.dir, headName)); err != nil {
+	if err := fsutil.Rename(tmp, filepath.Join(l.dir, headName)); err != nil {
 		return err
 	}
 	return syncDir(l.dir)
 }
 
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
+func syncDir(dir string) error { return fsutil.SyncDir(dir) }

@@ -312,7 +312,7 @@ jobs:
               done
             done
           done
-      # Build for the runner itself and run it once. The full smoke test runs natively on every platform in verify.yml at release.
+      # Build for the runner itself and run it once. The full smoke test runs natively on every platform in verify.yml on every push to main (verify-main.yml) and at release.
       - name: Smoke test linux/amd64
         run: make smoke-build
 

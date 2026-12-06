@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 )
 
 // The commit index answers "did this server make that commit, and for whom?"
@@ -395,7 +397,7 @@ func (l *Log) saveIndex(x *commitIndex) {
 		tmp := filepath.Join(l.dir, indexName+".tmp")
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
 			if err = os.Chmod(tmp, 0o600); err == nil {
-				err = os.Rename(tmp, filepath.Join(l.dir, indexName))
+				err = fsutil.Rename(tmp, filepath.Join(l.dir, indexName))
 			}
 		}
 		if err != nil {

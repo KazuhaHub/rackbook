@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func seqs(es []Event) string {
@@ -155,7 +156,7 @@ func TestCommitIndexIsACacheOfTheChain(t *testing.T) {
 		t.Fatalf("the area is part of the key: %+v", got)
 	}
 	st, err := os.Stat(filepath.Join(dir, indexName))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("%v %v", err, st)
 	}
 	var disk commitIndex

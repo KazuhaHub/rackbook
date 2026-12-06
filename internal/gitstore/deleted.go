@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/config"
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 	"github.com/kazuhahub/rackbook/internal/ledger"
 )
 
@@ -203,7 +204,7 @@ func (s *Store) saveDeleted(st *deletedState) {
 	if err == nil {
 		tmp := p + ".tmp"
 		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			if err = os.Rename(tmp, p); err != nil {
+			if err = fsutil.Rename(tmp, p); err != nil {
 				_ = os.Remove(tmp)
 			}
 		}

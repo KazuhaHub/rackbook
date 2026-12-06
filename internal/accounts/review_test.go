@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/audit"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func writeGrants(t *testing.T, dir string, ids ...string) {
@@ -229,7 +230,7 @@ func TestTmpFilesNeverFollowASymlink(t *testing.T) {
 	if string(readFile(t, victim)) != "do not touch" {
 		t.Fatal("a write followed a planted .tmp symlink")
 	}
-	if st, err := os.Stat(e.accountsPath("accounts.enc")); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(e.accountsPath("accounts.enc")); err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("store mode: %v %v", st, err)
 	}
 	// planted before a start: every kind of leftover .tmp goes, a symlink included, and the target stays

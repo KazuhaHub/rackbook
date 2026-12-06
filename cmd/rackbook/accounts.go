@@ -279,14 +279,7 @@ func loadNewKey(cmd *cobra.Command, stateDir string) (*statekey.Key, error) {
 // test seams for writeKeyFileDurably
 var (
 	syncKeyFile = func(f *os.File) error { return f.Sync() }
-	syncKeyDir  = func(dir string) error {
-		d, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer d.Close()
-		return d.Sync()
-	}
+	syncKeyDir  = fsutil.SyncDir
 )
 
 // writeKeyFileDurably writes content to path, which must not exist, with mode 0600: a temporary file in the same

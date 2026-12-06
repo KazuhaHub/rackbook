@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func roleEvents(t *testing.T, dir string) []Event {
@@ -40,7 +42,7 @@ func TestIdentitiesFileIsPrivateAtomicAndKeepsNoClaims(t *testing.T) {
 	}
 	p := filepath.Join(dir, "identities.json")
 	st, err := os.Stat(p)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("%v %v", err, st)
 	}
 	if _, err := os.Stat(p + ".tmp"); err == nil {
@@ -63,7 +65,7 @@ func TestIdentitiesFileIsPrivateAtomicAndKeepsNoClaims(t *testing.T) {
 	}
 	clk.t = clk.t.Add(time.Hour)
 	l.ObserveRole(signIn("a@example.com", "editor", false))
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(p); testutil.UnixModes && st.Mode().Perm() != 0o600 {
 		t.Fatalf("%v", st.Mode())
 	}
 	// the chain is untouched by the file: it verifies, and the directory has no other new file

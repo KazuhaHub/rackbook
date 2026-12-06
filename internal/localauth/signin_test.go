@@ -12,6 +12,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/login"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func TestSignInWithPasswordAndCode(t *testing.T) {
@@ -544,6 +545,7 @@ func TestAuditUnavailableFailsClosed(t *testing.T) {
 	alice := e.addAccount("alice")
 	// the next month's file cannot be created: the log cannot be written
 	e.clk.Advance(40 * 24 * time.Hour)
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := chmod(e.dir+"/audit", 0o500); err != nil {
 		t.Skip(err)
 	}

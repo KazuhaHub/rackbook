@@ -16,6 +16,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/signinedit"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 // The Sign-in & security page's API (docs/design-local-accounts.md, 9): who may use it, what a preview shows, what a save writes
@@ -599,6 +600,7 @@ func TestSignInAuditFailureIsReportedAndNoAuditLogIsAllowed(t *testing.T) {
 	set["throttle"].(map[string]any)["max"] = 6
 	// the audit log cannot take a line: the change is made (Git has it) and the answer says its audit event is missing, never "done"
 	dir := filepath.Join(e.root, "state", "audit")
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}
@@ -825,6 +827,7 @@ func TestSignInAuditFailureSaysWhichSecretsWereStored(t *testing.T) {
 	c["enabled"], c["provider"], c["site_key"] = true, "turnstile", "0x4AAAAAAABkMYinukE8nzYS"
 	set["oidc"].(map[string]any)["client_id"] = "client-2"
 	dir := filepath.Join(e.root, "state", "audit")
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}
