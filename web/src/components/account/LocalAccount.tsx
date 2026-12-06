@@ -136,7 +136,13 @@ function useChange() {
     setBusy(true)
     setError('')
     try {
-      await fn()
+      const r = (await fn()) as { signed_out?: boolean } | undefined
+      if (r?.signed_out) {
+        // the change was made, but the sessions ended meanwhile: say so, and go to the sign-in
+        toast.success(t.accounts.errors.changed_signed_out)
+        window.setTimeout(() => window.location.assign('/auth/login'), 2500)
+        return true
+      }
       if (done) toast.success(done)
       await qc.invalidateQueries({ queryKey: mineKey })
       return true

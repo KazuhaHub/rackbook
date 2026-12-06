@@ -320,8 +320,9 @@ func (s *Service) selfInfo(r *http.Request, username string) (login.LocalInfo, e
 }
 
 // ref names the request's session for the writer, which refuses a change when the session was ended meanwhile.
-func ref(info login.LocalInfo) accounts.SessionRef {
-	return accounts.SessionRef{SID: info.Sid, Issued: info.Issued}
+func (s *Service) ref(info login.LocalInfo) accounts.SessionRef {
+	cap := s.settings().NISTCap
+	return accounts.SessionRef{SID: info.Sid, Issued: info.Issued, NISTCap: cap}
 }
 
 // reissue gives the browser a session again after the account renewed its session id (a new password, a changed factor): every other
@@ -329,8 +330,10 @@ func ref(info login.LocalInfo) accounts.SessionRef {
 // does not start again). sid is the id the change left; if the sessions were ended since, nothing is issued.
 func (s *Service) reissue(w http.ResponseWriter, r *http.Request, info login.LocalInfo, sid string) error {
 	if _, err := s.o.Login.IssueLocal(w, r, login.LocalGrant{Username: info.Username, Name: info.Name, Factor: info.Factor, AuthAt: info.AuthAt, Reissue: true, Issued: info.Issued, Sid: sid}); err != nil {
+		// the change is made (and audited); only the cookie could not be issued, because the sessions ended in between: the answer says so,
+		// and never that the change failed
 		s.o.Login.ClearSession(w)
-		return apiErr(http.StatusConflict, "not_live", "this session has ended")
+		return apiErr(http.StatusOK, "changed_signed_out", "the change was made; this session ended meanwhile, so you are signed out")
 	}
 	return nil
 }
@@ -350,7 +353,7 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request, usernam
 	if err != nil {
 		return apiErr(http.StatusServiceUnavailable, "busy", msgBusy)
 	}
-	sid, err := s.store.ChangePassword(ref(info), username, addr, h)
+	sid, err := s.store.ChangePassword(s.ref(info), username, addr, h)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -392,7 +395,7 @@ func (s *Service) FinishTOTP(w http.ResponseWriter, r *http.Request, username, e
 		return apiErr(http.StatusUnprocessableEntity, "bad_code", "the code is not right")
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.SetTOTP(ref(info), username, addr, tf)
+	sid, err := s.store.SetTOTP(s.ref(info), username, addr, tf)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -406,7 +409,7 @@ func (s *Service) RemoveTOTP(w http.ResponseWriter, r *http.Request, username st
 		return err
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.RemoveTOTP(ref(info), username, addr)
+	sid, err := s.store.RemoveTOTP(s.ref(info), username, addr)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -449,7 +452,7 @@ func (s *Service) FinishPasskey(r *http.Request, username, ceremony string, cred
 	if err != nil {
 		return apiErr(http.StatusUnprocessableEntity, "passkey_failed", "the passkey could not be added")
 	}
-	return mapErr(s.store.AddPasskey(ref(info), username, addr, *pk))
+	return mapErr(s.store.AddPasskey(s.ref(info), username, addr, *pk))
 }
 
 // RenamePasskey gives one of the account's passkeys a new name.
@@ -463,7 +466,7 @@ func (s *Service) RenamePasskey(r *http.Request, username, id, name string) erro
 		return apiErr(http.StatusBadRequest, "bad_name", "a passkey needs a name")
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.RenamePasskey(ref(info), username, addr, id, name))
+	return mapErr(s.store.RenamePasskey(s.ref(info), username, addr, id, name))
 }
 
 // RemovePasskey removes one of the account's passkeys; the last second factor cannot be removed.
@@ -473,7 +476,7 @@ func (s *Service) RemovePasskey(w http.ResponseWriter, r *http.Request, username
 		return err
 	}
 	_, addr := s.where(r)
-	sid, err := s.store.RemovePasskey(ref(info), username, addr, id)
+	sid, err := s.store.RemovePasskey(s.ref(info), username, addr, id)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -528,5 +531,5 @@ func (s *Service) NoticesSeen(r *http.Request, username string, upTo time.Time) 
 		upTo = s.now()
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.NoticesSeen(ref(info), username, addr, upTo))
+	return mapErr(s.store.NoticesSeen(s.ref(info), username, addr, upTo))
 }

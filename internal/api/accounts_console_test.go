@@ -511,3 +511,14 @@ func TestSensitiveActionsAskSingleSignOnAdministratorsToSignInAgain(t *testing.T
 		t.Fatal("a change was committed without a recent sign-in")
 	}
 }
+
+// A change that was made but whose session could not continue is a success that says the person is signed out, never a failure.
+func TestAChangeThatSignsYouOutIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	e := newAccountsEnv(t, rolesOpts{})
+	e.fake.err = &accountview.Error{Status: 200, Code: "changed_signed_out", Message: "x"}
+	code, m, _ := e.do(t, "POST", "/api/account/local/password", bodyFor(route{"POST", "/api/account/local/password"}), local("vera"))
+	if code != 200 || m["ok"] != true || m["signed_out"] != true || m["error"] != nil {
+		t.Fatalf("%d %v", code, m)
+	}
+}

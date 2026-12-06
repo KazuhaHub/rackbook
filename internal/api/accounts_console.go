@@ -424,6 +424,12 @@ func (s *server) mineGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) mineDone(w http.ResponseWriter, err error) {
+	var ae *accountview.Error
+	if errors.As(err, &ae) && ae.Code == accountview.CodeChangedSignedOut {
+		// the change was made; only the session could not continue: success, with the fact that the person is signed out
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "signed_out": true})
+		return
+	}
 	if err != nil {
 		s.accountsFail(w, err)
 		return

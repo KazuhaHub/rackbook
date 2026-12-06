@@ -280,3 +280,88 @@ func TestThePasskeyOfAPasskeyOnlyAccountStays(t *testing.T) {
 		t.Fatalf("the authenticator does not sign a passkey_only account in, so it may go: %v", err)
 	}
 }
+
+// A self change must not take the account's way in: a restricted account signs in only from a known network, so a new password, a changed
+// factor and the holder's own sign out everywhere keep them. An administrator's end of the sessions forgets them (4.2).
+func TestSelfChangesKeepTheKnownNetworksOfARestrictedAccount(t *testing.T) {
+	e := newEnv(t)
+	s := e.mustOpen()
+	e.setupActive(s, "alice")
+	phc, _ := hashPassword("another long passphrase here")
+	seed := func() {
+		if err := s.Counter(nil, func(st *State) error {
+			a := st.Accounts["alice"]
+			a.State = StateRestricted
+			a.GoodBuckets = []GoodBucket{{Bucket: "203.0.113.0", Last: e.clk.Now()}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(what string) {
+		t.Helper()
+		a := s.Snapshot().Accounts["alice"]
+		if len(a.GoodBuckets) != 1 || a.State != StateRestricted {
+			t.Fatalf("%s took the known networks or the state: %+v", what, a)
+		}
+	}
+	seed()
+	if _, err := s.ChangePassword(SessionRef{}, "alice", "", phc); err != nil {
+		t.Fatal(err)
+	}
+	kept("a new password")
+	if err := s.AddPasskey(SessionRef{}, "alice", "", e.pk("k1", "Key")); err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := NewTOTPSecret()
+	f, _ := NewTOTPFactor(sec, TOTPCode(sec, TOTPStep(e.clk.Now())), e.clk.Now())
+	if _, err := s.SetTOTP(SessionRef{}, "alice", "", f); err != nil {
+		t.Fatal(err)
+	}
+	kept("a replaced authenticator")
+	if _, err := s.RemovePasskey(SessionRef{}, "alice", "", CredentialID([]byte("k1"))); err != nil {
+		t.Fatal(err)
+	}
+	kept("a removed passkey")
+	if _, err := s.RemoveTOTP(SessionRef{}, "alice", ""); !errors.Is(err, ErrLastFactor) {
+		t.Fatalf("%v", err)
+	}
+	if err := s.EndSessions(Self("alice", "Alice", ""), "alice", "self", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	kept("sign out everywhere")
+	if err := s.EndSessionsRevoking(Self("alice", "Alice", ""), "alice", "self", Revocations{Tokens: []string{"ci"}}, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	kept("sign out everywhere with revocations")
+	if err := s.EndSessions(rootActor, "alice", "admin", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Snapshot().Accounts["alice"].GoodBuckets) != 0 {
+		t.Fatal("an administrator ending the sessions must forget the known networks")
+	}
+}
+
+// The rule reads the state the failures in memory lead to, as sign-in does, not only the one the next tick writes.
+func TestTheLastPasskeyRuleReadsTheStateTheFailuresLeadTo(t *testing.T) {
+	e := newEnv(t)
+	s := e.mustOpen()
+	e.setupActive(s, "alice")
+	if err := s.AddPasskey(SessionRef{}, "alice", "", e.pk("k1", "Key")); err != nil {
+		t.Fatal(err)
+	}
+	const cap = 20
+	s.Counters("alice", func(a *Account, c *Cell) { c.Fails = cap }) // at the cap, not flushed: the stored state is still active
+	if st := s.Snapshot().Accounts["alice"].State; st != StateActive {
+		t.Fatalf("stored state %s", st)
+	}
+	id := CredentialID([]byte("k1"))
+	if _, err := s.RemovePasskey(SessionRef{NISTCap: cap}, "alice", "", id); !errors.Is(err, ErrLastFactor) {
+		t.Fatalf("at the cap the passkey is the only way in: %v", err)
+	}
+	// below the cap it may go
+	s.Counters("alice", func(a *Account, c *Cell) { c.Fails = 3 })
+	if _, err := s.RemovePasskey(SessionRef{NISTCap: cap}, "alice", "", id); err != nil {
+		t.Fatal(err)
+	}
+}

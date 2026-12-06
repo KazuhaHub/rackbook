@@ -1466,6 +1466,8 @@ sign-on signs in at the provider again). Every change writes `settings_changed` 
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
 
+**Recovery from a broken single sign-on configuration.** Saving the sign-in settings (and starting a test sign-in) from a single sign-on session needs a recent sign-in at the provider (design 6), so it needs a working live provider. If the provider is misconfigured or down, an administrator cannot save through an SSO session: sign in as a **local administrator** (`/auth/login?local=1`; a local session re-authenticates with its own password and second factor), or edit `auth.oidc` in `rackbook.yml` directly (a commit to the data repository, which the server reads on its next pull), and use `rackbook accounts recover <username> --grant-admin` if no local administrator exists.
+
 **What it refuses**, so that a save cannot lock people out:
 
 | Refusal (`error`) | When |

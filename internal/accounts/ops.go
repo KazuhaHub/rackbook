@@ -568,9 +568,11 @@ func (s *Store) EndSessions(by Actor, username, reason string, now time.Time) er
 		if a.State == StateRemoved {
 			return fmt.Errorf("%w: the account is removed", ErrBadState)
 		}
-		a.GoodBuckets = nil
 		a.ReauthFailures = 0 // the sessions that failed re-authentications are gone: the count starts again (5.7)
 		a.ReauthEpoch++
+		if reason != "self" { // the holder's own sign out everywhere keeps the known networks (self.go)
+			a.GoodBuckets = nil
+		}
 		return a.RenewSessions()
 	})
 	return err

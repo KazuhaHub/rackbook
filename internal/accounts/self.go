@@ -41,6 +41,22 @@ func CredentialID(id []byte) string { return base64.RawURLEncoding.EncodeToStrin
 type SessionRef struct {
 	SID    string
 	Issued time.Time
+	// NISTCap is the cap in force (8.4), so that the rules below read the state the failures in memory lead to, as sign-in does, and
+	// not only the stored one that the next tick writes. 0 = the stored state.
+	NISTCap int
+}
+
+// derived is the state of the account as sign-in sees it: the stored one moved forward by the failures in its cell.
+func (s *Store) derived(a *Account, cap int) string {
+	if cap <= 0 {
+		return a.State
+	}
+	s.cells.mu.Lock()
+	defer s.cells.mu.Unlock()
+	if c := s.cells.m[a.Username]; c != nil {
+		return StateForCount(a.State, c.Fails, cap)
+	}
+	return StateForCount(a.State, a.ConsecutiveFailures, cap)
 }
 
 // current says the session is still the account's: the same id, and not issued before the account's credentials_valid_after.
@@ -84,9 +100,10 @@ func (s *Store) selfChange(ref SessionRef, username, addr, event, code string, d
 	return sid, err
 }
 
-// endSessions renews the session id and secret and forgets the known networks, as EndSessions does.
+// endSessions renews the session id and secret, as EndSessions does. The known networks stay: ending sessions is about cookies, and a self
+// change (a new password, a changed factor) must not take away the account's way in: a restricted account signs in only from a known
+// network (8.4), so forgetting them would lock the holder out once the session expires.
 func endSessions(a *Account) error {
-	a.GoodBuckets = nil
 	a.ReauthFailures = 0 // the sessions that failed re-authentications are gone: the count starts again (5.7)
 	a.ReauthEpoch++
 	return a.RenewSessions()
@@ -195,7 +212,7 @@ func (s *Store) RemovePasskey(ref SessionRef, username, addr, id string) (string
 		}
 		// a factor that exists is not a factor that works: in passkey_only (8.4) only a passkey signs the account in, so its last
 		// passkey stays whatever else the account holds
-		if a.State == StatePasskeyOnly && len(a.Passkeys) == 1 {
+		if s.derived(a, ref.NISTCap) == StatePasskeyOnly && len(a.Passkeys) == 1 {
 			return ErrLastFactor
 		}
 		a.Passkeys = slices.Delete(a.Passkeys, i, i+1)
@@ -239,7 +256,17 @@ func (s *Store) EndSessionsRevoking(by Actor, username, reason string, rev Revoc
 		}
 		a.CredentialsValidAfter = now.UTC()
 		mergeRevocations(&a.PendingRevocations, rev)
-		return endSessions(a)
+		return endSessionsFor(a, reason)
 	})
 	return err
+}
+
+// endSessionsFor is the end of the sessions for a reason: the holder's own (self) keeps the known networks, as a self change does; an
+// administrator's or the command line's forgets them (4.2).
+func endSessionsFor(a *Account, reason string) error {
+	if reason == "self" {
+		return endSessions(a)
+	}
+	a.GoodBuckets = nil
+	return endSessions(a)
 }

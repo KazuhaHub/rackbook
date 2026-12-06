@@ -4,11 +4,13 @@ package accountview
 // (web/src/i18n/accounts/*.ts, "errors"), and never shows the sentence the server sends with it: scripts/check-i18n.mts reads this file
 // and fails when a code has no words, and codes_test.go fails when the sources use a code that is not listed here.
 const (
-	CodeAuditUnavailable   = "audit_unavailable"
-	CodeLastFactor         = "last_factor"
-	CodeNoSuchFactor       = "no_such_factor"
-	CodeTooManyPasskeys    = "too_many_passkeys"
-	CodePasskeyUsed        = "passkey_used"
+	CodeAuditUnavailable = "audit_unavailable"
+	CodeLastFactor       = "last_factor"
+	CodeNoSuchFactor     = "no_such_factor"
+	CodeTooManyPasskeys  = "too_many_passkeys"
+	CodePasskeyUsed      = "passkey_used"
+	// CodeChangedSignedOut is answered with status 200 as {ok: true, signed_out: true}: the change was made, the browser is signed out.
+	CodeChangedSignedOut   = "changed_signed_out"
 	CodeLoginRequired      = "login_required"
 	CodeNotLive            = "not_live"
 	CodeNoSuchAccount      = "no_such_account"

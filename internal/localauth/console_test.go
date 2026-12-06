@@ -755,12 +755,12 @@ func TestNothingIsIssuedToASessionEndedAfterTheChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := e.store.RemovePasskey(ref(info), "alice", "", "none")
+	sid, err := e.store.RemovePasskey(e.svc.ref(info), "alice", "", "none")
 	if err == nil {
 		t.Fatalf("%q", sid)
 	}
 	phc, _ := e.svc.hasher.Hash(context.Background(), accounts.ClassNormal, "a fresh passphrase for the ledger 2026")
-	sid, err = e.store.ChangePassword(ref(info), "alice", "", phc)
+	sid, err = e.store.ChangePassword(e.svc.ref(info), "alice", "", phc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,7 +770,7 @@ func TestNothingIsIssuedToASessionEndedAfterTheChange(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	rerr := e.svc.reissue(w, httptestRequest(b), info, sid)
-	if errCode(rerr) != "not_live" {
+	if errCode(rerr) != "changed_signed_out" {
 		t.Fatalf("%v", rerr)
 	}
 	for _, c := range w.Result().Cookies() {
@@ -779,7 +779,7 @@ func TestNothingIsIssuedToASessionEndedAfterTheChange(t *testing.T) {
 		}
 	}
 	// and a session that began before the end cannot change anything afterwards
-	if _, err := e.store.ChangePassword(ref(info), "alice", "", phc); !errors.Is(err, accounts.ErrSessionEnded) {
+	if _, err := e.store.ChangePassword(e.svc.ref(info), "alice", "", phc); !errors.Is(err, accounts.ErrSessionEnded) {
 		t.Fatalf("%v", err)
 	}
 }
@@ -817,5 +817,31 @@ func TestTheLastWorkingFactorOfAPasskeyOnlyAccountStays(t *testing.T) {
 	})
 	if errCode(err) != "last_factor" {
 		t.Fatalf("%v", err)
+	}
+}
+
+// The last local administrator under sso_only, restricted after failures: changing the password keeps their known networks, so they can still
+// sign in once the session expires, and the account is still a local administrator.
+func TestTheLastLocalAdminKeepsTheirWayInAfterAPasswordChange(t *testing.T) {
+	e := newEnv(t, envOpts{sso: true, auth: "  login: {sso_only: true}\n"})
+	alice := e.addAccount("alice")
+	b := e.signedIn(alice)
+	if err := e.store.Counter(nil, func(st *accounts.State) error {
+		a := st.Accounts["alice"]
+		a.State = accounts.StateRestricted
+		a.GoodBuckets = []accounts.GoodBucket{{Bucket: "203.0.113.10", Last: e.clk.Now()}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.svc.LocalAdminExists() {
+		t.Fatal("a restricted administrator is still the local administrator")
+	}
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026") }); err != nil {
+		t.Fatal(err)
+	}
+	a := e.store.Lookup("alice")
+	if len(a.GoodBuckets) != 1 || a.State != accounts.StateRestricted || !e.svc.LocalAdminExists() {
+		t.Fatalf("%+v", a)
 	}
 }

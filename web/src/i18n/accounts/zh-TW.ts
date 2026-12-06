@@ -7,6 +7,7 @@ export default {
     no_such_factor: '這個第二重驗證已經不存在。請重新整理頁面。',
     too_many_passkeys: '一個帳號最多可以有 10 個通行密鑰。請先移除一個。',
     passkey_used: '這個通行密鑰已經註冊過了。',
+    changed_signed_out: '變更已完成，但你的工作階段在這段期間已結束，所以你已登出。請重新登入。',
     login_required: '你的工作階段已結束，請重新登入。',
     not_live: '這個帳號在目前的狀態下無法這樣做。',
     no_such_account: '沒有這個帳號，它可能已被移除。請重新整理清單。',

@@ -397,6 +397,8 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   `auth.mcp.trusted_issuers` (`issuer`, `alias`, `kind`, `audience`, `introspection`), read-only. `banners` are `[{code, kind}]`:
   the `settings_problem` codes that hold now (`sso_only_without_local_admin`, `oidc_secret_binding`, `oidc_pin_mismatch`),
   `captcha_outage` and `audit_unavailable`.
+**Recovery from a broken single sign-on configuration.** Saving the sign-in settings (and starting a test sign-in) from a single sign-on session needs a recent sign-in at the provider (design 6), so it needs a working live provider. If the provider is misconfigured or down, an administrator cannot save through an SSO session: sign in as a **local administrator** (`/auth/login?local=1`; a local session re-authenticates with its own password and second factor), or edit `auth.oidc` in `rackbook.yml` directly (a commit to the data repository, which the server reads on its next pull), and use `rackbook accounts recover <username> --grant-admin` if no local administrator exists.
+
 - `GET /api/admin/signin/banners` → `{banners}`: the same list, for the banner the console shows to administrators.
 - `POST /api/admin/signin/preview` `{version, settings?, secrets?, message?}` → `200 {version, changed, file, diff, subject, changes:
   [{path, area, from, to}], areas, notes: [{code, message}], secrets: [{name, action}], repoints, fingerprint, pullRequest, readOnly,
@@ -523,7 +525,7 @@ audit_unavailable`:** the ones that write the account store, since they are audi
 calling session is still the account's current one: a session that was ended meanwhile (sign out everywhere, an administrator's *End sessions*, a password change) gets `401 login_required`
 and nothing is changed or issued. A password change, a replaced or removed factor and *Sign out everywhere* renew the account's session id and secret, which ends **every** session of the account; the
 browser that made the change is given a session again with the time of the authentication **and the start** of the one it replaces (the absolute lifetime does not begin again, and no sign-in is recorded), but only if the
-sessions were not ended in between (`409 not_live`, cookie cleared).
+sessions were not ended in between; if they were, the change **was made** and the answer is `200 {ok: true, signed_out: true}` with the cookie cleared (the console says so and goes to the sign-in), never an error. The known networks of the account (`good_buckets`) are **kept** by every change of the holder's own, including *Sign out everywhere*: ending sessions is about cookies, and a restricted account signs in only from a known network, so forgetting them would lock the holder out when the session expires. An administrator's or the command line's end of the sessions still forgets them.
 
 - `GET /api/account/local` → `{username, name, state, created, hasPassword, totp?, passkeys: [{id, name, added, backupEligible}], maxPasskeys, minLength, lastLogin?,
   lastSecondFactorFailure?, session: {issued, authAt, factor, recent, windowSeconds}, warnings, notices: [{time, kind, by}], tokens, grants, revocations}`.
