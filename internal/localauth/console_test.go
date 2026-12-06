@@ -786,15 +786,15 @@ func TestNothingIsIssuedToASessionEndedAfterTheChange(t *testing.T) {
 
 func TestPasskeyNamesAreCleaned(t *testing.T) {
 	for in, want := range map[string]string{
-		"  Work laptop  ":        "Work laptop",
-		"a‮evil‬":                "aevil",
-		"zero​width⁠joined":      "zerowidthjoined",
-		"bell\x07\x1b[31mred":    "bell[31mred",
-		"c1\u0085\u009fcontrols": "c1controls",
-		"line break":             "linebreak",
-		"iso⁦late⁩":              "isolate",
-		strings.Repeat("长", 100): strings.Repeat("长", 60),
-		"‮​  ":                   "",
+		"  Work laptop  ":             "Work laptop",
+		"a\u202eevil\u202c":           "aevil",
+		"zero\u200bwidth\u2060joined": "zerowidthjoined",
+		"bell\x07\x1b[31mred":         "bell[31mred",
+		"c1\u0085\u009fcontrols":      "c1controls",
+		"line\u2028break":             "linebreak",
+		"iso\u2066late\u2069":         "isolate",
+		strings.Repeat("长", 100):      strings.Repeat("长", 60),
+		"\u202e\u200b  ":              "",
 	} {
 		if got := cleanKeyName(in); got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
