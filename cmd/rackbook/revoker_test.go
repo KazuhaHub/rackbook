@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -179,6 +180,11 @@ func TestRevocationEndToEndInEveryWriteModeAndWithAFailingPush(t *testing.T) {
 			}
 			env := localauth.AdminEnv{Store: st, BaseURL: "https://ledger.example.com", Revoker: rv,
 				InviteTTL: func() time.Duration { return 72 * time.Hour }, ResetTTL: func() time.Duration { return 24 * time.Hour }}
+			// the record the reset starts in the background is waited for before tokens.yml is read for the verdict, and before the
+			// repository and the audit log go away; it still runs at the same time as the record layer called below
+			var background sync.WaitGroup
+			env.Background = background.Go
+			defer background.Wait()
 			// the reset records the revocations and applies them: refused from this moment, and nothing waited for git
 			resp := env.Do(localauth.AdminRequest{Cmd: "reset", Username: "alice", Scope: "all", Operator: "ops"})
 			if !resp.OK || len(resp.Links) != 1 {
@@ -198,8 +204,10 @@ func TestRevocationEndToEndInEveryWriteModeAndWithAFailingPush(t *testing.T) {
 			if a := st.Lookup("alice"); a.State != accounts.StateActive || !a.PendingRevocations.Empty() {
 				t.Fatalf("%+v", a)
 			}
-			// the record layer: made with a direct commit, or failing and retried; either way the token stays refused
+			// the record layer: made with a direct commit, or failing and retried; either way the token stays refused. It runs while
+			// the reset's own record may be writing and pushing, and must judge by what the branch holds, not by that write in flight.
 			err = localauth.RecordRevoked(ctx, st, rv)
+			background.Wait()
 			ts, _ := reg.List()
 			recorded := false
 			for _, tk := range ts {
@@ -218,6 +226,62 @@ func TestRevocationEndToEndInEveryWriteModeAndWithAFailingPush(t *testing.T) {
 				t.Fatal("the old token was accepted after the record layer ran")
 			}
 		})
+	}
+}
+
+// Two record runs at once, the first one's push held by the remote and then refused: the second must not take the revocation the
+// first has written into the checkout for the record. It judges by what the branch holds, so it waits for the first, finds the token
+// still unrecorded, tries, and reports its own refused push; neither run says the record was made.
+func TestRecordTokensDoesNotTrustARecordInFlight(t *testing.T) {
+	repo := newDataRepo(t)
+	reg := &tokens.Registry{Store: repo.open(t)}
+	ctx := context.Background()
+	created, err := reg.Create(ctx, tokens.CreateParams{Name: "ci", Scope: tokens.ScopeRead}, &auth.Identity{ID: "local:alice", Name: "Alice", Method: auth.MethodLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the remote holds every push until the test lets it go, then refuses it
+	gate := t.TempDir()
+	started, release := filepath.Join(gate, "started"), filepath.Join(gate, "release")
+	hook := "#!/bin/sh\ntouch '" + started + "'\nwhile [ ! -e '" + release + "' ]; do sleep 0.01; done\necho refused >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(repo.bare, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rv := accountRevoker{registry: reg}
+	ids := []string{created.Token.Hash}
+	var runs sync.WaitGroup
+	defer runs.Wait()
+	defer func() { _ = os.WriteFile(release, nil, 0o644) }() // a failure below must not leave a push held
+	first := make(chan error, 1)
+	runs.Go(func() { first <- rv.RecordTokens(ctx, ids) })
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first record run never reached the push")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// the first run's revocation is in the checkout, not on the branch
+	ts, err := reg.List()
+	if err != nil || len(ts) != 1 || ts[0].Revoked == "" {
+		t.Fatalf("the write in flight is not in the checkout: %+v %v", ts, err)
+	}
+	second := make(chan error, 1)
+	runs.Go(func() { second <- rv.RecordTokens(ctx, ids) })
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err == nil {
+		t.Fatal("the first run's push was refused and it said nothing")
+	}
+	if err := <-second; err == nil {
+		t.Fatal("the second run took the first one's write in flight for the record")
+	}
+	if ts, _ := reg.List(); len(ts) != 1 || ts[0].Revoked != "" {
+		t.Fatalf("a refused record stayed in the checkout: %+v", ts)
 	}
 }
 
