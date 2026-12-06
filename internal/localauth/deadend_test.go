@@ -176,7 +176,10 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	for i, who := range []*person{alice, {name: "ghost"}, {name: "another ghost"}} {
 		begin := time.Now()
 		r := e.login1(e.browser(addrA), who, "wrong wrong wrong", "")
-		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) > queue/2 {
+		// A check that waited in the queue would be refused busy after the queue time; one served at once answers
+		// sooner than that. The bound is the busy threshold above, not a guess at a runner's speed: macOS runners
+		// have taken over half the queue time for one small hash under the package's parallel load.
+		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) >= queue*4/5 {
 			t.Fatalf("the reserved slot, %s: %d %s after %v", who.name, r.Status, r.Body, time.Since(begin))
 		}
 		if i == 0 {
