@@ -155,7 +155,7 @@ for (const [port, url] of [[PORT, `${BASE}/`], [DEBUG_PORT, `http://127.0.0.1:${
 const vite = spawn(path.join(root, 'node_modules', '.bin', 'vite'), ['--mode', 'mock', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
   cwd: root,
   // MOCK_INFRA_*: the account page shows /infra access through an app role, the Roles tab the claim entries
-  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1' },
+  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1', MOCK_ACCOUNTS: 'warnings,evidence,revocations,sso-only,audit-down' },
   stdio: 'ignore',
   detached: true,
 })
@@ -346,7 +346,10 @@ const pages = [
   '/expiring',
   '/activity',
   '/account',
+  // My account of a local account, and Users → Local accounts, with the warnings, the evidence files, the revocations and the audit banner on
+  '/account?as=local',
   '/admin/users',
+  '/admin/users/local',
   '/admin/users/roles',
   '/admin/tokens',
   '/admin/grants',

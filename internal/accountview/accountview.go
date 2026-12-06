@@ -61,6 +61,8 @@ type Pending struct {
 	Kind    string    `json:"kind"` // invite | reset
 	Scope   string    `json:"scope,omitempty"`
 	Expires time.Time `json:"expires"`
+	// Expired says the link's time has passed.
+	Expired bool `json:"expired"`
 	// Issued says a link exists: a reset made by the offline command line has none until recover issues one.
 	Issued bool `json:"issued"`
 	// Held says the link is open in a browser now (5.2).

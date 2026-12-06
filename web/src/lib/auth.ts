@@ -74,7 +74,7 @@ export type LoginConfig = {
 }
 
 /** Methods that have a server-side session (and so a logout and an account page). */
-export const hasSession = (method?: string) => method === 'oidc' || method === 'passkey'
+export const hasSession = (method?: string) => method === 'oidc' || method === 'passkey' || method === 'local'
 
 export const accountQuery = {
   queryKey: ['rb', 'account'],

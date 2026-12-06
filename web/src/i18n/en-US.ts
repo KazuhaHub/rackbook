@@ -1,6 +1,7 @@
 // All user-facing copy in US English.
 import type { Messages } from './zh-CN.ts'
 import { plural } from './format.ts'
+import accounts from './accounts/en-US.ts'
 
 /** "1 record" / "2 records": the word that goes with n. */
 const pick = (n: number, one: string, other: string) => (plural(n) === 'one' ? one : other)
@@ -11,6 +12,7 @@ const messages = {
     role: { admin: 'Admin', editor: 'Editor', viewer: 'Viewer', none: 'No access' } as Record<string, string>,
     auditor: { label: 'Auditor', hint: 'Auditor is a capability apart from the role, granted by auth.auditors in rackbook.yml. It lets you see and export the audit areas of Activity and the audit log status. It does not let you reveal secrets or change anything, and Restore is shown only if your role is also editor or higher. Admins are not auditors automatically.', users: 'Auditors are set in auth.auditors, separately from roles. A group or app-role entry is matched against the groups and app roles of the person’s last sign-in since the server started; someone not seen since then matches only by name.' },
     method: {
+      local: 'Local account',
       oidc: 'Single sign-on (OIDC)',
       passkey: 'Passkey',
       'cloudflare-access': 'Cloudflare Access',
@@ -1734,6 +1736,7 @@ const messages = {
       },
     },
   },
+  accounts,
   signin: {
     nav: 'Sign-in & security',
     title: 'Sign-in & security',

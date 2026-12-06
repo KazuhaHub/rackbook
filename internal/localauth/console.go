@@ -111,7 +111,7 @@ func rowOf(a *accounts.Account, cfg *config.Config, set config.SignInSettings, n
 	}
 	r.TOTPLocked = a.TOTP != nil && set.TOTPPerDay > 0 && totpCount(a, now) >= set.TOTPPerDay
 	if p := a.Pending; p != nil {
-		r.Pending = &accountview.Pending{Kind: p.Kind, Scope: p.Scope, Expires: p.Expires, Issued: len(p.TokenHash) > 0, By: p.IssuedBy}
+		r.Pending = &accountview.Pending{Kind: p.Kind, Scope: p.Scope, Expires: p.Expires, Expired: len(p.TokenHash) > 0 && !now.Before(p.Expires), Issued: len(p.TokenHash) > 0, By: p.IssuedBy}
 		if !p.HeldUntil.IsZero() && p.HeldUntil.After(now) {
 			r.Pending.Held, r.Pending.HeldUntil = true, p.HeldUntil
 		}

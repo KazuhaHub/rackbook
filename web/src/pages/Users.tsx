@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState, PageHeader } from '@/components/common'
+import { LocalUsers } from '@/components/users/LocalUsers'
 import { RolesEditor } from '@/components/users/RolesEditor'
 import { roleLabel } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
@@ -32,7 +33,7 @@ export default function Users() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const admin = !!meta.user?.canAdmin
-  const tab = admin && /\/roles\/?$/.test(pathname) ? 'roles' : 'people'
+  const tab = admin && /\/roles\/?$/.test(pathname) ? 'roles' : admin && /\/local\/?$/.test(pathname) ? 'local' : 'people'
   const header = (
     <PageHeader icon={<UsersIcon />} title={U.title} description={tab === 'roles' ? t.auth.rolesEditor.description : undefined} />
   )
@@ -47,14 +48,18 @@ export default function Users() {
   return (
     <div>
       {header}
-      <Tabs value={tab} onValueChange={(v) => navigate(v === 'roles' ? '/admin/users/roles' : '/admin/users')}>
+      <Tabs value={tab} onValueChange={(v) => navigate(v === 'roles' ? '/admin/users/roles' : v === 'local' ? '/admin/users/local' : '/admin/users')}>
         <TabsList>
           <TabsIndicator />
           <TabsTrigger value="people">{t.auth.rolesEditor.tabPeople}</TabsTrigger>
+          <TabsTrigger value="local">{t.accounts.users.tab}</TabsTrigger>
           <TabsTrigger value="roles">{t.auth.rolesEditor.tabRoles}</TabsTrigger>
         </TabsList>
         <TabsContent value="people">
           <People />
+        </TabsContent>
+        <TabsContent value="local">
+          <LocalUsers />
         </TabsContent>
         <TabsContent value="roles">
           <RolesEditor />
