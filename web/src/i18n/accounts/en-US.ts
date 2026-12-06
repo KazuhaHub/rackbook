@@ -7,6 +7,7 @@ export default {
     no_such_factor: 'That second factor no longer exists. Reload the page.',
     too_many_passkeys: 'An account can have at most 10 passkeys. Remove one first.',
     passkey_used: 'This passkey is already registered.',
+    login_required: 'Your session has ended. Sign in again.',
     not_live: 'This account cannot do that in its present state.',
     no_such_account: 'There is no such account. It may have been removed: reload the list.',
     bad_code: 'The code is not right. Check the clock of your phone and try again.',

@@ -7,6 +7,7 @@ export default {
     no_such_factor: '这个第二重验证已经不存在。请刷新页面。',
     too_many_passkeys: '一个账号最多可以有 10 个通行密钥。请先删除一个。',
     passkey_used: '这个通行密钥已经注册过了。',
+    login_required: '你的会话已结束，请重新登录。',
     not_live: '这个账号在当前状态下不能这样做。',
     no_such_account: '没有这个账号，它可能已被删除。请刷新列表。',
     bad_code: '验证码不正确。请检查手机的时间后重试。',

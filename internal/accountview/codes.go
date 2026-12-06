@@ -9,6 +9,7 @@ const (
 	CodeNoSuchFactor       = "no_such_factor"
 	CodeTooManyPasskeys    = "too_many_passkeys"
 	CodePasskeyUsed        = "passkey_used"
+	CodeLoginRequired      = "login_required"
 	CodeNotLive            = "not_live"
 	CodeNoSuchAccount      = "no_such_account"
 	CodeBadCode            = "bad_code"
