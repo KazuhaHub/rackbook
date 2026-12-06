@@ -105,6 +105,9 @@ type AdminEnv struct {
 	// ConsoleGuard is run, in addition to Guard, inside every disable, remove and reset an administrator makes on the console: it
 	// refuses what would leave nobody able to sign in as an administrator.
 	ConsoleGuard func(st *accounts.State, username string) error
+	// Background runs the record in tokens.yml that a revocation (disable, reset, remove, the console's) starts and does not wait
+	// for; nil = in a goroutine. A test sets it to wait for that record before it reads tokens.yml or removes the repository.
+	Background func(func())
 }
 
 func (e AdminEnv) now() time.Time {
@@ -494,7 +497,12 @@ func (e AdminEnv) revoke(by accounts.Actor, user string, out *AdminResponse) {
 	out.Revoked.Tokens += n
 	out.Revoked.Grants += m
 	out.Lines = append(out.Lines, fmt.Sprintf("revoked %d API tokens and %d app connections of %s: refused from now on", n, m, user))
-	go func() { _ = RecordRevoked(context.Background(), e.Store, e.Revoker) }()
+	record := func() { _ = RecordRevoked(context.Background(), e.Store, e.Revoker) }
+	if e.Background != nil {
+		e.Background(record)
+		return
+	}
+	go record()
 }
 
 // ApplyRevocations carries out the pending revocations of one account. It resolves the AllOwned marker and the names, writes the

@@ -64,6 +64,16 @@ func (r *Registry) List() ([]Token, error) {
 	return append([]Token(nil), r.parsed...), r.perr
 }
 
+// ListSettled is List at the commit the clone last settled on: it waits for a write to tokens.yml in progress and never sees one in flight (see
+// gitstore.Store.StateFileSettled). It is for deciding what is still to be written, not for every request.
+func (r *Registry) ListSettled() ([]Token, error) {
+	b, _, err := r.Store.StateFileSettled(File)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(b)
+}
+
 // Listed is List for display: a token the local accounts have revoked is shown as revoked ("pending record": its entry in
 // tokens.yml has not been revoked yet), so the console does not offer it as active. List stays as the file has it, because the
 // record layer must see what is still to be revoked there.

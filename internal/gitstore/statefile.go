@@ -141,6 +141,15 @@ func (s *Store) StateFile(rel string) ([]byte, bool, error) {
 	return b, err == nil, err
 }
 
+// StateFileSettled is StateFile read while no write, pull or replay of this store is in progress: it waits for one that is. What
+// it returns is the commit the clone last settled on, never a write in flight (a change already in the checkout whose push then fails and is
+// taken back, or a file Git is rewriting). Use it to decide whether a write is needed; StateFile is for reads on every request.
+func (s *Store) StateFileSettled(rel string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.StateFile(rel)
+}
+
 // SecretScanner is the scanner of the current config, for callers that want to
 // refuse a label before starting a longer flow (a passkey nickname).
 func (s *Store) SecretScanner() *secretscan.Scanner { return s.Config().SecretScanner() }

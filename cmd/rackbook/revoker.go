@@ -64,8 +64,13 @@ func (r accountRevoker) TokenIDs(names []string) (map[string]string, error) {
 // direct commit to the tracked branch even in write.mode pr (the passkeys of single sign-on do the same: this is Rackbook's own
 // state, not ledger data, and a pull request nobody merges would leave the token alive in the record). A commit or a push that
 // fails is returned and retried; the revocation list already blocks the token.
+//
+// What is still to be revoked is read from the last settled commit (ListSettled), not from whatever the checkout holds now: another record
+// run (the one a reset starts, the one every minute) may have written the revocation into the checkout already and be pushing it.
+// Read then, the token would look revoked and be skipped, and when that push failed and was taken back this run would report
+// success with nothing recorded.
 func (r accountRevoker) RecordTokens(ctx context.Context, ids []string) error {
-	ts, err := r.registry.List()
+	ts, err := r.registry.ListSettled()
 	if err != nil {
 		return err
 	}
