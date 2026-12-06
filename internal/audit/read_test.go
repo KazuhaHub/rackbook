@@ -14,6 +14,24 @@ import (
 	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
+// fillEvents appends n copies of e in batches of 250: one write and one fsync for each, not for each line. A test that needs
+// thousands of lines and is not about how a single line is written uses it; on Windows an fsync costs tens of milliseconds
+// and thousands of them took minutes.
+func fillEvents(t *testing.T, l *Log, n int, e Event) {
+	t.Helper()
+	for n > 0 {
+		k := min(n, 250)
+		batch := make([]Event, k)
+		for i := range batch {
+			batch[i] = e
+		}
+		if _, _, err := l.RecordBatch(batch); err != nil {
+			t.Fatal(err)
+		}
+		n -= k
+	}
+}
+
 func seqs(es []Event) string {
 	var s []string
 	for _, e := range es {
@@ -101,9 +119,7 @@ func TestReadAcrossManyBlocks(t *testing.T) {
 	l, dir := newLog(t, Options{})
 	pad := strings.Repeat("x", 300)
 	const n = 1500 // about 600 KiB: many 64 KiB blocks
-	for i := 0; i < n; i++ {
-		l.Record(Event{Event: "login", Identity: "a@example.com", Reason: pad})
-	}
+	fillEvents(t, l, n, Event{Event: "login", Identity: "a@example.com", Reason: pad})
 	if st, _ := os.Stat(filepath.Join(dir, "audit-2026-11.jsonl")); st.Size() < 5*backBlock {
 		t.Fatalf("only %d bytes", st.Size())
 	}
@@ -569,9 +585,7 @@ func TestChainBreakAfterACommitLineDoesNotRebuildTheIndexEveryTime(t *testing.T)
 // every newer line.
 func TestDeepReadDoesNotParseTheNewerLines(t *testing.T) {
 	l, _ := newLog(t, Options{})
-	for i := 0; i < 5000; i++ {
-		l.Record(ev("login"))
-	}
+	fillEvents(t, l, 5000, ev("login"))
 	linesParsed.Store(0)
 	p, err := l.Read(Query{Before: 120, Limit: 5})
 	if err != nil || seqs(p.Events) != "119,118,117,116,115" {
@@ -581,9 +595,7 @@ func TestDeepReadDoesNotParseTheNewerLines(t *testing.T) {
 		t.Fatalf("%d lines parsed for a read at seq 120 of 5000", n)
 	}
 	// the file grows: the offsets follow
-	for i := 0; i < 700; i++ {
-		l.Record(ev("login"))
-	}
+	fillEvents(t, l, 700, ev("login"))
 	if p, _ := l.Read(Query{Before: 5600, Limit: 3}); seqs(p.Events) != "5599,5598,5597" {
 		t.Fatalf("%s", seqs(p.Events))
 	}

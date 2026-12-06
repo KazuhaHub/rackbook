@@ -112,6 +112,41 @@ func TestOfflineCommandsInviteResetRecoverWithoutAPasswordOnTheCommandLine(t *te
 	}
 }
 
+// adminDeadline is how long a step of the admin-channel test may take. A hang in the channel (the first time the Windows named
+// pipe ran, the server never shut down) must fail the test within a minute, not hold the run until the test timeout.
+const adminDeadline = 45 * time.Second
+
+func runWithin(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	type res struct {
+		out string
+		err error
+	}
+	c := make(chan res, 1)
+	go func() {
+		out, err := run(t, args...)
+		c <- res{out, err}
+	}()
+	select {
+	case r := <-c:
+		return r.out, r.err
+	case <-time.After(adminDeadline):
+		t.Fatalf("the command %v did not finish in %v: the admin channel hangs", args[:min(len(args), 2)], adminDeadline)
+		return "", nil
+	}
+}
+
+func closeWithin(t *testing.T, closeFn func()) {
+	t.Helper()
+	c := make(chan struct{})
+	go func() { closeFn(); close(c) }()
+	select {
+	case <-c:
+	case <-time.After(adminDeadline):
+		t.Error("the admin server did not shut down: Close hangs")
+	}
+}
+
 func TestOnlineCommandsGoOverTheAdminChannelWhenAServerRuns(t *testing.T) {
 	f := newAccountsFixture(t)
 	l, s := f.open(t)
@@ -122,9 +157,9 @@ func TestOnlineCommandsGoOverTheAdminChannelWhenAServerRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err) // a skip here once hid a socket path that was too long for macOS
 	}
-	defer srv.Close()
+	defer closeWithin(t, srv.Close)
 	// the offline path would fail: the running "server" holds the account store open, and the lock is not ours to take
-	out, err := run(t, f.args("accounts", "invite", "erin", "--operator", "ops")...)
+	out, err := runWithin(t, f.args("accounts", "invite", "erin", "--operator", "ops")...)
 	if err != nil || strings.Contains(out, "working on the files") || !strings.Contains(out, "https://ledger.example.com/auth/local/setup#") {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -133,14 +168,14 @@ func TestOnlineCommandsGoOverTheAdminChannelWhenAServerRuns(t *testing.T) {
 	}
 	// a wrong key is refused before anything is sent
 	other := newAccountsFixture(t)
-	if _, err := run(t, "accounts", "invite", "mallory", "--state-dir", f.state, "--state-key-file", other.keyFile); err == nil {
+	if _, err := runWithin(t, "accounts", "invite", "mallory", "--state-dir", f.state, "--state-key-file", other.keyFile); err == nil {
 		t.Fatal("a wrong key must not run a command")
 	}
 	if s.Snapshot().Accounts["mallory"] != nil {
 		t.Fatal("mallory was invited")
 	}
 	// errors of the server come back as errors of the command
-	if _, err := run(t, f.args("accounts", "disable", "nobody-here", "--yes")...); err == nil || !strings.Contains(err.Error(), "no such account") {
+	if _, err := runWithin(t, f.args("accounts", "disable", "nobody-here", "--yes")...); err == nil || !strings.Contains(err.Error(), "no such account") {
 		t.Fatalf("%v", err)
 	}
 }

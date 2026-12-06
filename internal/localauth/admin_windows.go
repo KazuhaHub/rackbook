@@ -54,11 +54,18 @@ type pipeListener struct {
 	done  chan struct{}
 	once  sync.Once
 	first bool
+
+	// the Accept in flight, if any: Close cancels its wait, and Accept closes the instance it waited on
+	accepting bool
+	acceptEnd chan struct{} // closed when that Accept returns
 }
 
 func (l *pipeListener) create(first bool) (windows.Handle, error) {
 	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: l.sd}
-	mode := uint32(windows.PIPE_ACCESS_DUPLEX)
+	// FILE_FLAG_OVERLAPPED: the instance is non-blocking. With a synchronous handle a pending ConnectNamedPipe or ReadFile
+	// blocks CloseHandle from another thread (the server then never shuts down) and the deadlines of the connection do
+	// nothing. os.NewFile sees that the handle is overlapped and puts it on the runtime poller, which has both.
+	mode := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
 	if first {
 		mode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
@@ -109,14 +116,47 @@ type pipeAddr string
 func (pipeAddr) Network() string  { return "pipe" }
 func (a pipeAddr) String() string { return string(a) }
 
+// connect waits for a client on the instance h, and gives up when Close cancels the wait.
+func connect(h windows.Handle) error {
+	ev, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(ev)
+	ov := &windows.Overlapped{HEvent: ev}
+	err = windows.ConnectNamedPipe(h, ov)
+	switch {
+	case err == nil, errors.Is(err, windows.ERROR_PIPE_CONNECTED):
+		return nil
+	case errors.Is(err, windows.ERROR_IO_PENDING):
+		var n uint32
+		return windows.GetOverlappedResult(h, ov, &n, true) // returns when a client comes or the wait is cancelled
+	}
+	return err
+}
+
 func (l *pipeListener) Accept() (net.Conn, error) {
 	l.mu.Lock()
 	h := l.next
-	l.mu.Unlock()
-	if h == 0 {
+	if h == 0 || l.accepting {
+		l.mu.Unlock()
 		return nil, net.ErrClosed
 	}
-	if err := windows.ConnectNamedPipe(h, nil); err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+	l.accepting, l.acceptEnd = true, make(chan struct{})
+	end := l.acceptEnd
+	l.mu.Unlock()
+	finish := func() {
+		l.mu.Lock()
+		l.accepting = false
+		l.mu.Unlock()
+		close(end)
+	}
+	if err := connect(h); err != nil {
+		windows.CloseHandle(h)
+		l.mu.Lock()
+		l.next = 0
+		l.mu.Unlock()
+		finish()
 		select {
 		case <-l.done:
 			return nil, net.ErrClosed
@@ -127,11 +167,23 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 	next, err := l.create(false)
 	if err != nil {
 		windows.CloseHandle(h)
+		finish()
 		return nil, err
 	}
 	l.mu.Lock()
 	l.next = next
+	closed := false
+	select {
+	case <-l.done:
+		closed = true
+		l.next = 0
+	default:
+	}
 	l.mu.Unlock()
+	finish()
+	if closed {
+		windows.CloseHandle(next)
+	}
 	return &pipeConn{f: os.NewFile(uintptr(h), l.name)}, nil
 }
 
@@ -139,11 +191,26 @@ func (l *pipeListener) Close() error {
 	l.once.Do(func() {
 		close(l.done)
 		l.mu.Lock()
-		h := l.next
-		l.next = 0
+		h, accepting, end := l.next, l.accepting, l.acceptEnd
+		if !accepting {
+			l.next = 0
+		}
 		l.mu.Unlock()
-		if h != 0 {
-			windows.CloseHandle(h) // ends a ConnectNamedPipe that waits
+		switch {
+		case h == 0:
+		case !accepting:
+			windows.CloseHandle(h)
+		default:
+			// Accept owns the instance and closes it when its wait ends. A cancel that arrives before the wait has begun
+			// finds nothing to cancel, so it is repeated until Accept has returned.
+			for done := false; !done; {
+				_ = windows.CancelIoEx(h, nil)
+				select {
+				case <-end:
+					done = true
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
 		}
 	})
 	return nil
@@ -162,7 +229,7 @@ func dialAdmin(ctx context.Context, stateDir string) (net.Conn, error) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OVERLAPPED, 0)
 		if err == nil {
 			return &pipeConn{f: os.NewFile(uintptr(h), name)}, nil
 		}

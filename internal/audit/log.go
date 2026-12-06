@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -420,7 +421,7 @@ func (l *Log) appendAll(es []Event) error {
 	}
 	path := filepath.Join(l.dir, name)
 	_, statErr := os.Stat(path)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|appendFlag|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
@@ -430,6 +431,10 @@ func (l *Log) appendAll(es []Event) error {
 		return err // the size is unknown: write nothing, never truncate blindly
 	}
 	size := st.Size()
+	if _, err := f.Seek(0, io.SeekEnd); err != nil { // where a write goes when appendFlag is empty
+		f.Close()
+		return err
+	}
 	_, werr := f.Write(buf)
 	if werr == nil {
 		l.meter("audit.fsync")

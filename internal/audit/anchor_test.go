@@ -371,12 +371,11 @@ func TestAnchorsAcrossManyLinesUseTheOffsetIndex(t *testing.T) {
 	t.Parallel()
 	l, dir := newLog(t, Options{})
 	var as []Anchor
-	for i := 1; i <= 1300; i++ {
-		l.Record(ev("login"))
-		if i%400 == 0 {
-			as = append(as, anchorOf(t, l, "2026-11-"+pad(i/400)))
-		}
+	for i := 400; i <= 1200; i += 400 {
+		fillEvents(t, l, 400, ev("login"))
+		as = append(as, anchorOf(t, l, "2026-11-"+pad(i/400)))
 	}
+	fillEvents(t, l, 100, ev("login"))
 	rev, err := l.ReviewAnchors(anchorFile(as...), nil, full)
 	if err != nil || rev.Summary.Checked != 3 || !l.Status().OK {
 		t.Fatalf("%+v %v %+v", rev, err, l.Status())
