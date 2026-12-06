@@ -4,6 +4,7 @@ package localauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -417,7 +418,7 @@ func TestMineShowsTheAccountAndNeverItsSecrets(t *testing.T) {
 	e := newEnv(t, envOpts{})
 	alice := e.addAccount("alice")
 	b := e.signedIn(alice)
-	if err := e.store.AddPasskey("alice", "", accounts.Passkey{ID: []byte("cred-id-1"), PublicKey: []byte("PUBLIC-KEY-MATERIAL"), UserHandle: []byte("h"), Name: "Laptop", Added: e.clk.Now()}); err != nil {
+	if err := e.store.AddPasskey(accounts.SessionRef{}, "alice", "", accounts.Passkey{ID: []byte("cred-id-1"), PublicKey: []byte("PUBLIC-KEY-MATERIAL"), UserHandle: []byte("h"), Name: "Laptop", Added: e.clk.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	m, err := e.mine(b, "alice")
@@ -572,7 +573,7 @@ func TestReplacingTheAuthenticatorAndTheLastFactorRule(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	// with a passkey beside it the authenticator may go
-	if err := e.store.AddPasskey("alice", "", accounts.Passkey{ID: []byte("k1"), PublicKey: []byte("p"), UserHandle: []byte("h"), Name: "Key", Added: e.clk.Now()}); err != nil {
+	if err := e.store.AddPasskey(accounts.SessionRef{}, "alice", "", accounts.Passkey{ID: []byte("k1"), PublicKey: []byte("p"), UserHandle: []byte("h"), Name: "Key", Added: e.clk.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error { return e.svc.RemoveTOTP(w, r, "alice") }); err != nil {
@@ -717,5 +718,104 @@ func TestTheSignInPathDoesNotReachTheConsole(t *testing.T) {
 				t.Errorf("%s mentions %s", f, banned)
 			}
 		}
+	}
+}
+
+// The browser that changed the password keeps its session's start (the absolute lifetime does not begin again), and no sign-in is recorded.
+func TestReissuedSessionKeepsItsStartAndRecordsNoSignIn(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	alice := e.addAccount("alice")
+	b := e.signedIn(alice)
+	before, _ := e.mine(b, "alice")
+	logins := len(e.events("login"))
+	e.clk.Advance(5 * time.Minute)
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+		return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.mine(b, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Session.Issued.Equal(before.Session.Issued) || !after.Session.AuthAt.Equal(before.Session.AuthAt) {
+		t.Fatalf("issued %v -> %v, authAt %v -> %v", before.Session.Issued, after.Session.Issued, before.Session.AuthAt, after.Session.AuthAt)
+	}
+	if got := len(e.events("login")); got != logins {
+		t.Fatalf("a re-issued session recorded %d sign-ins", got-logins)
+	}
+}
+
+// Sessions ended between the change and the cookie: nothing is issued, and the cookie is cleared.
+func TestNothingIsIssuedToASessionEndedAfterTheChange(t *testing.T) {
+	e := newEnv(t, envOpts{sso: true})
+	alice := e.addAccount("alice")
+	b := e.signedIn(alice)
+	info, err := e.svc.selfInfo(httptestRequest(b), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := e.store.RemovePasskey(ref(info), "alice", "", "none")
+	if err == nil {
+		t.Fatalf("%q", sid)
+	}
+	phc, _ := e.svc.hasher.Hash(context.Background(), accounts.ClassNormal, "a fresh passphrase for the ledger 2026")
+	sid, err = e.store.ChangePassword(ref(info), "alice", "", phc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// an administrator ends the sessions before the cookie is issued
+	if r := e.svc.AccountDo(ssoAdmin, accountview.Op{Cmd: "end-sessions", Username: "alice"}); !r.OK {
+		t.Fatalf("%+v", r)
+	}
+	w := httptest.NewRecorder()
+	rerr := e.svc.reissue(w, httptestRequest(b), info, sid)
+	if errCode(rerr) != "not_live" {
+		t.Fatalf("%v", rerr)
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.MaxAge >= 0 && c.Value != "" {
+			t.Fatalf("a session cookie was issued after the sessions ended: %s", c.Name)
+		}
+	}
+	// and a session that began before the end cannot change anything afterwards
+	if _, err := e.store.ChangePassword(ref(info), "alice", "", phc); !errors.Is(err, accounts.ErrSessionEnded) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestPasskeyNamesAreCleaned(t *testing.T) {
+	for in, want := range map[string]string{
+		"  Work laptop  ":        "Work laptop",
+		"a‮evil‬":                "aevil",
+		"zero​width⁠joined":      "zerowidthjoined",
+		"bell\x07\x1b[31mred":    "bell[31mred",
+		"c1\u0085\u009fcontrols": "c1controls",
+		"line break":             "linebreak",
+		"iso⁦late⁩":              "isolate",
+		strings.Repeat("长", 100): strings.Repeat("长", 60),
+		"‮​  ":                   "",
+	} {
+		if got := cleanKeyName(in); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestTheLastWorkingFactorOfAPasskeyOnlyAccountStays(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	alice := e.addAccount("alice")
+	b := e.signedIn(alice)
+	if err := e.store.AddPasskey(accounts.SessionRef{}, "alice", "", accounts.Passkey{ID: []byte("k1"), PublicKey: []byte("p"), UserHandle: []byte("h"), Name: "Key", Added: e.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.Counter(nil, func(st *accounts.State) error { st.Accounts["alice"].State = accounts.StatePasskeyOnly; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+		return e.svc.RemovePasskey(w, r, "alice", accounts.CredentialID([]byte("k1")))
+	})
+	if errCode(err) != "last_factor" {
+		t.Fatalf("%v", err)
 	}
 }

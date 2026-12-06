@@ -50,7 +50,7 @@ func (f *fakeAccounts) took() []string {
 
 func (f *fakeAccounts) AccountList(self string) accountview.List {
 	f.note("list self=%s", self)
-	return accountview.List{Accounts: []accountview.Row{{Username: "dana", State: "active", Revocations: accountview.Revocations{Tokens: []string{}, Grants: []string{}}}}, Evidence: []string{}}
+	return accountview.List{Accounts: []accountview.Row{{Username: "erin", State: "active"}, {Username: "dana", State: "active", Revocations: accountview.Revocations{Tokens: []string{}, Grants: []string{}}}}, Evidence: []string{}}
 }
 
 func (f *fakeAccounts) AccountDo(a accountview.Actor, op accountview.Op) accountview.Result {
@@ -453,6 +453,13 @@ func TestInviteWithARoleSavesItThroughTheRoleEditor(t *testing.T) {
 		t.Fatalf("%d %v", code, m)
 	}
 	// Assign gives an account without an entry its role
+	// a name that is no account gets nothing
+	if code, m, _ = e.do(t, "POST", "/api/admin/accounts/nobody/role", map[string]any{"role": "viewer"}, as(adminU)); code != 404 || m["error"] != "no_such_account" {
+		t.Fatalf("%d %v", code, m)
+	}
+	if strings.Contains(e.serverFile(t), `local:nobody`) {
+		t.Fatal("a role was saved for no account")
+	}
 	code, m, _ = e.do(t, "POST", "/api/admin/accounts/erin/role", map[string]any{"role": "viewer"}, as(adminU))
 	if code != 200 || m["role"] != "viewer" {
 		t.Fatalf("%d %v", code, m)
@@ -482,5 +489,25 @@ func TestInviteStandsWhenTheRoleCannotBeSaved(t *testing.T) {
 	}
 	if strings.Contains(e.serverFile(t), "local:dana") {
 		t.Fatal("a read-only server committed")
+	}
+}
+
+// Design 6: saving roles, saving the sign-in settings, starting a test sign-in and creating an API token need a recent sign-in of a
+// person from single sign-on too. The only exception is approving an MCP client (internal/oauthserver).
+func TestSensitiveActionsAskSingleSignOnAdministratorsToSignInAgain(t *testing.T) {
+	t.Parallel()
+	e := newAccountsEnv(t, rolesOpts{})
+	e.recent.Store(false)
+	head := sh(t, e.server, "rev-parse", "HEAD")
+	for _, r := range []route{
+		{"POST", "/api/admin/roles"}, {"POST", "/api/admin/signin"}, {"POST", "/api/admin/signin/sso/test"}, {"POST", "/api/admin/tokens"},
+	} {
+		code, m, _ := e.do(t, r.method, r.path, map[string]any{"name": "ci", "scope": "read"}, as(adminU))
+		if code != 403 || m["error"] != "reauth_required" || !strings.HasPrefix(fmt.Sprint(m["reauth"]), "/auth/oidc/start") {
+			t.Errorf("%s %s: %d %v", r.method, r.path, code, m)
+		}
+	}
+	if sh(t, e.server, "rev-parse", "HEAD") != head {
+		t.Fatal("a change was committed without a recent sign-in")
 	}
 }

@@ -1462,7 +1462,7 @@ restart. Its two tabs follow the design (docs/design-local-accounts.md, section 
 lines of the keys that change are touched), after a diff of the file and the list of keys that change. With `write.mode: pr` it opens a
 pull request, and nothing changes until it is merged. A stale draft is a conflict (reload and make the change again), a `rackbook.yml`
 that does not load pauses the page, and saving needs a **recent authentication** of a local account (`403 reauth_required`; a person from single
-sign-on re-authenticates at the provider). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
+sign-on signs in at the provider again). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
 
@@ -1524,7 +1524,7 @@ an administrator can do is what `rackbook accounts` does, by the same code, with
 - **What it refuses.** Disabling, removing or resetting **yourself**, and disabling, removing or resetting the **last active local administrator** while local accounts are the
   only way in as an administrator (`sso_only` in force, or no single sign-on), are refused (`not_yourself`, `last_local_admin`); the command line is the way out of a lockout
   (`rackbook accounts recover`). Every change needs a **recent authentication** (`403 reauth_required`: a local account re-authenticates with its password and second factor;
-  a person from single sign-on signs in at the provider again, within `auth.local.reauth_window`) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
+  a person from single sign-on signs in at the provider again, within `auth.local.reauth_window`; the same holds for saving roles, the sign-in settings and creating API tokens; approving an MCP client is the one exception) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
   The API is in [docs/api.md](docs/api.md#local-accounts-users-and-my-account-apiadminaccounts-apiaccountlocal).
 
 ### My account (a local account)

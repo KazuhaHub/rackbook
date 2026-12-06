@@ -44,6 +44,8 @@ func mapErr(err error) error {
 		return apiErr(http.StatusConflict, "too_many_passkeys", err.Error())
 	case errors.Is(err, accounts.ErrCredentialUsed):
 		return apiErr(http.StatusConflict, "passkey_used", err.Error())
+	case errors.Is(err, accounts.ErrSessionEnded):
+		return apiErr(http.StatusUnauthorized, "login_required", "this session has ended")
 	case errors.Is(err, accounts.ErrNotLive):
 		return apiErr(http.StatusConflict, "not_live", err.Error())
 	case errors.Is(err, accounts.ErrNoSuchUser):
@@ -317,11 +319,18 @@ func (s *Service) selfInfo(r *http.Request, username string) (login.LocalInfo, e
 	return info, nil
 }
 
+// ref names the request's session for the writer, which refuses a change when the session was ended meanwhile.
+func ref(info login.LocalInfo) accounts.SessionRef {
+	return accounts.SessionRef{SID: info.Sid, Issued: info.Issued}
+}
+
 // reissue gives the browser a session again after the account renewed its session id (a new password, a changed factor): every other
-// session ended, this one continues, with the time of the authentication it replaces.
-func (s *Service) reissue(w http.ResponseWriter, r *http.Request, info login.LocalInfo) error {
-	if _, err := s.o.Login.IssueLocal(w, r, login.LocalGrant{Username: info.Username, Name: info.Name, Factor: info.Factor, AuthAt: info.AuthAt}); err != nil {
-		return apiErr(http.StatusInternalServerError, "internal", "internal error")
+// session ended, this one continues, with the time of the authentication it replaces and the time it was issued (the absolute lifetime
+// does not start again). sid is the id the change left; if the sessions were ended since, nothing is issued.
+func (s *Service) reissue(w http.ResponseWriter, r *http.Request, info login.LocalInfo, sid string) error {
+	if _, err := s.o.Login.IssueLocal(w, r, login.LocalGrant{Username: info.Username, Name: info.Name, Factor: info.Factor, AuthAt: info.AuthAt, Reissue: true, Issued: info.Issued, Sid: sid}); err != nil {
+		s.o.Login.ClearSession(w)
+		return apiErr(http.StatusConflict, "not_live", "this session has ended")
 	}
 	return nil
 }
@@ -341,10 +350,11 @@ func (s *Service) ChangePassword(w http.ResponseWriter, r *http.Request, usernam
 	if err != nil {
 		return apiErr(http.StatusServiceUnavailable, "busy", msgBusy)
 	}
-	if err := s.store.ChangePassword(username, addr, h); err != nil {
+	sid, err := s.store.ChangePassword(ref(info), username, addr, h)
+	if err != nil {
 		return mapErr(err)
 	}
-	return s.reissue(w, r, info)
+	return s.reissue(w, r, info, sid)
 }
 
 func selfHold(username string) string { return "self:" + username }
@@ -382,10 +392,11 @@ func (s *Service) FinishTOTP(w http.ResponseWriter, r *http.Request, username, e
 		return apiErr(http.StatusUnprocessableEntity, "bad_code", "the code is not right")
 	}
 	_, addr := s.where(r)
-	if err := s.store.SetTOTP(username, addr, tf); err != nil {
+	sid, err := s.store.SetTOTP(ref(info), username, addr, tf)
+	if err != nil {
 		return mapErr(err)
 	}
-	return s.reissue(w, r, info)
+	return s.reissue(w, r, info, sid)
 }
 
 // RemoveTOTP removes the authenticator; the last second factor cannot be removed.
@@ -395,10 +406,11 @@ func (s *Service) RemoveTOTP(w http.ResponseWriter, r *http.Request, username st
 		return err
 	}
 	_, addr := s.where(r)
-	if err := s.store.RemoveTOTP(username, addr); err != nil {
+	sid, err := s.store.RemoveTOTP(ref(info), username, addr)
+	if err != nil {
 		return mapErr(err)
 	}
-	return s.reissue(w, r, info)
+	return s.reissue(w, r, info, sid)
 }
 
 // BeginPasskey starts the registration of a passkey for the signed-in account.
@@ -428,7 +440,8 @@ func (s *Service) BeginPasskey(r *http.Request, username string) (accountview.Pa
 
 // FinishPasskey verifies the attestation and stores the passkey.
 func (s *Service) FinishPasskey(r *http.Request, username, ceremony string, credential json.RawMessage, name string) error {
-	if _, err := s.selfInfo(r, username); err != nil {
+	info, err := s.selfInfo(r, username)
+	if err != nil {
 		return err
 	}
 	bucket, addr := s.where(r)
@@ -436,20 +449,21 @@ func (s *Service) FinishPasskey(r *http.Request, username, ceremony string, cred
 	if err != nil {
 		return apiErr(http.StatusUnprocessableEntity, "passkey_failed", "the passkey could not be added")
 	}
-	return mapErr(s.store.AddPasskey(username, addr, *pk))
+	return mapErr(s.store.AddPasskey(ref(info), username, addr, *pk))
 }
 
 // RenamePasskey gives one of the account's passkeys a new name.
 func (s *Service) RenamePasskey(r *http.Request, username, id, name string) error {
-	if _, err := s.selfInfo(r, username); err != nil {
+	info, err := s.selfInfo(r, username)
+	if err != nil {
 		return err
 	}
-	name = strings.TrimSpace(cleanKeyName(name))
+	name = cleanKeyName(name)
 	if name == "" {
 		return apiErr(http.StatusBadRequest, "bad_name", "a passkey needs a name")
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.RenamePasskey(username, addr, id, name))
+	return mapErr(s.store.RenamePasskey(ref(info), username, addr, id, name))
 }
 
 // RemovePasskey removes one of the account's passkeys; the last second factor cannot be removed.
@@ -459,10 +473,11 @@ func (s *Service) RemovePasskey(w http.ResponseWriter, r *http.Request, username
 		return err
 	}
 	_, addr := s.where(r)
-	if err := s.store.RemovePasskey(username, addr, id); err != nil {
+	sid, err := s.store.RemovePasskey(ref(info), username, addr, id)
+	if err != nil {
 		return mapErr(err)
 	}
-	return s.reissue(w, r, info)
+	return s.reissue(w, r, info, sid)
 }
 
 // EndMySessions is "sign out everywhere": every session of the account ends, this one included. With revoke, the account's API tokens
@@ -505,12 +520,13 @@ func (s *Service) EndMySessions(w http.ResponseWriter, r *http.Request, username
 
 // NoticesSeen records that the holder has been shown the notices up to upTo (zero = all there are now).
 func (s *Service) NoticesSeen(r *http.Request, username string, upTo time.Time) error {
-	if _, err := s.selfInfo(r, username); err != nil {
+	info, err := s.selfInfo(r, username)
+	if err != nil {
 		return err
 	}
 	if upTo.IsZero() {
 		upTo = s.now()
 	}
 	_, addr := s.where(r)
-	return mapErr(s.store.NoticesSeen(username, addr, upTo))
+	return mapErr(s.store.NoticesSeen(ref(info), username, addr, upTo))
 }

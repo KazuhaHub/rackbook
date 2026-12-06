@@ -104,7 +104,7 @@ func (s *server) accountsWrite(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusNotFound, "local_unavailable", "local accounts are not available on this server: it has no state key")
 		return false
 	}
-	if s.o.Auth.RequireRecentSignIn(w, r) { // a person from single sign-on signs in at the provider again
+	if s.o.Auth.RequireRecentAuth(w, r) { // a person from single sign-on signs in at the provider again
 		return false
 	}
 	if s.o.Audit != nil && !s.o.Audit.Writable() {
@@ -322,6 +322,16 @@ func (s *server) accountsRole(w http.ResponseWriter, r *http.Request, user, role
 func (s *server) assignRole(r *http.Request, user, role string) string {
 	if s.o.ReadOnly {
 		return "read_only"
+	}
+	// only an existing local account gets a role entry (a removed one is a tombstone: its name is never used again)
+	exists := false
+	for _, a := range s.o.Accounts.AccountList("").Accounts {
+		if a.Username == user && a.State != "removed" {
+			exists = true
+		}
+	}
+	if !exists {
+		return "no_such_account"
 	}
 	entry := roles.LocalPrefix + user
 	var code string

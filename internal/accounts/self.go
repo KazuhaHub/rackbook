@@ -25,6 +25,9 @@ var (
 	ErrTooManyPasskeys = errors.New("an account holds at most 10 passkeys")
 	// ErrCredentialUsed says the passkey's credential id is already registered (here or on another account).
 	ErrCredentialUsed = errors.New("this passkey is already registered")
+	// ErrSessionEnded says the session that asked for the change is no longer the account's current one: the sessions were ended
+	// (sign out everywhere, an administrator, a password change) after the request began.
+	ErrSessionEnded = errors.New("this session has ended")
 	// ErrNotLive says the account is not one that can use My account (active, restricted or passkey_only).
 	ErrNotLive = errors.New("the account cannot do this in its present state")
 )
@@ -32,14 +35,35 @@ var (
 // CredentialID is the form of a passkey's credential id the console and the audit log use: base64url, no padding.
 func CredentialID(id []byte) string { return base64.RawURLEncoding.EncodeToString(id) }
 
-// selfChange runs fn on the live account username as the account itself.
-func (s *Store) selfChange(username, addr, event, code string, detail []string, fn func(a *Account, st *State) error) error {
+// SessionRef names the session that asks for a change: its id (renewed with the session secret whenever the sessions end) and when it was
+// issued. A change checks it inside the writer, so a session that was ended while the request was being prepared (the hash of a new
+// password, the check of a code) cannot make the change, and nothing is issued to it afterwards. An empty SID skips the check (the tests).
+type SessionRef struct {
+	SID    string
+	Issued time.Time
+}
+
+// current says the session is still the account's: the same id, and not issued before the account's credentials_valid_after.
+func (r SessionRef) current(a *Account) bool {
+	if r.SID == "" {
+		return true
+	}
+	if a.SID == "" || r.SID != a.SID {
+		return false
+	}
+	return r.Issued.IsZero() || a.CredentialsValidAfter.IsZero() || !r.Issued.Before(a.CredentialsValidAfter.Truncate(time.Second))
+}
+
+// selfChange runs fn on the live account username as the account itself, from the session ref. It returns the account's session id after
+// the change, which a caller that keeps its session issues it again under.
+func (s *Store) selfChange(ref SessionRef, username, addr, event, code string, detail []string, fn func(a *Account, st *State) error) (string, error) {
 	snap := s.Snapshot()
 	a := snap.Accounts[username]
 	if a == nil {
-		return ErrNoSuchUser
+		return "", ErrNoSuchUser
 	}
 	by := Self(username, a.Name, addr)
+	var sid string
 	_, err := s.Change(by.ev(event, "", code, detail...), func(st *State) error {
 		cur := st.Accounts[username]
 		if cur == nil {
@@ -48,9 +72,16 @@ func (s *Store) selfChange(username, addr, event, code string, detail []string, 
 		if !cur.Live() {
 			return ErrNotLive
 		}
-		return fn(cur, st)
+		if !ref.current(cur) {
+			return ErrSessionEnded
+		}
+		if err := fn(cur, st); err != nil {
+			return err
+		}
+		sid = cur.SID
+		return nil
 	})
-	return err
+	return sid, err
 }
 
 // endSessions renews the session id and secret and forgets the known networks, as EndSessions does.
@@ -63,11 +94,11 @@ func endSessions(a *Account) error {
 
 // ChangePassword sets a new password (the PHC string, already checked against the rules and hashed) and ends every
 // session of the account. The caller has re-authenticated.
-func (s *Store) ChangePassword(username, addr, phc string) error {
+func (s *Store) ChangePassword(ref SessionRef, username, addr, phc string) (string, error) {
 	if phc == "" {
-		return errors.New("a password is required")
+		return "", errors.New("a password is required")
 	}
-	return s.selfChange(username, addr, "password_changed", "", nil, func(a *Account, _ *State) error {
+	return s.selfChange(ref, username, addr, "password_changed", "", nil, func(a *Account, _ *State) error {
 		a.Password = phc
 		return endSessions(a)
 	})
@@ -75,11 +106,11 @@ func (s *Store) ChangePassword(username, addr, phc string) error {
 
 // SetTOTP enrols the authenticator, replacing the one the account has (one TOTP per account, 5.4). A replacement ends
 // the sessions of the account; a first authenticator does not.
-func (s *Store) SetTOTP(username, addr string, t *TOTP) error {
+func (s *Store) SetTOTP(ref SessionRef, username, addr string, t *TOTP) (string, error) {
 	if t == nil || len(t.Secret) == 0 {
-		return errors.New("an authenticator is required")
+		return "", errors.New("an authenticator is required")
 	}
-	return s.selfChange(username, addr, "factor_added", "totp", nil, func(a *Account, _ *State) error {
+	return s.selfChange(ref, username, addr, "factor_added", "totp", nil, func(a *Account, _ *State) error {
 		replace := a.TOTP != nil
 		a.TOTP = t
 		if replace {
@@ -91,8 +122,8 @@ func (s *Store) SetTOTP(username, addr string, t *TOTP) error {
 
 // RemoveTOTP removes the authenticator. It is refused (ErrLastFactor) when the account has no passkey, and ends the
 // sessions of the account.
-func (s *Store) RemoveTOTP(username, addr string) error {
-	return s.selfChange(username, addr, "factor_removed", "totp", nil, func(a *Account, _ *State) error {
+func (s *Store) RemoveTOTP(ref SessionRef, username, addr string) (string, error) {
+	return s.selfChange(ref, username, addr, "factor_removed", "totp", nil, func(a *Account, _ *State) error {
 		if a.TOTP == nil {
 			return ErrNoSuchFactor
 		}
@@ -105,12 +136,12 @@ func (s *Store) RemoveTOTP(username, addr string) error {
 }
 
 // AddPasskey adds a passkey (at most MaxPasskeys). A credential id that is registered anywhere in the store is refused.
-func (s *Store) AddPasskey(username, addr string, p Passkey) error {
+func (s *Store) AddPasskey(ref SessionRef, username, addr string, p Passkey) error {
 	if len(p.ID) == 0 {
 		return errors.New("a passkey is required")
 	}
 	want := CredentialID(p.ID)
-	return s.selfChange(username, addr, "factor_added", "passkey", []string{"name:" + p.Name, "credential:" + want}, func(a *Account, st *State) error {
+	_, err := s.selfChange(ref, username, addr, "factor_added", "passkey", []string{"name:" + p.Name, "credential:" + want}, func(a *Account, st *State) error {
 		if len(a.Passkeys) >= MaxPasskeys {
 			return ErrTooManyPasskeys
 		}
@@ -124,6 +155,7 @@ func (s *Store) AddPasskey(username, addr string, p Passkey) error {
 		a.Passkeys = append(a.Passkeys, p)
 		return nil
 	})
+	return err
 }
 
 func findPasskey(a *Account, id string) int {
@@ -131,8 +163,8 @@ func findPasskey(a *Account, id string) int {
 }
 
 // RenamePasskey gives the passkey with this id (base64url) a new name.
-func (s *Store) RenamePasskey(username, addr, id, name string) error {
-	return s.selfChange(username, addr, "factor_renamed", "passkey", []string{"credential:" + id}, func(a *Account, _ *State) error {
+func (s *Store) RenamePasskey(ref SessionRef, username, addr, id, name string) error {
+	_, err := s.selfChange(ref, username, addr, "factor_renamed", "passkey", []string{"credential:" + id}, func(a *Account, _ *State) error {
 		i := findPasskey(a, id)
 		if i < 0 {
 			return ErrNoSuchFactor
@@ -140,11 +172,12 @@ func (s *Store) RenamePasskey(username, addr, id, name string) error {
 		a.Passkeys[i].Name = name
 		return nil
 	})
+	return err
 }
 
 // RemovePasskey removes the passkey with this id (base64url). It is refused (ErrLastFactor) when it is the account's last
 // second factor, and ends the sessions of the account.
-func (s *Store) RemovePasskey(username, addr, id string) error {
+func (s *Store) RemovePasskey(ref SessionRef, username, addr, id string) (string, error) {
 	var name string
 	snap := s.Snapshot()
 	if a := snap.Accounts[username]; a != nil {
@@ -152,12 +185,17 @@ func (s *Store) RemovePasskey(username, addr, id string) error {
 			name = a.Passkeys[i].Name
 		}
 	}
-	return s.selfChange(username, addr, "factor_removed", "passkey", []string{"name:" + name, "credential:" + id}, func(a *Account, _ *State) error {
+	return s.selfChange(ref, username, addr, "factor_removed", "passkey", []string{"name:" + name, "credential:" + id}, func(a *Account, _ *State) error {
 		i := findPasskey(a, id)
 		if i < 0 {
 			return ErrNoSuchFactor
 		}
 		if a.TOTP == nil && len(a.Passkeys) == 1 {
+			return ErrLastFactor
+		}
+		// a factor that exists is not a factor that works: in passkey_only (8.4) only a passkey signs the account in, so its last
+		// passkey stays whatever else the account holds
+		if a.State == StatePasskeyOnly && len(a.Passkeys) == 1 {
 			return ErrLastFactor
 		}
 		a.Passkeys = slices.Delete(a.Passkeys, i, i+1)
@@ -168,14 +206,15 @@ func (s *Store) RemovePasskey(username, addr, id string) error {
 // NoticesSeen clears the notices the holder has now been shown (an administrator's reset, disable, enable or unlock of
 // the account, 4.2). It is a change of its own, so that the log says when the holder saw them. Nothing is written when
 // there is nothing to clear.
-func (s *Store) NoticesSeen(username, addr string, upTo time.Time) error {
+func (s *Store) NoticesSeen(ref SessionRef, username, addr string, upTo time.Time) error {
 	if a := s.Snapshot().Accounts[username]; a == nil || len(a.Notices) == 0 {
 		return nil
 	}
-	return s.selfChange(username, addr, "account_notices_seen", "", nil, func(a *Account, _ *State) error {
+	_, err := s.selfChange(ref, username, addr, "account_notices_seen", "", nil, func(a *Account, _ *State) error {
 		a.Notices = slices.DeleteFunc(a.Notices, func(n Notice) bool { return !n.Time.After(upTo) })
 		return nil
 	})
+	return err
 }
 
 // EndSessionsRevoking is EndSessions that also records the account's API tokens and OAuth grants as revoked (5.11,

@@ -10,10 +10,11 @@ import (
 
 // Re-authentication (docs/design-local-accounts.md, 6): a sensitive action needs a person who fully authenticated recently.
 // The session service answers whether a request's session did (login.Service.RecentAuth); the window is
-// auth.local.reauth_window. A local account is sent to the re-authentication page. A person who signed in through single
-// sign-on is sent through the provider (the last sign-in at the provider counts) for the account administration only
-// (RequireRecentSignIn); the older gates (an API token, the roles, the sign-in settings, approving an MCP client) still ask local
-// accounts alone. Every other credential is not a person's session and is never asked.
+// auth.local.reauth_window. A local account is sent to the re-authentication page, a person who signed in through single
+// sign-on is sent through the provider (the last sign-in at the provider counts), and every other credential is not a
+// person's session and is never asked. The one exception is approving an MCP client in the built-in authorization server
+// (RequireRecentLocalAuth): it asks local accounts alone, because a grant's claims are bounded from the sign-in that approved
+// it and an SSO session up to a day old may approve one.
 
 type recentAuther interface {
 	RecentAuth(r *http.Request, window time.Duration) bool
@@ -27,7 +28,7 @@ const OIDCReauthPath = "/auth/oidc/start"
 
 // NeedsReauth says id is a local account's session whose last full authentication is older than the window, so that the
 // sensitive action it asks for must wait for a re-authentication.
-func (a *Authenticator) NeedsReauth(r *http.Request, id *Identity) bool { return a.needs(r, id, false) }
+func (a *Authenticator) NeedsReauth(r *http.Request, id *Identity) bool { return a.needs(r, id, true) }
 
 // needs is NeedsReauth, and with sso also for a person who signed in through single sign-on.
 func (a *Authenticator) needs(r *http.Request, id *Identity, sso bool) bool {
@@ -52,13 +53,12 @@ func (a *Authenticator) needs(r *http.Request, id *Identity, sso bool) bool {
 // RequireRecentAuth answers 403 reauth_required, with the page to go to and to come back from, and returns true when the
 // request is a local session that must re-authenticate first. The console opens the page and returns.
 func (a *Authenticator) RequireRecentAuth(w http.ResponseWriter, r *http.Request) bool {
-	return a.require(w, r, false)
+	return a.require(w, r, true)
 }
 
-// RequireRecentSignIn is RequireRecentAuth that also asks a person from single sign-on to sign in at the provider again (6): the
-// gate of the account administration.
-func (a *Authenticator) RequireRecentSignIn(w http.ResponseWriter, r *http.Request) bool {
-	return a.require(w, r, true)
+// RequireRecentLocalAuth is RequireRecentAuth for local accounts alone: the gate of approving an MCP client, the one exception (see above).
+func (a *Authenticator) RequireRecentLocalAuth(w http.ResponseWriter, r *http.Request) bool {
+	return a.require(w, r, false)
 }
 
 func (a *Authenticator) require(w http.ResponseWriter, r *http.Request, sso bool) bool {

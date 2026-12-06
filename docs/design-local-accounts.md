@@ -1704,7 +1704,7 @@ piece; its fix is not in a release yet.
 - **Users → Local accounts** (`/admin/users/local`, `web/src/components/users/LocalUsers.tsx`) and the endpoints `GET|POST /api/admin/accounts`
   and `POST /api/admin/accounts/{username}/{action}` (`reset`, `unlock`, `disable`, `enable`, `remove`, `end-sessions`, `revocations`, `role`),
   documented in docs/api.md. Administrators only, on a person's session (`humanOnly`: no API token, OAuth or MCPHub access token), same-origin and
-  JSON checks as every `/api` write, `RequireRecentSignIn` on every change, and `503 audit_unavailable` before anything runs while the audit log cannot
+  JSON checks as every `/api` write, `RequireRecentAuth` on every change, and `503 audit_unavailable` before anything runs while the audit log cannot
   be written. The list shows state, the role `auth.roles` gives, which factors exist (a count, never material), last sign-in, a running `account` lock,
   an exhausted authenticator, the pending link (held, expired, not yet issued) and the pending revocations, and the evidence files a start set aside.
 - **One path.** The operations are `localauth.AdminEnv.Do`, the code of the online command line, which now takes an optional `Actor` (never read from the
@@ -1738,7 +1738,7 @@ piece; its fix is not in a release yet.
   factor) and does not list the others.
 - **Re-authentication.** `403 reauth_required` carries the page to go to: a local account to `/auth/local/reauth` (piece 4), and now a person who signed in through
   single sign-on to `/auth/oidc/start?return=…`, because design 6 counts "the last SSO sign-in within `auth.local.reauth_window`". `login.Service.RecentAuth` says it for
-  both, from the session's `aat` or `oidc` time; `auth.RequireRecentSignIn` is the gate (see the deviations for what it covers). The console follows the `reauth` path
+  both, from the session's `aat` or `oidc` time; `auth.RequireRecentAuth` is the gate (see the deviations for its one exception). The console follows the `reauth` path
   for both.
 - **New change events** (the writer recognises only the names it lists): `factor_renamed` and `account_notices_seen`. The table of section 10 also has `sessions_ended`
   with `reason: admin`. All carry `change:<id>`, the identity of the person (or administrator) and, for an administrator, the `target`.
@@ -1759,11 +1759,11 @@ piece; its fix is not in a release yet.
 
 **Where it differs from, or fills in, the text above:**
 
-- **Single sign-on re-authentication covers the account administration only.** Design 6 says every sensitive action asks for `aat` or the last SSO sign-in within the window. The gates
-  built in piece 4 (creating an API token, saving roles, saving the sign-in settings, approving an MCP client) still ask local accounts alone, because the built-in authorization
-  server was built to approve a grant on an SSO session up to a day old (its claims are bounded from that sign-in, `TestGrantClaimsAreBoundedFromTheApprovingSignIn`), and changing that
-  was not this piece's to decide. The new gate, `RequireRecentSignIn`, asks both. Extending it to the older gates is one line each (`RequireRecentAuth` becomes `RequireRecentSignIn`) and
-  is listed as an open decision for the owner.
+- **Single sign-on re-authentication follows design 6 everywhere, with one exception.** `auth.RequireRecentAuth` asks local accounts and people from single sign-on: creating an API token,
+  saving roles, saving the sign-in settings, starting a test sign-in and every account change. The one exception is **approving an MCP client** in the built-in authorization server
+  (`RequireRecentLocalAuth`, local accounts alone): that server was built to approve a grant on an SSO session up to a day old, and its claims are bounded from that sign-in
+  (`TestGrantClaimsAreBoundedFromTheApprovingSignIn`). A test holds the gates (`TestSensitiveActionsAskSingleSignOnAdministratorsToSignInAgain`). An SSO session that cannot say when it signed in
+  (a deployment whose session layer has no `RecentAuth`) is not asked.
 - **The provider is not told to ask for a password.** `auth.oidc` has no `prompt=login` (authcore's `Begin` takes none), so an administrator sent through the provider is signed in
   silently if the provider's own session is alive. That still refreshes the session's sign-in time, which is what the design counts; a provider that must prove the person again has to
   set a short session itself.
@@ -1776,6 +1776,10 @@ piece; its fix is not in a release yet.
 - **Notices are cleared by the holder.** 4.2 keeps `notices` "not yet shown to the holder", and gives no way to say they were: *Dismiss* writes `account_notices_seen` (a change of the store, so the log says
   when) up to the time of the last notice shown, so one that arrived meanwhile stays.
 - **Passkey rename** is a change with its own event, `factor_renamed` (section 10 lists add and remove only), because every write of the store is audited.
+- **A session cannot outlive its end through a change in flight.** Every self change carries the calling session's id (`accounts.SessionRef`) into the writer, which refuses it (`ErrSessionEnded`, `401 login_required`) when the
+  sessions were ended since the request began (the hash of a password, the check of a code); the cookie issued afterwards is bound to the id the change left, keeps the original start and records no sign-in.
+- **The last working factor.** `last_factor` counts factors that can sign the account in under its present state: in `passkey_only` the last passkey stays even with an authenticator beside it (which, then, may go).
+  Under `sso_only` the last local administrator keeps a working factor by the same rule.
 - **Adding a factor does not end sessions; replacing or removing one does.** The design does not say. A replaced authenticator or a removed passkey may be the one that was lost or stolen, so
   the sessions end; adding changes nothing for the sessions that exist.
 - **No QR code**, as in piece 4: the seed is shown for typing, with an `otpauth://` link.

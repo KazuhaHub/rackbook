@@ -293,7 +293,7 @@ func (s *Server) consentDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	// approving a client hands out a credential: a local account re-authenticates first (6), before the request is used up, so
 	// that the consent page can be opened again after the re-authentication
-	if body.Approve && s.o.Auth.RequireRecentAuth(w, r) {
+	if body.Approve && s.o.Auth.RequireRecentLocalAuth(w, r) {
 		return
 	}
 	p := s.takePending(body.Req, who, false)
