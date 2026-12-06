@@ -578,6 +578,12 @@ function SessionsCard({ m }: { m: Mine }) {
             <AlertDialogTitle>{A.dialogTitle}</AlertDialogTitle>
             <AlertDialogDescription>{A.dialogBody}</AlertDialogDescription>
           </AlertDialogHeader>
+          {m.signOutLocksOut && (
+            <Alert variant="destructive" data-testid="locks-out">
+              <TriangleAlert />
+              <AlertDescription>{A.locksOut}</AlertDescription>
+            </Alert>
+          )}
           <div className="space-y-2">
             <div className="flex items-start gap-2">
               <Checkbox id="end-revoke" checked={revoke && owned > 0} disabled={owned === 0} onCheckedChange={(v) => setRevoke(v === true)} className="mt-0.5" />

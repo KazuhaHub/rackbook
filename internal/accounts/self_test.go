@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/audit"
 )
 
 // The changes an account makes to itself (5.12): password, factors, sessions, notices.
@@ -343,12 +345,51 @@ func TestSelfChangesKeepOnlyTheCurrentKnownNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	only("sign out everywhere with revocations", bob)
-	// a network that is not already known is never added: the holder on a new network ends up with none
+	// from a network that is not known, a restricted account with no passkey may not change its password or replace its authenticator: every
+	// known network would be forgotten and the holder locked out (the café)
 	seed()
-	if _, err := s.ChangePassword(SessionRef{Bucket: "203.0.113.0"}, "alice", "", phc); err != nil {
+	if _, err := s.Change(audit.Event{Event: "factor_removed", Identity: "local:alice"}, func(st *State) error { st.Accounts["alice"].Passkeys = nil; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	only("a change from a network that is not known")
+	cafe := SessionRef{Bucket: "203.0.113.0"}
+	if _, err := s.ChangePassword(cafe, "alice", "", phc); !errors.Is(err, ErrUnknownNetwork) {
+		t.Fatalf("a password change from the café: %v", err)
+	}
+	if _, err := s.SetTOTP(cafe, "alice", "", f); !errors.Is(err, ErrUnknownNetwork) {
+		t.Fatalf("a TOTP replace from the café: %v", err)
+	}
+	only("refused changes", mallory, bob) // nothing changed
+	if !s.SignOutLocksOut("alice", cafe) || s.SignOutLocksOut("alice", ref) {
+		t.Fatal("the sign out warning flag is wrong")
+	}
+	// sign out everywhere is never refused: from the café it forgets every network
+	self2 := Self("alice", "Alice", "")
+	self2.Bucket = cafe.Bucket
+	if err := s.EndSessions(self2, "alice", "self", e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	only("sign out everywhere from a network that is not known")
+	// an account with a passkey may, from anywhere
+	seed()
+	if err := s.AddPasskey(ref, "alice", "", e.pk("k2", "Key2")); err != nil {
+		t.Fatal(err)
+	}
+	if s.SignOutLocksOut("alice", cafe) {
+		t.Fatal("an account with a passkey is not locked out")
+	}
+	if _, err := s.ChangePassword(cafe, "alice", "", phc); err != nil {
+		t.Fatalf("an account with a passkey: %v", err)
+	}
+	only("a change from a network that is not known, with a passkey")
+	// the same change from a known network is allowed
+	seed()
+	if _, err := s.Change(audit.Event{Event: "factor_removed", Identity: "local:alice"}, func(st *State) error { st.Accounts["alice"].Passkeys = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangePassword(ref, "alice", "", phc); err != nil {
+		t.Fatalf("from a known network: %v", err)
+	}
+	only("a change from a known network", bob)
 	// an administrator, the command line, and an administrator who passes the reason "self" forget every network
 	for name, by := range map[string]Actor{"admin": rootActor, "cli": CLI("op"), "admin saying self": func() Actor { a := rootActor; a.Bucket = bob; return a }()} {
 		seed()

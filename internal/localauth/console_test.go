@@ -861,3 +861,53 @@ func TestARestrictedHolderCanSignInFromTheCurrentNetworkAfterAPasswordChange(t *
 		t.Fatalf("a restricted holder cannot sign in from the current network: %d %s", r.Status, r.Body)
 	}
 }
+
+// A restricted holder with no passkey, on a network the account does not know: the change that would lock them out is refused with its own
+// code, and the page is told that signing out everywhere would leave only a passkey or an Unlock. From a known network both are fine.
+func TestARestrictedHolderOnAnUnknownNetworkIsNotLockedOutByTheirOwnChange(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	alice := e.addAccount("alice")
+	b := e.signedIn(alice)
+	rq := httptestRequest(b)
+	rq.RemoteAddr = b.addr + ":4000"
+	here, _ := e.svc.where(rq)
+	seed := func(buckets ...string) {
+		if err := e.store.Counter(nil, func(st *accounts.State) error {
+			a := st.Accounts["alice"]
+			a.State = accounts.StateRestricted
+			a.GoodBuckets = nil
+			for _, g := range buckets {
+				a.GoodBuckets = append(a.GoodBuckets, accounts.GoodBucket{Bucket: g, Last: e.clk.Now()})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := func() accountview.Mine {
+		m, err := e.svc.Mine(rq, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	seed("192.0.2.0")
+	if !mine().SignOutLocksOut {
+		t.Fatal("the page is not warned")
+	}
+	_, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+		return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026")
+	})
+	if errCode(err) != "unknown_network_locks_out" {
+		t.Fatalf("%v", err)
+	}
+	seed(here)
+	if mine().SignOutLocksOut {
+		t.Fatal("warned on a known network")
+	}
+	if _, err := e.call(b, func(w http.ResponseWriter, r *http.Request) error {
+		return e.svc.ChangePassword(w, r, "alice", "a fresh passphrase for the ledger 2026")
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

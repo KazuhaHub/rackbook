@@ -79,6 +79,7 @@ export function createAccountsMock() {
       ...(has('warnings') ? ['second_factor_failed', 'restricted'] : []),
       ...((me.totp ? 1 : 0) + me.passkeys.length <= 1 ? ['one_factor'] : []),
     ],
+    signOutLocksOut: has('warnings') && me.passkeys.length === 0,
     notices: me.notices, tokens: me.tokens, grants: me.grants, revocations: me.pending,
   })
 

@@ -44,6 +44,8 @@ func mapErr(err error) error {
 		return apiErr(http.StatusConflict, "too_many_passkeys", err.Error())
 	case errors.Is(err, accounts.ErrCredentialUsed):
 		return apiErr(http.StatusConflict, "passkey_used", err.Error())
+	case errors.Is(err, accounts.ErrUnknownNetwork):
+		return apiErr(http.StatusConflict, "unknown_network_locks_out", err.Error())
 	case errors.Is(err, accounts.ErrSessionEnded):
 		return apiErr(http.StatusUnauthorized, "login_required", "this session has ended")
 	case errors.Is(err, accounts.ErrNotLive):
@@ -306,6 +308,7 @@ func (s *Service) Mine(r *http.Request, username string) (accountview.Mine, erro
 		}
 		m.Notices = append(m.Notices, accountview.Notice{Time: n.Time, Kind: n.Kind, By: by})
 	}
+	m.SignOutLocksOut = s.store.SignOutLocksOut(username, s.ref(r, info))
 	m.Session = accountview.Session{Issued: info.Issued, AuthAt: info.AuthAt, Factor: info.Factor, WindowSeconds: int64(set.ReauthWindow.Seconds()), Recent: s.o.Login.RecentAuth(r, set.ReauthWindow)}
 	return m, nil
 }

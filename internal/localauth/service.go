@@ -445,7 +445,7 @@ func normalise(name string) string {
 
 // classFor is the slot class of a hash for a network. It is decided from the network alone, before and whatever the name is: a network
 // that has had a successful sign-in of an account that still exists (the union of the live accounts' good_buckets, which changes only by
-// a success or an administrator's change) may use the reserved slot, for an unknown name as for an account, so that when the general
+// a success; it shrinks by an administrator's change or by a holder's own authenticated change, never by a name typed at the sign-in) may use the reserved slot, for an unknown name as for an account, so that when the general
 // slots are full the answers of the two are the same. A shared network (an office, a carrier's address) is known to everyone behind it,
 // and its people compete for the reserved slot with whatever name they type, bounded by the throttle: the residual of 8.8.
 func (s *Service) classFor(bucket string) accounts.Class {

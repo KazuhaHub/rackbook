@@ -191,6 +191,9 @@ type Mine struct {
 	Grants []string `json:"grants"`
 	// Revocations are the ones already pending.
 	Revocations Revocations `json:"revocations"`
+	// SignOutLocksOut says that signing out everywhere from this network would leave only a passkey or an administrator's Unlock to sign the
+	// account in (it is restricted or passkey_only, has no passkey, and this network is not known): the page warns before it is confirmed.
+	SignOutLocksOut bool `json:"signOutLocksOut"`
 }
 
 // Session is what the signed-in session says of itself. Sessions are stateless cookies, so there is no list of the account's other

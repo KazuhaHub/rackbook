@@ -28,6 +28,9 @@ var (
 	// ErrSessionEnded says the session that asked for the change is no longer the account's current one: the sessions were ended
 	// (sign out everywhere, an administrator, a password change) after the request began.
 	ErrSessionEnded = errors.New("this session has ended")
+	// ErrUnknownNetwork refuses a change that would end the sessions of a restricted (or passkey_only) account that has no passkey, from a network
+	// the account does not know: it would forget every known network, and the holder could not sign in again once the session expires.
+	ErrUnknownNetwork = errors.New("use a network you have signed in from, or add a passkey first")
 	// ErrNotLive says the account is not one that can use My account (active, restricted or passkey_only).
 	ErrNotLive = errors.New("the account cannot do this in its present state")
 )
@@ -114,6 +117,20 @@ func keepOnly(a *Account, bucket string, now time.Time) {
 	a.GoodBuckets = keep
 }
 
+// locksOut says ending the sessions from this request would leave the account unable to sign in: it is restricted or passkey_only (the state
+// the failures in memory lead to), has no passkey, and the request's network is not already known (every known network would be forgotten).
+func (s *Store) locksOut(a *Account, ref SessionRef) bool {
+	st := s.derived(a, ref.NISTCap)
+	return (st == StateRestricted || st == StatePasskeyOnly) && len(a.Passkeys) == 0 && !a.knows(ref.Bucket, s.eng.c.Now())
+}
+
+// SignOutLocksOut says that signing out everywhere from this request would leave the account with no way in but a passkey or an administrator's
+// Unlock: the console warns before it is confirmed. Sign out everywhere itself is never refused.
+func (s *Store) SignOutLocksOut(username string, ref SessionRef) bool {
+	a := s.Snapshot().Accounts[username]
+	return a != nil && s.locksOut(a, ref)
+}
+
 // knows says the account knows bucket now.
 func (a *Account) knows(bucket string, now time.Time) bool {
 	for _, g := range a.GoodBuckets {
@@ -143,6 +160,9 @@ func (s *Store) ChangePassword(ref SessionRef, username, addr, phc string) (stri
 		return "", errors.New("a password is required")
 	}
 	return s.selfChange(ref, username, addr, "password_changed", "", nil, func(a *Account, _ *State) error {
+		if s.locksOut(a, ref) {
+			return ErrUnknownNetwork
+		}
 		a.Password = phc
 		return endSessions(a, ref.Bucket, s.eng.c.Now())
 	})
@@ -155,6 +175,9 @@ func (s *Store) SetTOTP(ref SessionRef, username, addr string, t *TOTP) (string,
 		return "", errors.New("an authenticator is required")
 	}
 	return s.selfChange(ref, username, addr, "factor_added", "totp", nil, func(a *Account, _ *State) error {
+		if s.locksOut(a, ref) {
+			return ErrUnknownNetwork
+		}
 		replace := a.TOTP != nil
 		a.TOTP = t
 		if replace {

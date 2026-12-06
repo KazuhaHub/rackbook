@@ -11,6 +11,7 @@ const (
 	CodePasskeyUsed      = "passkey_used"
 	// CodeChangedSignedOut is answered with status 200 as {ok: true, signed_out: true}: the change was made, the browser is signed out.
 	CodeChangedSignedOut   = "changed_signed_out"
+	CodeUnknownNetwork     = "unknown_network_locks_out"
 	CodeLoginRequired      = "login_required"
 	CodeNotLive            = "not_live"
 	CodeNoSuchAccount      = "no_such_account"

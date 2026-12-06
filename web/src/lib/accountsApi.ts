@@ -27,6 +27,8 @@ export type Mine = {
   tokens: string[]
   grants: string[]
   revocations: Revocations
+  /** signing out everywhere from this network would leave only a passkey or an administrator's Unlock */
+  signOutLocksOut: boolean
 }
 
 export const mineKey = ['rb', 'account-local'] as const
