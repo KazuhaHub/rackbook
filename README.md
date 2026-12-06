@@ -1461,7 +1461,7 @@ restart. Its two tabs follow the design (docs/design-local-accounts.md, section 
 **Saving** is a commit to `rackbook.yml` through the same path as the role editor (`yamledit`: comments, key order and layout stay; only the
 lines of the keys that change are touched), after a diff of the file and the list of keys that change. With `write.mode: pr` it opens a
 pull request, and nothing changes until it is merged. A stale draft is a conflict (reload and make the change again), a `rackbook.yml`
-that does not load pauses the page, and saving needs a **recent authentication** of a local account (`403 reauth_required`; a person from single
+that does not load pauses the page, and saving needs a **recent authentication** (`403 reauth_required`; a person from single
 sign-on signs in at the provider again). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
