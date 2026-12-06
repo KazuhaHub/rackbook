@@ -104,7 +104,7 @@ func (s *server) accountsWrite(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusNotFound, "local_unavailable", "local accounts are not available on this server: it has no state key")
 		return false
 	}
-	if s.o.Auth.RequireRecentAuth(w, r) {
+	if s.o.Auth.RequireRecentSignIn(w, r) { // a person from single sign-on signs in at the provider again
 		return false
 	}
 	if s.o.Audit != nil && !s.o.Audit.Writable() {

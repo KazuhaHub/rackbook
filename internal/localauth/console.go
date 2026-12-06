@@ -32,7 +32,7 @@ func apiErr(status int, code, msg string) *accountview.Error {
 }
 
 // mapErr turns what the store, the hasher or the sealer say into the refusal the console words.
-func mapErr(err error) *accountview.Error {
+func mapErr(err error) error {
 	var pe *accounts.PasswordError
 	switch {
 	case err == nil:

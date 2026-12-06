@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,11 @@ type rolesOpts struct {
 	signin api.SignInBackend
 	watch  *signinedit.Watcher
 	noLog  bool // no audit log at all
+	// the account screens' backend, the local accounts that are active, and whether a session counts as recently authenticated
+	// (the pointer is read on every request)
+	accounts api.AccountsBackend
+	local    auth.LocalAccounts
+	recent   *atomic.Bool
 }
 
 func newRolesEnv(t *testing.T, o rolesOpts) *rolesEnv {
@@ -115,13 +121,18 @@ func newRolesEnv(t *testing.T, o rolesOpts) *rolesEnv {
 	}
 	now := time.Now()
 	e.fixture = newFixtureOpts(t, func(op *api.Options) {
-		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return now }}, Config: op.Store.Config})
+		var sessions auth.SessionAuth = testSessions{now: func() time.Time { return now }}
+		if o.recent != nil {
+			sessions = recentSessions{testSessions: testSessions{now: func() time.Time { return now }}, recent: o.recent}
+		}
+		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: sessions, Config: op.Store.Config, Local: o.local})
 		if err != nil {
 			t.Fatal(err)
 		}
 		a.SetBearer(testBearer{})
 		op.Auth, op.ReadOnly, op.Audit, op.Infra = a, o.readOnly, e.log, o.infra
 		op.SignIn, op.SignInWatch = o.signin, o.watch
+		op.Accounts = o.accounts
 		if o.noLog {
 			op.Audit = nil
 		}
@@ -861,3 +872,11 @@ func TestRolesViewCarriesAuthModeAndLegacyEditors(t *testing.T) {
 		t.Fatalf("%v", m)
 	}
 }
+
+// recentSessions is the test session layer that says, by a switch, whether a session authenticated recently (design 6).
+type recentSessions struct {
+	testSessions
+	recent *atomic.Bool
+}
+
+func (r recentSessions) RecentAuth(*http.Request, time.Duration) bool { return r.recent.Load() }

@@ -632,3 +632,29 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 		t.Fatalf("after re-authenticating: %d %s", r.StatusCode, r.Body)
 	}
 }
+
+// A person from single sign-on has "authenticated recently" when the last sign-in at the provider is within the window (design 6),
+// which is what the account administration asks of an administrator.
+func TestRecentAuthOfASingleSignOnSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	b := e.browser()
+	if r := b.login("admin", ""); r.StatusCode >= 400 {
+		t.Fatalf("%d", r.StatusCode)
+	}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(b.cookie(SessionCookie))
+	if !e.svc.RecentAuth(req, 10*time.Minute) {
+		t.Fatal("a sign-in just made is not recent")
+	}
+	e.clk.Advance(11 * time.Minute)
+	if e.svc.RecentAuth(req, 10*time.Minute) {
+		t.Fatal("a sign-in of eleven minutes ago is recent for a window of ten")
+	}
+	if !e.svc.RecentAuth(req, time.Hour) {
+		t.Fatal("it is recent for a window of an hour")
+	}
+	if e.svc.RecentAuth(httptest.NewRequest("GET", "/", nil), time.Hour) {
+		t.Fatal("a request with no session is recent")
+	}
+}
