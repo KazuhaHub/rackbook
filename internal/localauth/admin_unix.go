@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -18,10 +19,26 @@ import (
 
 func socketPath(stateDir string) string { return filepath.Join(stateDir, "admin.sock") }
 
+// maxSocketPath is the longest path a Unix socket can be bound to here: sun_path is 108 bytes on Linux and 104 on
+// macOS and the BSDs, and one byte of it is the terminating NUL.
+func maxSocketPath() int {
+	if runtime.GOOS == "linux" {
+		return 107
+	}
+	return 103
+}
+
+// longestBoundPath is the longest path the socket is bound to for this state directory. It is not admin.sock: the socket
+// is made as <state>/.admin-<random>/s (see listenAdmin) and renamed, and a rename keeps a socket working at any length,
+// so it is the bound path that decides. MkdirTemp's random part is at most 10 digits.
+func longestBoundPath(stateDir string) string {
+	return filepath.Join(stateDir, ".admin-4294967295", "s")
+}
+
 func listenAdmin(stateDir string) (net.Listener, func(), error) {
 	path := socketPath(stateDir)
-	if len(path) > 100 {
-		return nil, nil, fmt.Errorf("the admin socket path %s is too long for a Unix socket: use a shorter --state-dir", path)
+	if bound := longestBoundPath(stateDir); len(bound) > maxSocketPath() || len(path) > maxSocketPath() {
+		return nil, nil, fmt.Errorf("the admin socket path %s is too long for a Unix socket (it is made as %s, and the limit on this system is %d bytes): use a shorter --state-dir", path, bound, maxSocketPath())
 	}
 	// a socket left by a crashed server is removed; one that answers belongs to a running server
 	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {

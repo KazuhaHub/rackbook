@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -466,5 +467,42 @@ func TestResetAllIssuesALinkPerLiveAccount(t *testing.T) {
 		if e.account(n).State != accounts.StateResetPending {
 			t.Errorf("%s is %s", n, e.account(n).State)
 		}
+	}
+}
+
+// The socket is bound at <state>/.admin-<random>/s, which is longer than <state>/admin.sock: a state directory that is
+// just under the limit for the second must still be refused with the clear message, and one that fits must start.
+func TestAdminSocketPathLengthIsCheckedWhereItIsBound(t *testing.T) {
+	base := testutil.ShortTempDir(t)
+	// a state directory whose longest bound path is exactly the limit
+	room := maxSocketPath() - len(longestBoundPath(base)) - 1 // one more for the separator
+	if room < 1 {
+		t.Skipf("the temporary directory %s is already too long", base)
+	}
+	fits := filepath.Join(base, strings.Repeat("d", room))
+	if len(longestBoundPath(fits)) != maxSocketPath() {
+		t.Fatalf("test setup: %d, want %d", len(longestBoundPath(fits)), maxSocketPath())
+	}
+	if err := os.Mkdir(fits, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, stop, err := listenAdmin(fits)
+	if err != nil {
+		t.Fatalf("a state directory at the limit must start: %v", err)
+	}
+	ln.Close()
+	stop()
+	// one byte more: refused before anything is bound, and the message says what to do
+	over := filepath.Join(base, strings.Repeat("d", room+1))
+	if err := os.Mkdir(over, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = listenAdmin(over)
+	if err == nil || !strings.Contains(err.Error(), "use a shorter --state-dir") || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("err = %v", err)
+	}
+	// and the old check, which looked only at admin.sock, would have let it through
+	if len(socketPath(over)) > maxSocketPath() {
+		t.Fatalf("test setup: %s is already too long on its own", socketPath(over))
 	}
 }

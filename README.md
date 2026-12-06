@@ -2282,6 +2282,14 @@ port, or when it measures time or memory. `make web-i18n-dom` runs each
 language pair in its own dev server and Chrome at the same time, on ports
 `PORT` (default 5199) to `PORT + 7`; `I18N_DOM_JOBS=1` runs them one by one.
 
+Pull request CI runs the tests on Linux only. The same tests run natively on
+Linux, macOS and Windows (amd64 and arm64) on every push to `main` and at
+release (`.github/workflows/verify-main.yml`, `verify.yml`). A pull request that
+touches anything that differs by operating system (file modes, sockets, paths,
+locking, signals, fsync) should carry the label `verify-all`: that runs the
+whole matrix on the pull request, again on every push to it while the label is
+on, and the run is skipped without the label.
+
 On a pull request CI skips the jobs the change cannot affect
 (`scripts/ci-changes.sh` decides from the changed files); a push to `main`
 runs everything, including `cross-compile`, `docker` and `fuzz`, which pull
