@@ -13,3 +13,7 @@ func SyncDir(dir string) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// FlushFile has nothing to do beyond the fsync of the file's contents and SyncDir on these systems. See the Windows
+// version, where it stands in for the directory fsync.
+func FlushFile(path string) error { return nil }

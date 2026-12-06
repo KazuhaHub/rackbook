@@ -3,65 +3,63 @@
 package fsutil
 
 import (
-	"errors"
 	"os"
-	"syscall"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-// Rename on Windows is MoveFileEx with MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH: it replaces an existing file and
-// does not return until the move is on disk. os.Rename does not write through, and NTFS flushes its journal lazily, so
-// without the flag a power cut shortly after a rename could undo it. This, with the fsync of the file's contents before it,
-// is what stands in for the directory fsync that Windows does not offer (see SyncDir).
+// Rename on Windows is MoveFileEx with MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH, and then a flush of the renamed
+// file. os.Rename does not write through, and NTFS flushes its journal lazily, so without this a power cut shortly after a
+// rename could undo it.
 //
-// A rename fails with a sharing or lock violation while another process or handle (a virus scanner, a concurrent reader)
-// has the target open without delete sharing, and for the same reason sometimes with "access denied". It is retried for
-// at most about 150 ms in all: callers such as the audit log rename while they hold their writer lock, so a long wait here
-// would stall every other writer. "Access denied" on a read-only target or a directory is a real refusal and is not retried.
-const (
-	errorAccessDenied     syscall.Errno = 5
-	errorSharingViolation syscall.Errno = 32
-	errorLockViolation    syscall.Errno = 33
-)
-
-const moveFlags = windows.MOVEFILE_REPLACE_EXISTING | windows.MOVEFILE_WRITE_THROUGH
-
-func transient(err error, target string) bool {
-	var en syscall.Errno
-	if !errors.As(err, &en) {
-		return false
+// What is and is not promised. Microsoft documents MOVEFILE_WRITE_THROUGH for a move that is done as a copy and a delete
+// (across volumes); for a rename on the same volume, which is what this is, that it reaches the disk is how NTFS behaves, not a
+// documented guarantee. So the file is also opened and flushed with FlushFileBuffers after the move: that makes the data
+// and, on NTFS, the metadata of that file durable. It is the nearest thing to the directory fsync that Windows does not offer
+// (see SyncDir), and it is not a proof that the directory entry is on disk.
+//
+// os.Rename's long-path handling is rebuilt in winLongPath. Failures that can pass are retried by retrier, for at most about
+// 150 ms in all.
+func rename(oldpath, newpath string) error {
+	from, err := winPath(oldpath)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
-	switch en {
-	case errorSharingViolation, errorLockViolation:
-		return true
-	case errorAccessDenied:
-		st, serr := os.Stat(target)
-		return serr == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o200 != 0
+	to, err := winPath(newpath)
+	if err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
-	return false
+	src, serr := os.Stat(oldpath)
+	r := retrier{
+		move: func(string, string) error {
+			f, e := windows.UTF16PtrFromString(from)
+			if e != nil {
+				return e
+			}
+			t, e := windows.UTF16PtrFromString(to)
+			if e != nil {
+				return e
+			}
+			return windows.MoveFileEx(f, t, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+		},
+		stat:  os.Stat,
+		sleep: time.Sleep,
+	}
+	if err := r.rename(oldpath, newpath); err != nil {
+		return err
+	}
+	if serr == nil && src.Mode().IsRegular() {
+		return FlushFile(newpath)
+	}
+	return nil
 }
 
-func rename(oldpath, newpath string) error {
-	from, err := windows.UTF16PtrFromString(oldpath)
+func winPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
 	if err != nil {
-		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
+		return "", err
 	}
-	to, err := windows.UTF16PtrFromString(newpath)
-	if err != nil {
-		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
-	}
-	delay := 5 * time.Millisecond
-	for i := 0; ; i++ {
-		err = windows.MoveFileEx(from, to, moveFlags)
-		if err == nil {
-			return nil
-		}
-		if i == 5 || !transient(err, newpath) {
-			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
-		}
-		time.Sleep(delay)
-		delay *= 2
-	}
+	return winLongPath(abs), nil
 }

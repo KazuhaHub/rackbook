@@ -310,7 +310,12 @@ func writeKeyFileDurably(path, content string) error {
 	if err := os.Link(tmp, path); err != nil {
 		return err
 	}
+	// the directory is fsynced where that can be done; on Windows, which cannot, the linked file is flushed instead
 	if err := syncKeyDir(dir); err != nil {
+		os.Remove(path)
+		return err
+	}
+	if err := fsutil.FlushFile(path); err != nil {
 		os.Remove(path)
 		return err
 	}

@@ -2265,9 +2265,15 @@ requests).
   shared folder.
 - Durability: a directory cannot be fsynced on Windows. Rackbook fsyncs the
   file's contents and renames with write-through (`MoveFileEx` with
-  `MOVEFILE_WRITE_THROUGH`), which covers the replace-by-rename writes; a file
-  created in place, such as a new audit month file, has its directory entry
-  flushed by NTFS's own journal, which is lazy.
+  `MOVEFILE_WRITE_THROUGH`) and then flushes the renamed file
+  (`FlushFileBuffers`). Microsoft documents write-through only for a move done
+  as copy and delete, not for a rename on one volume, where it rests on how NTFS
+  behaves, so this is the nearest thing to a directory fsync and not a proof of
+  one. It covers the replace-by-rename writes (the account store, `secrets.enc`,
+  `head.json`) and the key file of `rekey --generate`, which is hard-linked
+  rather than renamed and flushed the same way. A file created in place, such as
+  a new audit month file, has its directory entry flushed by NTFS's own journal,
+  which is lazy.
 
 ## Development
 

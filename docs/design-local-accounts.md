@@ -264,8 +264,11 @@ as `*.tmp`, `fsync`ed, renamed into place, and the directory `fsync`ed, so a nam
 
 *Windows.* A directory cannot be opened and fsynced there (the call fails with "Access is denied"), so on Windows the
 directory `fsync` is not done anywhere (`fsutil.SyncDir` does nothing). In its place the file's contents are still `fsync`ed
-and the rename is `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH` (`fsutil.Rename`), which returns only
-when the move is on disk. A file that is created in place and not renamed, such as a new audit month file, has its directory
+and the rename is `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH` followed by a `FlushFileBuffers` of the
+renamed file (`fsutil.Rename`). Microsoft documents `WRITE_THROUGH` for a move done as a copy and a delete, not for a rename on
+one volume, where it rests on how NTFS behaves; the flush of the file is there for that reason. Together they are the nearest
+thing to a directory `fsync`, not a proof that the directory entry is on disk. The key file of `rekey --generate`, which is
+hard-linked into place, is flushed the same way after the link. A file that is created in place and not renamed, such as a new audit month file, has its directory
 entry written by NTFS's journal, which is lazy: a power cut right after can lose the entry although the contents were
 `fsync`ed. Everything below that says "the directory `fsync`" means this on Windows.
 
