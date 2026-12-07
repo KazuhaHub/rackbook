@@ -139,6 +139,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	slog.SetDefault(logger) // the few package-level warnings (fsutil) go to the same log
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for _, w := range cfg.Warnings {

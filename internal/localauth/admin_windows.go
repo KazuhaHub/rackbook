@@ -143,7 +143,17 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 	l.next = 0
 	l.mu.Unlock()
 	if h == 0 {
-		return nil, net.ErrClosed
+		// After a failed Accept there is no waiting instance; make one, unless the listener is closed. A Close that comes
+		// after this check is seen by the check under mu below, which then closes h.
+		select {
+		case <-l.done:
+			return nil, net.ErrClosed
+		default:
+		}
+		var err error
+		if h, err = l.create(false); err != nil {
+			return nil, err
+		}
 	}
 	for {
 		// Closed is checked and pending is set in one step under mu: a Close that has closed done and then looks at pending
@@ -173,7 +183,12 @@ func (l *pipeListener) Accept() (net.Conn, error) {
 		}
 		if errors.Is(err, windows.ERROR_NO_DATA) {
 			// a client connected and went away before it was accepted: free the instance and wait again
-			_ = windows.DisconnectNamedPipe(h)
+			if derr := windows.DisconnectNamedPipe(h); derr != nil {
+				// the instance cannot be reused, and waiting on it again would only return the same error: give it up,
+				// and the next Accept makes a new one
+				windows.CloseHandle(h)
+				return nil, derr
+			}
 			continue
 		}
 		windows.CloseHandle(h)

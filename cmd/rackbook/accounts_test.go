@@ -342,11 +342,12 @@ func TestRekeyGenerateWritesTheKeyDurablyBeforeAnythingIsReencrypted(t *testing.
 	}{
 		{"file fsync fails", func() { syncKeyFile = func(*os.File) error { return errors.New("fsync failed") } }},
 		{"directory fsync fails", func() { syncKeyDir = func(string) error { return errors.New("dir fsync failed") } }},
+		{"flush of the linked key fails (the step that makes it durable on Windows)", func() { flushKeyFile = func(string) error { return errors.New("flush failed") } }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newAccountsFixture(t)
-			oldFile, oldDir := syncKeyFile, syncKeyDir
-			t.Cleanup(func() { syncKeyFile, syncKeyDir = oldFile, oldDir })
+			oldFile, oldDir, oldFlush := syncKeyFile, syncKeyDir, flushKeyFile
+			t.Cleanup(func() { syncKeyFile, syncKeyDir, flushKeyFile = oldFile, oldDir, oldFlush })
 			c.fail()
 			newFile := filepath.Join(t.TempDir(), "new.key")
 			out, err := run(t, f.args("accounts", "rekey", "--generate", "--new-key-file", newFile)...)

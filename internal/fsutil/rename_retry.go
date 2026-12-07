@@ -80,17 +80,18 @@ func winLongPath(p string) string {
 // flushFile is FlushFile, a variable so that the tests can replace it.
 var flushFile = FlushFile
 
-// FlushLogged flushes the file as FlushFile does and, if that still fails, logs it and goes on. It is for the flush that
-// follows a rename or a link that has already happened: the rename was done with write-through, so a flush that fails
-// (a scanner holding the file) must not turn a completed operation into an error, and never lead a caller to delete a file
-// that is in place.
+// FlushLogged flushes the file as FlushFile does and, if that still fails, logs it (on the default logger, which the
+// server sets to its own) and goes on. It is only for the flush that follows a rename done with MOVEFILE_WRITE_THROUGH:
+// a flush that fails then (a scanner holding the file) must not turn a completed rename into an error, and never lead a
+// caller to delete a file that is in place. A step that is not written through (a link) must use FlushFile and fail.
 func FlushLogged(path string) {
 	if err := flushFile(path); err != nil {
-		slog.Warn("could not flush a file after it was put in place; it was written through when it was renamed", "file", path, "err", err)
+		slog.Warn("could not flush a file after a write-through rename put it in place", "file", path, "err", err)
 	}
 }
 
-// retryFlush runs flush and runs it again, within the bound of the rename, while it fails with a sharing or lock violation.
+// retryFlush runs flush and runs it again while it fails with a sharing or lock violation. Its retries are a budget of
+// their own, after the rename's: a rename and its flush can together take about twice the 155 ms of maxRetries.
 func retryFlush(flush func() error, sleep func(time.Duration)) error {
 	delay := 5 * time.Millisecond
 	for i := 0; ; i++ {

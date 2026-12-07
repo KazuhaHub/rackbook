@@ -139,7 +139,7 @@ func TestDeadEndsAndWrongPasswordsLeaveTheSameState(t *testing.T) {
 func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *testing.T) {
 	// The queue is long enough that a slow runner cannot be mistaken for the queue: a check that is served at once is
 	// far inside the time a refused one waits.
-	const queue = time.Second
+	const queue = 2 * time.Second
 	slots := accounts.NewSlots(3, queue) // two general slots and one reserved
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) {
 		o.Hasher = accounts.NewHasherCost(slots, 4096, 2, 1)
@@ -176,10 +176,10 @@ func TestSaturatedGeneralSlotsAreBusyForNewNetworksAndTheReservedSlotServes(t *t
 	for i, who := range []*person{alice, {name: "ghost"}, {name: "another ghost"}} {
 		begin := time.Now()
 		r := e.login1(e.browser(addrA), who, "wrong wrong wrong", "")
-		// A check that waited in the queue would be refused busy after the queue time; one served at once answers
-		// sooner than that. The bound is the busy threshold above, not a guess at a runner's speed: macOS runners
-		// have taken over half the queue time for one small hash under the package's parallel load.
-		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) >= queue*4/5 {
+		// A check that waited in the queue would be refused busy after the queue time; one served at once answers in
+		// well under half of it. The gap to the busy threshold above (4/5) keeps the two apart, and the 2 s queue leaves
+		// room for slow runners: a macOS runner has taken 0.5 s for one small hash under the package's parallel load.
+		if r.Status != 401 || r.code() != "sign_in_failed" || time.Since(begin) >= queue/2 {
 			t.Fatalf("the reserved slot, %s: %d %s after %v", who.name, r.Status, r.Body, time.Since(begin))
 		}
 		if i == 0 {
