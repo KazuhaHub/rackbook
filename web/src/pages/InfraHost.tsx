@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
 import { HubBanner, InfraFrame, LoadError, RepoLine } from '@/components/infra/InfraFrame'
+import { ConsolePanel } from '@/components/infra/ConsolePanel'
 import { EditLink } from '@/components/infra/EditReview'
 import { ResultBadge } from './InfraHosts'
 import { t } from '@/i18n'
@@ -112,6 +113,11 @@ export default function InfraHost() {
               <p className="text-sm text-muted-foreground">{t.infra.host.noReport}</p>
             )}
           </Section>
+          {meta.user?.canInfraConsole && (
+            <Section title={t.infra.console.title}>
+              <ConsolePanel name={name} canWrite={!!meta.user?.canInfraWrite} />
+            </Section>
+          )}
           <Section title={t.infra.host.features} hint={t.infra.host.featuresHint}>
             {q.data.host.features.length ? (
               <ul className="space-y-1 text-sm">

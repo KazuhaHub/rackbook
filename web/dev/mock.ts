@@ -25,6 +25,14 @@
 // widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
 // (default) or after_failures (the CAPTCHA appears after three failed sign-ins); the user "outage" gets the answer of an
 // unreachable provider.
+// MOCK_CONSOLE=<scenario>[,<scenario>] shows the remote console panel on /infra/hosts/alpha-host (the mock infra admin; nothing else is needed,
+// no hub or agent), with the actions streamed as the server streams them (dev/mockConsole.ts). listening (the default): everything works, a
+// restart or an upgrade answers; notlistening: the machine is not listening (also for 20 s after a reboot); hubdown: the hub cannot be
+// reached; stale: the sign-in is not fresh, the prompt's link comes back signed in; locked: the actions that take the infra lock are refused
+// because a configuration run is in progress; cooldown: the same, with the lock let go a moment ago; busy: another session is open; lost:
+// the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
+// ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
+// Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -35,6 +43,7 @@ import type { Plugin } from 'vite'
 import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
+import { createConsoleMock } from './mockConsole.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
 type Data = Record<string, any>
@@ -329,6 +338,8 @@ export function mockApi(root: string): Plugin {
   const infraAuditor = process.env.MOCK_INFRA_AUDITOR === '1'
   const infraVia = ({ group: 'group', 'app-role': 'app_role' } as Record<string, string>)[process.env.MOCK_INFRA_VIA ?? '']
   const infraClaims = process.env.MOCK_INFRA_CLAIMS === '1'
+  // MOCK_CONSOLE=<scenarios>: the remote console panel of /infra/hosts/<name> (see the header, dev/mockConsole.ts)
+  const consoleMock = createConsoleMock(new Set((process.env.MOCK_CONSOLE ?? '').split(',').map((s) => s.trim()).filter(Boolean)))
   const roleOf = mockRole.startsWith('auditor') ? (mockRole === 'auditor-editor' ? 'editor' : 'viewer') : mockRole
   const user = readOnly
     ? { id: 'viewer@example.com', email: 'viewer@example.com', name: 'viewer', role: 'viewer', authMethod: 'none', canEdit: false, canAdmin: false, canInfra: false }
@@ -343,7 +354,7 @@ export function mockApi(root: string): Plugin {
         ...(mockRole.startsWith('auditor') ? { auditor: true } : {}),
         // an administrator is an infra admin unless MOCK_INFRA_AUDITOR is set; the others see no infra
         canInfra: infraAuditor || roleOf === 'admin',
-        ...(infraAuditor ? { infraAuditor: true } : roleOf === 'admin' ? { canInfraWrite: true } : {}),
+        ...(infraAuditor ? { infraAuditor: true } : roleOf === 'admin' ? { canInfraWrite: true, ...(consoleMock.enabled ? { canInfraConsole: true } : {}) } : {}),
       }
   const seesAudit = user.canAdmin || ('auditor' in user && user.auditor === true)
   // MOCK_ALERT=1 shows the "history rewritten" banner until it is accepted.
@@ -689,6 +700,15 @@ export function mockApi(root: string): Plugin {
       }), true
     }
     if (p.startsWith('/auth/local/') && method === 'POST') return localAuthDemo(p, await readBody(req), res), true
+    if (p === '/auth/oidc/start' && method === 'GET') {
+      // the console's fresh sign-in (MOCK_CONSOLE=stale): the provider is not there, the person is simply back at the page they came from
+      if (url.searchParams.get('fresh') === '1') consoleMock.signedInAgain()
+      const back = url.searchParams.get('return') ?? '/'
+      res.statusCode = 302
+      res.setHeader('Location', back.startsWith('/') && !back.startsWith('//') ? back : '/')
+      res.end()
+      return true
+    }
     if (p === '/auth/logout') return send(res, 200, { login: '/auth/login?error=logged_out' }), true
     if (!p.startsWith('/api/')) return false
     const parts = p.slice(5).split('/').filter(Boolean).map(decodeURIComponent)
@@ -812,6 +832,10 @@ export function mockApi(root: string): Plugin {
       if (!alert || body.commit !== alert.remote) return send(res, 409, { error: 'not_remote_tip', message: 'not the remote tip' }), true
       alert = undefined
       return send(res, 200, { ok: true }), true
+    }
+    if (head === 'infra' && cname === 'hosts' && rest[1] === 'console' && user.canInfra && !('infraAuditor' in user)) {
+      await consoleMock.handle(method, rest[0], rest.slice(2), method === 'POST' ? await readBody(req) : {}, res)
+      return true
     }
     // an infra auditor reads; the secrets, the raw vars and every write are the infra administrators'
     if (head === 'infra' && user.canInfra && 'infraAuditor' in user && (method !== 'GET' || (cname === 'hosts' && (rest[1] === 'secrets' || rest[1] === 'vars')))) {
