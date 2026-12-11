@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -76,6 +77,8 @@ type sessEnv struct {
 	cancel   context.CancelFunc
 	lockPath string
 	res      chan sessionResult
+	// rootCancel stops the console itself (the agent is stopping); cancel ends only this session.
+	rootCancel context.CancelFunc
 }
 
 func newSessEnv(t *testing.T) *sessEnv {
@@ -97,7 +100,8 @@ func newSessEnv(t *testing.T) *sessEnv {
 		t.Fatal(err)
 	}
 	st := newStubs(t)
-	g := newGuard(context.Background())
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	g := newGuard(rootCtx)
 	ctx := g.ctx
 	ctx, cancel := context.WithCancel(ctx)
 	hc, err := newHubClient(hub.URL, []string{hub.Pin}, testHost, id)
@@ -111,11 +115,12 @@ func newSessEnv(t *testing.T) *sessEnv {
 	lockPath := filepath.Join(dir, "infra", "lock")
 	audit := &syncBuf{}
 	r := &runner{paths: st.paths, infraLock: lockPath, now: time.Now, g: g, killGrace: 300 * time.Millisecond, timeouts: map[string]time.Duration{}}
-	e := &sessEnv{t: t, st: st, id: id, rb: rb, hub: hub, se: se, set: set, audit: audit, g: g, ctx: ctx, cancel: cancel, lockPath: lockPath, res: make(chan sessionResult, 1)}
+	e := &sessEnv{t: t, st: st, id: id, rb: rb, hub: hub, se: se, set: set, audit: audit, g: g, ctx: ctx, cancel: cancel, lockPath: lockPath, res: make(chan sessionResult, 1), rootCancel: rootCancel}
 	e.s = &session{host: testHost, hubURL: hub.URL, hubSession: strings.Repeat("ab", 16), id: id, set: set, settingsPath: se.path, offPath: se.off,
-		hubs: hubs, runner: r, audit: &auditor{log: slog.New(slog.NewJSONHandler(audit, nil)), hub: hub.URL}, wit: wit, tm: tm, now: time.Now, g: g}
+		hubs: hubs, runner: r, audit: &auditor{log: slog.New(slog.NewJSONHandler(audit, nil)), hub: hub.URL}, wit: wit, tm: tm, now: time.Now, g: g, root: rootCtx}
 	t.Cleanup(func() {
 		cancel()
+		rootCancel() // an action that cannot be cancelled ends too
 		g.cancel()
 		g.wait(10 * time.Second)
 		tg.cancel()
@@ -456,13 +461,14 @@ func TestSessionProtocolErrorsEndTheSession(t *testing.T) {
 			bad(s)
 			msgs := s.drain()
 			res := e.result()
-			if !res.Ready || !strings.HasPrefix(res.Reason, "protocol") {
+			// The peer is told "protocol" and no detail; the detail is in the agent's log.
+			if !res.Ready || res.Reason != "protocol" {
 				t.Errorf("%+v", res)
 			}
-			if end := lastMessage(msgs, "end"); end == nil || !strings.HasPrefix(end["reason"].(string), "protocol") {
+			if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "protocol" {
 				t.Errorf("messages %v", msgs)
 			}
-			if l := e.audit.events(t, "end"); len(l) != 1 || !strings.HasPrefix(l[0]["reason"].(string), "protocol") {
+			if l := e.audit.events(t, "end"); len(l) != 1 || l[0]["reason"] != "protocol" {
 				t.Errorf("audit %v", l)
 			}
 			e.hub.waitEvents(2)
@@ -476,7 +482,7 @@ func TestSessionProtocolErrorsEndTheSession(t *testing.T) {
 		}
 		s.run(5, ActionAptList, nil)
 		msgs := s.drain()
-		if end := lastMessage(msgs, "end"); end == nil || !strings.HasPrefix(end["reason"].(string), "protocol") {
+		if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "protocol" {
 			t.Errorf("messages %v", msgs)
 		}
 		if n := len(e.st.calls()); n != 1 {
@@ -489,7 +495,7 @@ func TestSessionProtocolErrorsEndTheSession(t *testing.T) {
 		s.doAction(5, ActionAptList, nil)
 		s.run(4, ActionAptList, nil)
 		s.drain()
-		if res := e.result(); !strings.HasPrefix(res.Reason, "protocol") {
+		if res := e.result(); res.Reason != "protocol" {
 			t.Errorf("%+v", res)
 		}
 	})
@@ -568,6 +574,14 @@ func TestSessionBusyWhileAnActionRuns(t *testing.T) {
 	}
 	if n := len(e.st.calls()); n != 1 {
 		t.Errorf("%d programs ran, want 1", n)
+	}
+	// The refusal is audited too: a result line with the code, and no action line for it.
+	var busyLine bool
+	for _, r := range e.audit.events(t, "result") {
+		busyLine = busyLine || (r["id"] == 2.0 && r["error"] == "busy" && r["ok"] == false)
+	}
+	if !busyLine || len(e.audit.events(t, "action")) != 1 {
+		t.Errorf("audit: results %v, actions %v", e.audit.events(t, "result"), e.audit.events(t, "action"))
 	}
 }
 
@@ -759,14 +773,27 @@ func TestSessionWatchesTheSettings(t *testing.T) {
 	}
 	t.Run("an upgrade that runs is not cut off", func(t *testing.T) {
 		e := newSessEnv(t)
-		e.st.ctrl("apt-get", "sleep 1")
+		// The upgrade cannot end before the test lets it: console.off is there for several settings ticks while it runs.
+		gate, marker := holdUpgrade(e)
 		s := e.open()
 		s.run(1, ActionAptUpgrade, nil)
-		time.Sleep(200 * time.Millisecond)
-		os.WriteFile(e.se.off, nil, 0o644)
+		if m := s.recvMap(); m["type"] != "started" {
+			t.Fatalf("%v", m)
+		}
+		e.waitCall("apt-get")
+		if err := os.WriteFile(e.se.off, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(600 * time.Millisecond)
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 		r := s.collect(1)
 		if r.Done["ok"] != true {
 			t.Errorf("%+v", r.Done)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the upgrade did not run to its end: %v", err)
 		}
 		if end := lastMessage(s.drain(), "end"); end == nil || end["reason"] != "switched off" {
 			t.Errorf("end %v", end)
@@ -916,5 +943,415 @@ func TestSessionStopsWhenTheContextEnds(t *testing.T) {
 	s.drain()
 	if res := e.result(); res.Reason != "agent stopping" {
 		t.Errorf("%+v", res)
+	}
+}
+
+// holdUpgrade makes the apt-get stub wait for the gate file, then leave a marker (a process that was killed does not).
+func holdUpgrade(e *sessEnv) (gate, marker string) {
+	dir := e.t.TempDir()
+	gate, marker = filepath.Join(dir, "gate"), filepath.Join(dir, "finished")
+	e.st.ctrl("apt-get", "while [ ! -e '"+gate+"' ]; do sleep 0.05; done; touch '"+marker+"'")
+	return gate, marker
+}
+
+func (e *sessEnv) waitCall(prog string) {
+	e.t.Helper()
+	waitFor(e.t, 20*time.Second, "the "+prog+" stub to run", func() bool {
+		for _, c := range e.st.calls() {
+			if c.Prog == prog {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (e *sessEnv) lockHeld() bool {
+	l, err := agent.LockFile(context.Background(), e.lockPath, 0)
+	if err != nil {
+		return true
+	}
+	l.Close()
+	return false
+}
+
+// A peer that stops reading must not hold the infra lock: the write is given up after the write time, the process is
+// waited for, the lock is let go when it ends and the audit line is written.
+func TestSessionPeerThatNeverReadsDoesNotHoldTheLock(t *testing.T) {
+	e := newSessEnv(t)
+	e.s.tm.write = 300 * time.Millisecond
+	// A lot of output, and then the command goes on for a while.
+	e.st.ctrl("apt-get", `head -c 200000 /dev/zero | tr '\0' a; sleep 1`)
+	s := e.open()
+	s.run(1, ActionAptUpgrade, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	// From here on nothing is read: the first output write blocks.
+	res := e.result()
+	if !res.Ready || res.Reason != "connection closed" {
+		t.Errorf("%+v", res)
+	}
+	waitFor(t, 20*time.Second, "the result line", func() bool { return len(e.audit.events(t, "result")) == 1 })
+	if r := e.audit.events(t, "result")[0]; r["ok"] != true || r["action"] != ActionAptUpgrade || r["exit"] != 0.0 {
+		t.Errorf("result line %v", r)
+	}
+	if e.lockHeld() {
+		t.Error("the infra lock is still held")
+	}
+	if l := e.audit.events(t, "end"); len(l) != 1 {
+		t.Errorf("end lines %v", l)
+	}
+}
+
+// The same for a reboot: the audit line and the command do not wait for the peer.
+func TestSessionRebootDoesNotWaitForThePeer(t *testing.T) {
+	e := newSessEnv(t)
+	e.s.tm.write = 300 * time.Millisecond
+	e.s.runner.rebootHold = 500 * time.Millisecond
+	s := e.open()
+	s.run(1, ActionReboot, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	res := e.result()
+	if !res.Ready || !res.Reboot {
+		t.Errorf("%+v", res)
+	}
+	calls := e.st.calls()
+	if len(calls) != 1 || strings.Join(calls[0].Args, " ") != "reboot" {
+		t.Errorf("calls %+v", calls)
+	}
+	if rs := e.audit.events(t, "result"); len(rs) != 1 || rs[0]["ok"] != true || rs[0]["action"] != ActionReboot {
+		t.Errorf("result lines %v", rs)
+	}
+	// The lock is kept for the hold and then let go.
+	select {
+	case <-res.RebootEnd:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hold of the reboot did not end")
+	}
+	if e.lockHeld() {
+		t.Error("the infra lock is still held after the hold")
+	}
+}
+
+// A host that is still up after systemctl reboot is not held forever: the lock is let go, an error is logged and the
+// console may listen again.
+func TestSessionRebootHoldEnds(t *testing.T) {
+	logs := logCapture(t, slog.LevelError)
+	e := newSessEnv(t)
+	e.s.runner.rebootHold = 2 * time.Second
+	s := e.open()
+	s.run(1, ActionReboot, nil)
+	s.collect(1)
+	s.drain()
+	res := e.result()
+	if !res.Reboot || res.RebootEnd == nil {
+		t.Fatalf("%+v", res)
+	}
+	select {
+	case <-res.RebootEnd:
+		t.Fatal("the hold was over at once")
+	default:
+	}
+	if !e.lockHeld() {
+		t.Error("the lock was let go before the hold ended")
+	}
+	select {
+	case <-res.RebootEnd:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hold did not end")
+	}
+	if e.lockHeld() {
+		t.Error("the lock is still held")
+	}
+	if !strings.Contains(logs.text(), "level=ERROR") || !strings.Contains(logs.text(), "still up") {
+		t.Errorf("log: %s", logs.text())
+	}
+}
+
+// An upgrade is not killed because its session ended: it runs to its end, holds the lock until then and its result is
+// audited. A session that starts meanwhile cannot take the lock.
+func TestSessionUpgradeOutlivesItsSession(t *testing.T) {
+	e := newSessEnv(t)
+	gate, marker := holdUpgrade(e)
+	s := e.open()
+	s.run(1, ActionAptUpgrade, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	e.waitCall("apt-get")
+	e.cancel() // the session's context ends; the console itself goes on
+	res := e.result()
+	if res.Reason != "agent stopping" {
+		t.Errorf("%+v", res)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if !e.lockHeld() {
+		t.Fatal("the lock was let go while the upgrade runs")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the upgrade finished by itself")
+	}
+	if n := len(e.audit.events(t, "result")); n != 0 {
+		t.Errorf("%d result lines before the upgrade ended", n)
+	}
+
+	// A new session gets no lock while the upgrade runs, and can still look.
+	s2 := e.another()
+	ctx2, cancel2 := context.WithCancel(e.g.ctx)
+	defer cancel2()
+	res2 := make(chan sessionResult, 1)
+	a, b := net.Pipe()
+	go func() { res2 <- s2.run(ctx2, a) }()
+	side, err := e.rb.accept(b, rbOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	side.open(testHost, "bob@example.org", "b1")
+	r := side.doAction(1, ActionAptUpdate, nil)
+	errDoc, _ := r.Done["error"].(map[string]any)
+	if r.Done["ok"] != false || errDoc == nil || errDoc["code"] != "refused" || errDoc["message"] != "another console action is still running" {
+		t.Errorf("update during the upgrade: %+v", r.Done)
+	}
+	if r := side.doAction(2, ActionUnitStatus, map[string]any{"unit": "a.service"}); r.Done["ok"] != true {
+		t.Errorf("status during the upgrade: %+v", r.Done)
+	}
+	side.send(map[string]any{"type": "end"})
+	side.expectEOF()
+	<-res2
+
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 20*time.Second, "the result of the upgrade", func() bool {
+		for _, r := range e.audit.events(t, "result") {
+			if r["action"] == ActionAptUpgrade {
+				return true
+			}
+		}
+		return false
+	})
+	for _, r := range e.audit.events(t, "result") {
+		if r["action"] == ActionAptUpgrade && (r["ok"] != true || r["exit"] != 0.0) {
+			t.Errorf("result line %v", r)
+		}
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the upgrade did not run to its end: %v", err)
+	}
+	waitFor(t, 10*time.Second, "the lock to be let go", func() bool { return !e.lockHeld() })
+}
+
+// When the agent itself stops, the upgrade gets SIGTERM (and its process may end in an orderly way).
+func TestSessionUpgradeGetsSIGTERMWhenTheAgentStops(t *testing.T) {
+	e := newSessEnv(t)
+	termed := filepath.Join(t.TempDir(), "termed")
+	e.st.ctrl("apt-get", `trap "touch '`+termed+`'; exit 0" TERM; while true; do sleep 0.05; done`)
+	s := e.open()
+	s.run(1, ActionAptUpgrade, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	e.waitCall("apt-get")
+	e.rootCancel()
+	waitFor(t, 20*time.Second, "the upgrade to get SIGTERM", func() bool {
+		_, err := os.Stat(termed)
+		return err == nil
+	})
+	waitFor(t, 20*time.Second, "the result line", func() bool {
+		for _, r := range e.audit.events(t, "result") {
+			if r["action"] == ActionAptUpgrade && r["error"] == "failed" {
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, 10*time.Second, "the lock to be let go", func() bool { return !e.lockHeld() })
+}
+
+// another is a second session on the same console: it shares the runner, and with it what the console knows about the
+// infra lock.
+func (e *sessEnv) another() *session {
+	return &session{host: e.s.host, hubURL: e.s.hubURL, hubSession: e.s.hubSession, id: e.s.id, set: e.s.set,
+		settingsPath: e.s.settingsPath, offPath: e.s.offPath, hubs: e.s.hubs, runner: e.s.runner, audit: e.s.audit,
+		wit: e.s.wit, tm: e.s.tm, now: e.s.now, g: e.s.g, root: e.s.root}
+}
+
+// Every line the agent writes fits the limit, however long the package list is.
+func TestSessionUpgradableAnswerFitsALine(t *testing.T) {
+	e := newSessEnv(t)
+	e.st.ctrl("apt-get", `i=0; while [ $i -lt 1000 ]; do echo "Inst pkg$i [1.0] (2.0 Debian:12/stable [amd64])"; i=$((i+1)); done`)
+	s := e.open()
+	r := s.doAction(1, ActionAptList, nil)
+	res, _ := r.Done["result"].(map[string]any)
+	pkgs, _ := res["packages"].([]any)
+	if r.Done["ok"] != true || len(pkgs) != maxUpgradable || res["total"] != 1000.0 || res["more"] != true {
+		t.Errorf("%d packages, total %v, more %v, ok %v", len(pkgs), res["total"], res["more"], r.Done["ok"])
+	}
+	if s.longest > MaxLine {
+		t.Errorf("a line of %d bytes", s.longest)
+	}
+
+	// Long texts: the list is cut by size, and the texts by length.
+	long := strings.Repeat("n", 250)
+	e.st.ctrl("apt-get", `i=0; while [ $i -lt 300 ]; do echo "Inst `+long+` [`+long+`] (`+long+` `+long+` [amd64])"; i=$((i+1)); done`)
+	r = s.doAction(2, ActionAptList, nil)
+	res, _ = r.Done["result"].(map[string]any)
+	pkgs, _ = res["packages"].([]any)
+	if len(pkgs) == 0 || len(pkgs) >= 100 || res["total"] != 300.0 || res["more"] != true {
+		t.Errorf("%d packages, total %v, more %v", len(pkgs), res["total"], res["more"])
+	}
+	if name := pkgs[0].(map[string]any)["name"].(string); len(name) != upgradableField {
+		t.Errorf("a name of %d bytes", len(name))
+	}
+	if s.longest > MaxLine {
+		t.Errorf("a line of %d bytes", s.longest)
+	}
+
+	// A short list is whole.
+	e.st.ctrl("apt-get", `echo "Inst a [1] (2 Debian [amd64])"`)
+	r = s.doAction(3, ActionAptList, nil)
+	res, _ = r.Done["result"].(map[string]any)
+	if pkgs, _ = res["packages"].([]any); len(pkgs) != 1 || res["total"] != 1.0 || res["more"] != false {
+		t.Errorf("%v", res)
+	}
+}
+
+// The agent does not send a line that the peer would have to refuse: the session ends with the reason "internal".
+func TestSessionOversizeLineEndsTheSession(t *testing.T) {
+	e := newSessEnv(t)
+	s := e.open()
+	if err := e.s.writeLine(make([]byte, MaxLine+1)); err != errLineTooLarge {
+		t.Fatalf("writeLine: %v", err)
+	}
+	msgs := s.drain()
+	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "internal" {
+		t.Errorf("messages %v", msgs)
+	}
+	if s.longest > MaxLine {
+		t.Errorf("a line of %d bytes", s.longest)
+	}
+	if res := e.result(); res.Reason != "internal" || !res.Ready {
+		t.Errorf("%+v", res)
+	}
+	if l := e.audit.events(t, "end"); len(l) != 1 || l[0]["reason"] != "internal" {
+		t.Errorf("audit %v", l)
+	}
+}
+
+// A line of exactly the limit is sent.
+func TestSessionLineAtTheLimitIsSent(t *testing.T) {
+	e := newSessEnv(t)
+	s := e.open()
+	line := append([]byte(`{"type":"output","id":1,"data":"`), bytes.Repeat([]byte("a"), MaxLine-34)...)
+	line = append(line, '"', '}')
+	if len(line) != MaxLine {
+		t.Fatalf("test line of %d bytes", len(line))
+	}
+	if err := e.s.writeLine(line); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.recvMap(); m["type"] != "output" || s.longest != MaxLine {
+		t.Errorf("%v, longest %d", m["type"], s.longest)
+	}
+}
+
+// Invalid bytes become U+FFFD (three bytes); an output message still carries at most 16 KiB.
+func TestSessionOutputChunkIsCappedAfterReplacement(t *testing.T) {
+	e := newSessEnv(t)
+	e.st.ctrl("systemctl", `i=0; while [ $i -lt 20000 ]; do printf '\377a'; i=$((i+1)); done`)
+	s := e.open()
+	r := s.doAction(1, ActionUnitStatus, map[string]any{"unit": "a.service"})
+	if got := strings.Count(r.Output, "a"); got != 20000 {
+		t.Errorf("%d characters came through", got)
+	}
+	if s.maxData == 0 || s.maxData > outputChunk {
+		t.Errorf("an output message of %d bytes, the limit is %d", s.maxData, outputChunk)
+	}
+}
+
+// A peer that does not read the end message does not hold the session.
+func TestSessionEndsWhenThePeerDoesNotReadTheEnd(t *testing.T) {
+	e := newSessEnv(t)
+	e.s.tm.write = 300 * time.Millisecond
+	e.s.set.IdleSeconds = 1
+	e.open()
+	start := time.Now()
+	res := e.result() // nothing is read from here on
+	if res.Reason != "idle" || time.Since(start) > 15*time.Second {
+		t.Errorf("%+v after %v", res, time.Since(start))
+	}
+	if l := e.audit.events(t, "end"); len(l) != 1 || l[0]["reason"] != "idle" {
+		t.Errorf("audit %v", l)
+	}
+}
+
+// The agent ends the TLS session with close_notify, so that the peer sees an orderly end and not a cut stream.
+func TestSessionClosesTLSCleanly(t *testing.T) {
+	cases := map[string]struct {
+		setup func(e *sessEnv)
+		act   func(s *rbSide)
+	}{
+		"the peer ends it":  {func(e *sessEnv) {}, func(s *rbSide) { s.send(map[string]any{"type": "end"}) }},
+		"the agent ends it": {func(e *sessEnv) { e.s.set.SessionSeconds = 1 }, func(s *rbSide) {}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newSessEnv(t)
+			c.setup(e)
+			s := e.open()
+			c.act(s)
+			for {
+				_, err := s.recvLine(10 * time.Second)
+				if err == nil {
+					continue
+				}
+				if err != io.EOF {
+					t.Fatalf("the stream ended with %v, want a clean close", err)
+				}
+				break
+			}
+		})
+	}
+}
+
+// A run that cannot be started is answered and audited: it has a result line and no action line.
+func TestSessionRefusedRunsAreAudited(t *testing.T) {
+	e := newSessEnv(t)
+	e.s.set.SessionSeconds = 1
+	e.st.ctrl("apt-get", "sleep 2")
+	s := e.open()
+	s.run(1, ActionAptUpgrade, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	s.run(2, ActionAptList, nil)
+	if m := s.recvMap(); m["id"] != 2.0 || m["error"].(map[string]any)["code"] != "busy" {
+		t.Fatalf("%v", m)
+	}
+	// The session limit comes while the upgrade runs: the session ends when it is over, and a run meanwhile is refused.
+	time.Sleep(1300 * time.Millisecond)
+	s.run(3, ActionAptList, nil)
+	var third map[string]any
+	for third == nil {
+		if m := s.recvMap(); m["type"] == "done" && m["id"] == 3.0 {
+			third = m
+		}
+	}
+	if third["ok"] != false || third["error"].(map[string]any)["code"] != "busy" {
+		t.Errorf("%v", third)
+	}
+	s.drain()
+	got := map[float64]string{}
+	for _, r := range e.audit.events(t, "result") {
+		got[r["id"].(float64)], _ = r["error"].(string)
+	}
+	if len(got) != 3 || got[1] != "" || got[2] != "busy" || got[3] != "busy" {
+		t.Errorf("result lines %v", got)
+	}
+	if n := len(e.audit.events(t, "action")); n != 1 {
+		t.Errorf("%d action lines: a refused run has none", n)
 	}
 }

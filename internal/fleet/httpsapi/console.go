@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -39,7 +40,8 @@ const (
 	// DefaultConsoleConnectWait is how long a connect waits for a listener, to cover the gap between two holds.
 	DefaultConsoleConnectWait = 10 * time.Second
 
-	// maxSocketConns is the most connections the socket serves at once (a session keeps its connection).
+	// maxSocketConns is the most connections the socket serves at once that are not yet a session: a connection that is
+	// handed to an attach request stops counting, so the sessions are limited by MaxSessions alone.
 	maxSocketConns = 8
 	// socketLineMax and socketLineWait bound the first line a client writes.
 	socketLineMax  = 1 << 10
@@ -73,7 +75,7 @@ type Console struct {
 	listeners map[string]*listener
 	active    map[string]bool
 	notify    chan struct{} // closed and replaced whenever a listener is added
-	conns     int           // connections on the socket
+	conns     int           // connections on the socket that are not yet handed to a session
 }
 
 // NewConsole returns a broker for the hosts known accepts.
@@ -256,6 +258,15 @@ func copyCapped(dst io.Writer, flush func() error, src io.Reader, count *atomic.
 	}
 }
 
+// copyFault is deferred by a goroutine of a session: a panic is logged and ends the session; it never leaves the
+// goroutine, where it would take the hub down.
+func copyFault(end func(string)) {
+	if v := recover(); v != nil {
+		slog.Error("console relay stopped by a fault", "panic", v, "stack", string(debug.Stack()))
+		end("fault")
+	}
+}
+
 // session answers 200 to the paired attach request and splices its two bodies with the connection of Rackbook until
 // either side ends.
 func (c *Console) session(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, host string, rnd io.Reader, p *pairing) {
@@ -308,6 +319,7 @@ func (c *Console) session(w http.ResponseWriter, r *http.Request, rc *http.Respo
 	wg.Add(2)
 	go func() { // Rackbook to the agent
 		defer wg.Done()
+		defer copyFault(end)
 		readFailed, err := copyCapped(w, rc.Flush, p.conn, &toAgent, max)
 		switch {
 		case errors.Is(err, errByteCap):
@@ -320,6 +332,7 @@ func (c *Console) session(w http.ResponseWriter, r *http.Request, rc *http.Respo
 	}()
 	go func() { // the agent to Rackbook
 		defer wg.Done()
+		defer copyFault(end)
 		readFailed, err := copyCapped(p.conn, func() error { return nil }, r.Body, &fromAgent, max)
 		switch {
 		case errors.Is(err, errByteCap):
@@ -338,15 +351,15 @@ func (c *Console) session(w http.ResponseWriter, r *http.Request, rc *http.Respo
 	case <-r.Context().Done():
 		reason = "stream ended"
 	}
-	// Closing both sides unblocks the two copies.
+	// Closing both sides unblocks the two copies: the socket is closed, and the deadlines of the request are moved to now,
+	// so that a read of the agent's body and a write to an agent that does not read give up. The handler must not return
+	// while a copy still uses the ResponseWriter or the body: a write after the handler is over would crash the hub. So
+	// there is no time limit here; the deadlines are what ends the copies.
 	p.conn.Close()
-	_ = rc.SetReadDeadline(time.Now())
-	waited := make(chan struct{})
-	go func() { wg.Wait(); close(waited) }()
-	select {
-	case <-waited:
-	case <-time.After(5 * time.Second):
-	}
+	now := time.Now()
+	_ = rc.SetReadDeadline(now)
+	_ = rc.SetWriteDeadline(now)
+	wg.Wait()
 	slog.Info("console session ended", "host", host, "session", sid, "toAgentBytes", toAgent.Load(), "fromAgentBytes", fromAgent.Load(),
 		"seconds", int(time.Since(began).Seconds()), "reason", reason)
 }
@@ -449,12 +462,18 @@ func (c *Console) ServeSocket(ctx context.Context, path string) {
 		slog.Error("console is off: cannot look at the socket path", "path", path, "err", err)
 		return
 	}
-	ln, err := net.Listen("unix", path)
+	ln, err := listenUnix(path)
 	if err != nil {
 		slog.Error("console is off: cannot listen", "path", path, "err", err)
 		return
 	}
 	defer ln.Close()
+	// The socket was made for its owner alone. It is widened to its group only if the path is still the socket just
+	// made (a link put there since would be followed by chmod).
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSocket == 0 {
+		slog.Error("console is off: the socket path was replaced", "path", path)
+		return
+	}
 	if err := os.Chmod(path, 0o660); err != nil {
 		slog.Error("console is off: cannot set the socket mode", "path", path, "err", err)
 		return
@@ -488,19 +507,37 @@ func (c *Console) ServeSocket(ctx context.Context, path string) {
 			conn.Close()
 			continue
 		}
+		// The slot is given back when the connection is handed to a session, or when it ends.
+		slot := sync.OnceFunc(func() {
+			c.mu.Lock()
+			c.conns--
+			c.mu.Unlock()
+		})
 		go func() {
 			defer func() {
-				c.mu.Lock()
-				c.conns--
-				c.mu.Unlock()
+				slot()
 				conn.Close()
 				if v := recover(); v != nil {
-					slog.Error("console socket connection failed", "panic", v)
+					slog.Error("console socket connection failed", "panic", v, "stack", string(debug.Stack()))
 				}
 			}()
-			c.serveConn(ctx, conn)
+			c.serveConn(ctx, conn, slot)
 		}()
 	}
+}
+
+// umaskMu serializes the change of the process's umask around the creation of the socket.
+var umaskMu sync.Mutex
+
+// listenUnix listens on a unix socket that is created with mode 0600 whatever the umask is, so that it is never
+// reachable by others, not even for a moment. The umask of the process is put back at once. (A file that another
+// goroutine of the hub creates in that moment gets the stricter mode, which is harmless.)
+func listenUnix(path string) (net.Listener, error) {
+	umaskMu.Lock()
+	defer umaskMu.Unlock()
+	old := syscall.Umask(0o177)
+	defer syscall.Umask(old)
+	return net.Listen("unix", path)
 }
 
 // peerUID is the uid of the process on the other end of conn, for the log; -1 when unknown.
@@ -522,7 +559,7 @@ func peerUID(conn net.Conn) int {
 	return uid
 }
 
-func (c *Console) serveConn(ctx context.Context, conn net.Conn) {
+func (c *Console) serveConn(ctx context.Context, conn net.Conn, handed func()) {
 	slog.Debug("console socket connection", "uid", peerUID(conn))
 	line, err := readLine(conn)
 	var req socketRequest
@@ -550,7 +587,7 @@ func (c *Console) serveConn(ctx context.Context, conn net.Conn) {
 			replyError(conn, "bad_request")
 			return
 		}
-		c.connect(ctx, conn, req.Host)
+		c.connect(ctx, conn, req.Host, handed)
 	default:
 		replyError(conn, "bad_request")
 	}
@@ -558,7 +595,7 @@ func (c *Console) serveConn(ctx context.Context, conn net.Conn) {
 
 // connect pairs conn with the attach request of host and, once the agent's side is answered, turns conn into the byte
 // stream of the session. It returns when the session ends.
-func (c *Console) connect(ctx context.Context, conn net.Conn, host string) {
+func (c *Console) connect(ctx context.Context, conn net.Conn, host string, handed func()) {
 	if c.Known != nil && !c.Known(host) {
 		replyError(conn, "unknown_host")
 		return
@@ -594,6 +631,7 @@ func (c *Console) connect(ctx context.Context, conn net.Conn, host string) {
 		select {
 		case l.pair <- p:
 			handedOver = true // from here the handler releases the host
+			handed()          // and the connection is a session, no longer one of the few that wait for an answer
 		case <-l.gone: // ended or replaced: look again
 		case <-wait.C:
 			replyError(conn, "not_listening")

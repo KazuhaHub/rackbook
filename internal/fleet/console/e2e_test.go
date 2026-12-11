@@ -125,10 +125,14 @@ func (e *e2eEnv) startConsole() {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
+	// The real timings, but for the pause after the console let go of the infra lock: the tests run actions back to back.
+	tm := defaultTiming()
+	tm.lockCool = 0
 	e.done = Start(ctx, Options{
 		Host: agenttest.Host, Hubs: e.cfg.Token.Hubs, Pins: e.cfg.Token.Pins, ID: e.id, InfraLock: e.lockPath(),
 		SettingsPath: e.se.path, OffPath: e.se.off, Paths: e.st.paths,
 		Audit: slog.New(slog.NewJSONHandler(e.audit, nil)),
+		tune:  &tuning{timing: tm},
 	})
 	e.t.Cleanup(e.stopConsole)
 }
@@ -256,6 +260,7 @@ func TestE2EFullSessionAndAuditLines(t *testing.T) {
 	}
 	want := []string{
 		"systemctl status --no-pager --full --lines=20 -- nginx.service",
+		"systemctl show -p Id --value -- nginx.service", // before a restart: the canonical name of the unit
 		"systemctl restart -- nginx.service",
 		"journalctl --no-pager --output=short-iso --lines=5 --unit=nginx.service",
 		"apt-get --simulate",
@@ -446,13 +451,23 @@ func TestE2EOldHubIsLeftAlone(t *testing.T) {
 	}
 }
 
-// 7: while an upgrade of the console runs, a cycle waits for the infra lock and applies afterwards.
+// 7: while an upgrade of the console runs, a cycle waits for the infra lock and applies afterwards. The proof is the
+// order of events: the upgrade leaves a marker when it is released, and the ansible that the cycle runs looks for that
+// marker when it starts.
 func TestE2ECycleWaitsForAnUpgrade(t *testing.T) {
 	e := newE2E(t, agent.ModeApply, consoleHubs)
 	e.w.Publish(agenttest.Options{})
 	gate := filepath.Join(e.se.dir, "gate")
+	ended := filepath.Join(e.se.dir, "upgrade-ended")
+	order := filepath.Join(e.se.dir, "order")
 	// Only the real upgrade (--yes) waits; the simulation does not.
-	e.st.ctrl("apt-get", `case "$*" in *--yes*) while [ ! -e '`+gate+`' ]; do sleep 0.05; done;; esac`)
+	e.st.ctrl("apt-get", `case "$*" in *--yes*) while [ ! -e '`+gate+`' ]; do sleep 0.05; done; touch '`+ended+`';; esac`)
+	// The cycle's ansible notes whether the upgrade had ended when it started, and then is the world's stub.
+	ansible := filepath.Join(e.se.dir, "ansible-playbook")
+	wrapper := "#!/bin/sh\nif [ -e '" + ended + "' ]; then echo after > '" + order + "'; else echo before > '" + order + "'; fi\nexec '" + e.w.Stub + "' \"$@\"\n"
+	if err := os.WriteFile(ansible, []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	e.writeSettings()
 	e.startConsole()
 	s := e.open(consoletest.Options{})
@@ -473,11 +488,13 @@ func TestE2ECycleWaitsForAnUpgrade(t *testing.T) {
 		err error
 	}
 	res := make(chan cycleResult, 1)
+	cycle := e.agent()
+	cycle.Ansible = ansible
 	go func() {
-		o, err := e.agent().Cycle(context.Background())
+		o, err := cycle.Cycle(context.Background())
 		res <- cycleResult{o, err}
 	}()
-	// The cycle has fetched and verified by now and waits for the lock; ansible has not run.
+	// The cycle does not finish while the upgrade holds the lock, and ansible has not run.
 	select {
 	case r := <-res:
 		t.Fatalf("the cycle finished during the upgrade: %+v %v", r.o, r.err)
@@ -503,6 +520,10 @@ func TestE2ECycleWaitsForAnUpgrade(t *testing.T) {
 	}
 	if runs := e.w.StubRuns(); len(runs) != 1 {
 		t.Errorf("ansible runs after the upgrade: %v", runs)
+	}
+	// Ansible started after the upgrade had ended, so the cycle was held back by the lock and by nothing earlier.
+	if got, err := os.ReadFile(order); err != nil || strings.TrimSpace(string(got)) != "after" {
+		t.Errorf("ansible started %q the upgrade ended (%v)", got, err)
 	}
 	if err := s.End("done"); err != nil {
 		t.Error(err)

@@ -101,8 +101,9 @@ type rbSide struct {
 	br *bufio.Reader
 	// Nonce is what the fake put in the challenge (hex).
 	Nonce string
-	// longest is the longest line received so far.
+	// longest is the longest line received so far; maxData is the most bytes of output in one output message.
 	longest int
+	maxData int
 }
 
 // rbOptions are knobs for misbehaviour.
@@ -311,7 +312,9 @@ func (s *rbSide) collect(id int64) result {
 		case "started":
 			r.Started = true
 		case "output":
-			r.Output += m["data"].(string)
+			d := m["data"].(string)
+			s.maxData = max(s.maxData, len(d))
+			r.Output += d
 		case "done":
 			r.Done = m
 			return r

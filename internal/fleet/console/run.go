@@ -48,6 +48,20 @@ type timing struct {
 	witness      time.Duration // one challenge and one event
 	witnessRetry time.Duration
 	watchdog     time.Duration // an attach without response headers
+	write        time.Duration // one write to the peer; the connection is closed when it takes longer
+	lockCool     time.Duration // the console does not take the infra lock again this soon after it let go (zero: no pause)
+	rebootHold   time.Duration // a reboot keeps the infra lock this long if the host does not go down
+	// A 204 that comes sooner than shortHold (zero: no check) after the attach is not a normal hold; the next attach
+	// waits shortMin, then twice as long, up to shortMax.
+	shortHold, shortMin, shortMax time.Duration
+}
+
+// writeWait is how long one write to the peer may take.
+func (t timing) writeWait() time.Duration {
+	if t.write > 0 {
+		return t.write
+	}
+	return 30 * time.Second
 }
 
 func defaultTiming() timing {
@@ -58,6 +72,8 @@ func defaultTiming() timing {
 		noConsoleFor: time.Hour, faultWait: time.Minute,
 		handshake: 20 * time.Second, authWait: 20 * time.Second, settings: 10 * time.Second,
 		witness: 30 * time.Second, witnessRetry: 30 * time.Second, watchdog: holdWatchdog,
+		write: 30 * time.Second, lockCool: DefaultLockCool, rebootHold: DefaultRebootHold,
+		shortHold: 30 * time.Second, shortMin: 15 * time.Second, shortMax: 5 * time.Minute,
 	}
 }
 
@@ -80,8 +96,13 @@ type console struct {
 	tune    *tuning
 	lastOff string
 
-	errBackoff, failBackoff time.Duration
-	rebooting               bool
+	errBackoff, failBackoff, shortBackoff time.Duration
+	// rebooting is true while the host is going down; rebootEnd is closed when the hold of the reboot is over.
+	rebooting bool
+	rebootEnd <-chan struct{}
+
+	root  context.Context
+	locks *lockState
 }
 
 func newConsole(ctx context.Context, o Options) *console {
@@ -94,7 +115,7 @@ func newConsole(ctx context.Context, o Options) *console {
 	if o.Paths == (Paths{}) {
 		o.Paths = DefaultPaths()
 	}
-	c := &console{o: o, tm: defaultTiming(), hubs: map[string]*hubClient{}, tune: o.tune}
+	c := &console{o: o, tm: defaultTiming(), hubs: map[string]*hubClient{}, tune: o.tune, root: ctx, locks: &lockState{}}
 	if o.tune != nil {
 		c.tm = o.tune.timing
 	}
@@ -111,7 +132,7 @@ func newConsole(ctx context.Context, o Options) *console {
 	c.top = newGuard(context.WithoutCancel(ctx))
 	c.wit = &witness{hubs: c.list, g: c.top, host: o.Host, stop: ctx, base: context.WithoutCancel(ctx),
 		timeout: c.tm.witness, retry: c.tm.witnessRetry}
-	c.errBackoff, c.failBackoff = c.tm.errMin, c.tm.failMin
+	c.errBackoff, c.failBackoff, c.shortBackoff = c.tm.errMin, c.tm.failMin, c.tm.shortMin
 	return c
 }
 
@@ -131,8 +152,12 @@ func Run(ctx context.Context, o Options) {
 	c := newConsole(ctx, o)
 	for ctx.Err() == nil {
 		if c.rebooting {
-			<-ctx.Done()
-			break
+			select {
+			case <-ctx.Done():
+				continue
+			case <-c.rebootEnd:
+				c.rebooting = false
+			}
 		}
 		g := newGuard(ctx)
 		passDone := make(chan struct{})
@@ -198,13 +223,23 @@ func (c *console) pass(ctx context.Context, g *guard) {
 	nonce, err := hub.challenge(ctx)
 	if err == nil {
 		var res *attachResult
+		began := time.Now()
 		res, err = hub.attach(ctx, nonce)
 		if err == nil {
 			c.errBackoff = c.tm.errMin
 			if !res.Paired {
+				if held := time.Since(began); c.tm.shortHold > 0 && held < c.tm.shortHold {
+					// A hub that answers 204 long before its hold is over would get two handshakes a second out of us.
+					slog.Warn("console: the hub ended the wait early, waiting before the next attach", "hub", hub.url, "after", held.Round(time.Millisecond).String())
+					c.sleep(ctx, agent.Jitter(c.shortBackoff))
+					c.shortBackoff = min(c.shortBackoff*2, c.tm.shortMax)
+					return
+				}
+				c.shortBackoff = c.tm.shortMin
 				c.sleep(ctx, c.tm.gap)
 				return
 			}
+			c.shortBackoff = c.tm.shortMin
 			c.runSession(ctx, g, hub, set, res)
 			return
 		}
@@ -230,7 +265,8 @@ func (c *console) runSession(ctx context.Context, g *guard, hub *hubClient, set 
 		c.sleep(ctx, c.tm.gap)
 		return
 	}
-	r := &runner{paths: c.o.Paths, infraLock: c.o.InfraLock, now: time.Now, g: g}
+	r := &runner{paths: c.o.Paths, infraLock: c.o.InfraLock, now: time.Now, g: g, locks: c.locks,
+		cool: c.tm.lockCool, rebootHold: c.tm.rebootHold}
 	now := time.Now
 	if c.tune != nil {
 		r.killGrace, r.timeouts, r.hook = c.tune.killGrace, c.tune.timeouts, c.tune.hook
@@ -241,11 +277,11 @@ func (c *console) runSession(ctx context.Context, g *guard, hub *hubClient, set 
 	r.now = now
 	s := &session{host: c.o.Host, hubURL: hub.url, hubSession: res.Session, id: c.o.ID, set: set,
 		settingsPath: c.o.SettingsPath, offPath: c.o.OffPath, hubs: c.o.Hubs, runner: r,
-		audit: &auditor{log: c.o.Audit, hub: hub.url}, wit: c.wit, tm: c.tm, now: now, g: g}
+		audit: &auditor{log: c.o.Audit, hub: hub.url}, wit: c.wit, tm: c.tm, now: now, g: g, root: c.root}
 	out := s.run(ctx, res.Conn)
 	switch {
 	case out.Reboot:
-		c.rebooting = true
+		c.rebooting, c.rebootEnd = true, out.RebootEnd
 	case ctx.Err() != nil:
 	case out.Refused:
 		slog.Warn("console session refused", "hub", hub.url, "reason", out.Reason)

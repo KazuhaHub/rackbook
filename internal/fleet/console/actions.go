@@ -66,8 +66,13 @@ var (
 	priorityRe    = regexp.MustCompile(`^(emerg|alert|crit|err|warning|notice|info|debug|[0-7])$`)
 
 	// deniedRestart is what unit.restart refuses: the agent itself. Restarting it would cut the session and could start
-	// an apply.
+	// an apply. The name in the request is checked first, and systemd's canonical name (an alias resolves to it) before
+	// the restart.
 	deniedRestart = map[string]bool{"infra-agent.service": true}
+
+	// idLookupTimeout bounds the lookup of a unit's canonical name; idLookupCap is how much of its output is read.
+	idLookupTimeout = 10 * time.Second
+	idLookupCap     = 4 << 10
 )
 
 // plan is one validated action, ready to run.
@@ -88,6 +93,8 @@ type plan struct {
 	result func(out []byte) any
 	// timeoutNote is added to a timeout answer.
 	timeoutNote string
+	// pre runs before the lock is taken and the process starts; an answer from it refuses the action.
+	pre func(ctx context.Context) *wireError
 }
 
 var baseEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "HOME=/root", "SYSTEMD_COLORS=0", "SYSTEMD_PAGER="}
@@ -177,6 +184,8 @@ func (r *runner) prepare(name string, raw json.RawMessage) (*plan, *wireError) {
 		p.argv = []string{r.paths.Systemctl, "restart", "--", a.Unit}
 		p.timeout, p.outCap, p.lock = 120*time.Second, 64<<10, true
 		p.timeoutNote = "systemd's restart job carries on"
+		// The name may be an alias of the agent's own unit: systemd's canonical name decides.
+		p.pre = func(ctx context.Context) *wireError { return r.checkRestartable(ctx, a.Unit) }
 	case ActionJournalTail:
 		var a journalArgs
 		if e := decodeArgs(raw, &a); e != nil {
@@ -221,7 +230,7 @@ func (r *runner) prepare(name string, raw json.RawMessage) (*plan, *wireError) {
 		p.args = a
 		p.argv = []string{r.paths.AptGet, "--simulate", "--quiet", "--with-new-pkgs", "upgrade"}
 		p.timeout, p.outCap = 2*time.Minute, 1<<20
-		p.result = func(out []byte) any { return map[string]any{"packages": parseUpgradable(out)} }
+		p.result = func(out []byte) any { return upgradableResult(parseUpgradable(out)) }
 	case ActionAptUpgrade:
 		var a none
 		if e := decodeArgs(raw, &a); e != nil {
@@ -267,10 +276,50 @@ type runner struct {
 	now       func() time.Time
 	g         *guard
 
+	// locks is shared by the runners of all sessions of one console: what the console holds, and when it last let go.
+	locks     *lockState
+	locksOnce sync.Once
+	// cool is how long after the console let go of the infra lock it refuses to take it again (zero: no pause). A
+	// configuration run polls for the lock a few times a second, and two console actions in a row could keep it out.
+	cool time.Duration
+	// rebootHold is how long the lock of a reboot is kept once systemctl reboot returned (zero: the default).
+	rebootHold time.Duration
+
 	// For tests: shorter limits, and a function called before an action runs.
 	timeouts  map[string]time.Duration
 	killGrace time.Duration
 	hook      func(name string)
+}
+
+// Defaults of the runner.
+const (
+	// DefaultLockCool is the pause after the console let go of the infra lock.
+	DefaultLockCool = 2 * time.Second
+	// DefaultRebootHold is how long a reboot keeps the infra lock when the host does not go down.
+	DefaultRebootHold = 10 * time.Minute
+)
+
+// lockState is what the console knows about its own use of the infra lock, across sessions.
+type lockState struct {
+	mu   sync.Mutex
+	held int
+	last time.Time
+}
+
+func (r *runner) lockState() *lockState {
+	r.locksOnce.Do(func() {
+		if r.locks == nil {
+			r.locks = &lockState{}
+		}
+	})
+	return r.locks
+}
+
+func (r *runner) rebootWait() time.Duration {
+	if r.rebootHold > 0 {
+		return r.rebootHold
+	}
+	return DefaultRebootHold
 }
 
 func (r *runner) grace() time.Duration {
@@ -280,32 +329,89 @@ func (r *runner) grace() time.Duration {
 	return killGrace
 }
 
-// lock takes the infra lock without waiting: an apply that holds it is a reason to refuse (there is no override).
+// lock takes the infra lock without waiting: an apply that holds it is a reason to refuse (there is no override). It
+// also refuses for a moment after the console let go of the lock, so that a waiting configuration run gets its turn.
+// release may be called more than once.
 func (r *runner) lock(ctx context.Context) (release func(), e *wireError) {
-	release, err := agent.HoldInfraLock(ctx, r.infraLock, 0, r.now)
+	ls := r.lockState()
+	ls.mu.Lock()
+	if r.cool > 0 && ls.held == 0 && !ls.last.IsZero() && time.Since(ls.last) < r.cool {
+		ls.mu.Unlock()
+		return nil, werr(codeRefused, "the infra lock was let go a moment ago; a configuration run may be waiting for it, try again in a few seconds")
+	}
+	ls.mu.Unlock()
+	rel, err := agent.HoldInfraLock(ctx, r.infraLock, 0, r.now)
 	if err != nil {
 		if errors.Is(err, agent.ErrLockTimeout) {
+			ls.mu.Lock()
+			mine := ls.held > 0
+			ls.mu.Unlock()
+			if mine {
+				return nil, werr(codeRefused, "another console action is still running")
+			}
 			return nil, werr(codeRefused, "a configuration run is in progress")
 		}
 		return nil, werr(codeInternal, "cannot take the infra lock")
 	}
-	return release, nil
+	ls.mu.Lock()
+	ls.held++
+	ls.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			rel()
+			ls.mu.Lock()
+			ls.held--
+			ls.last = time.Now()
+			ls.mu.Unlock()
+		})
+	}, nil
 }
 
-// run takes the lock (for an action that needs it) and runs the process. A reboot is not run here: the session does
-// its steps in order.
-func (r *runner) run(ctx context.Context, p *plan, emit func(string)) outcome {
+// run takes the lock (for an action that needs it) and runs the process; the lock is let go as soon as the process has
+// ended, whether or not its output was delivered. A reboot is not run here: the session does its steps in order. gone
+// is closed when the connection to the peer is dead (nil: never).
+func (r *runner) run(ctx context.Context, p *plan, emit func(string), gone <-chan struct{}) outcome {
 	if r.hook != nil {
 		r.hook(p.name)
 	}
+	if p.pre != nil {
+		if e := p.pre(ctx); e != nil {
+			return outcome{exit: -1, err: e}
+		}
+	}
+	var release func()
 	if p.lock {
-		release, e := r.lock(ctx)
+		var e *wireError
+		release, e = r.lock(ctx)
 		if e != nil {
 			return outcome{exit: -1, err: e}
 		}
 		defer release()
 	}
-	return r.exec(ctx, p, emit)
+	return r.exec(ctx, p, emit, release, gone)
+}
+
+// checkRestartable refuses a unit that systemd knows as the agent's own service, whatever name it was asked for by. It
+// also refuses when the name cannot be resolved: not knowing is not a reason to restart.
+func (r *runner) checkRestartable(ctx context.Context, unit string) *wireError {
+	q := &plan{name: "unit.id", env: env(), timeout: idLookupTimeout, outCap: idLookupCap,
+		argv:   []string{r.paths.Systemctl, "show", "-p", "Id", "--value", "--", unit},
+		result: func(out []byte) any { return string(out) }}
+	o := r.exec(ctx, q, func(string) {}, nil, nil)
+	if ctx.Err() != nil {
+		return werr(codeFailed, "cancelled")
+	}
+	text, _ := o.result.(string)
+	if !o.ok || strings.TrimSpace(text) == "" {
+		return werr(codeDenied, "cannot tell which unit "+unit+" is, so it is not restarted")
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if deniedRestart[strings.TrimSpace(line)] {
+			return werr(codeDenied, unit+" is the agent's own service and cannot be restarted from the console")
+		}
+	}
+	return nil
 }
 
 // killGroup sends sig to a process group, unless the group no longer exists (the id might belong to something new).
@@ -318,8 +424,10 @@ func killGroup(pgid int, sig syscall.Signal) {
 
 // exec runs the process of p: no shell, its own process group, no input, a clean environment, stdout and stderr in one
 // pipe. Output beyond the cap is read and dropped. On timeout or cancel the group gets SIGTERM, and SIGKILL after the
-// grace time.
-func (r *runner) exec(ctx context.Context, p *plan, emit func(string)) outcome {
+// grace time. afterWait (if set) is called as soon as the process has been waited for, before the rest of its output is
+// delivered. gone is closed when nobody is left to receive output (the connection is dead): exec then stops waiting for
+// the output and drops what is left; the process itself is always waited for.
+func (r *runner) exec(ctx context.Context, p *plan, emit func(string), afterWait func(), gone <-chan struct{}) outcome {
 	started := time.Now()
 	finish := func(o outcome) outcome {
 		o.took = time.Since(started)
@@ -375,15 +483,30 @@ func (r *runner) exec(ctx context.Context, p *plan, emit func(string)) outcome {
 	})
 	waitErr := cmd.Wait()
 	close(exited)
+	if afterWait != nil {
+		afterWait()
+	}
 	select {
 	case <-pumped:
 	case <-time.After(pumpGrace):
 	}
-	pr.Close()
-	<-pumped // pr is closed: the read ends
+	pr.Close() // the read ends, unless it is stuck in emit
+	allRead := true
+	select {
+	case <-pumped:
+	default:
+		select {
+		case <-pumped:
+		case <-gone:
+			allRead = false
+		}
+	}
 
 	exit := cmd.ProcessState.ExitCode()
-	o := outcome{exit: exit, truncated: truncated}
+	o := outcome{exit: exit}
+	if allRead { // truncated and kept belong to the pump until it has ended
+		o.truncated = truncated
+	}
 	switch {
 	case ctx.Err() != nil:
 		o.err = werr(codeFailed, "cancelled")
@@ -401,7 +524,7 @@ func (r *runner) exec(ctx context.Context, p *plan, emit func(string)) outcome {
 	default:
 		o.err = werr(codeFailed, fmt.Sprintf("%s exited with status %d", baseName(p.argv[0]), exit))
 	}
-	if o.ok && p.result != nil {
+	if o.ok && p.result != nil && allRead {
 		o.result = p.result(kept.Bytes())
 	}
 	return finish(o)
@@ -414,8 +537,9 @@ func baseName(p string) string {
 	return p
 }
 
-// pump reads the process's output and hands it to emit in valid UTF-8 chunks of at most outputChunk bytes. At most
-// limit bytes are passed on (and kept); the rest is read and dropped, and the result is true.
+// pump reads the process's output and hands it to emit as it comes, in valid UTF-8 chunks of at most outputChunk bytes
+// (after invalid bytes were replaced by U+FFFD, which is longer). At most limit bytes of the process's output are
+// passed on (and kept); the rest is read and dropped, and the result is true.
 func pump(r *os.File, limit int, keep *bytes.Buffer, emit func(string)) (truncated bool) {
 	buf := make([]byte, outputChunk-4)
 	var carry []byte
@@ -430,7 +554,16 @@ func pump(r *os.File, limit int, keep *bytes.Buffer, emit func(string)) (truncat
 			return
 		}
 		keep.Write(b)
-		emit(strings.ToValidUTF8(string(b), "�"))
+		str := strings.ToValidUTF8(string(b), "�")
+		for len(str) > outputChunk {
+			cut := outputChunk
+			for cut > 0 && !utf8.RuneStart(str[cut]) {
+				cut--
+			}
+			emit(str[:cut])
+			str = str[cut:]
+		}
+		emit(str)
 	}
 	for {
 		n, err := r.Read(buf)
@@ -466,17 +599,4 @@ func incompleteTail(b []byte) int {
 		}
 	}
 	return 0
-}
-
-// held keeps the infra lock of a reboot for the rest of the life of the process: the lock is a file descriptor, and a
-// descriptor that nothing refers to is closed by the garbage collector.
-var (
-	heldMu sync.Mutex
-	held   []func()
-)
-
-func holdForever(release func()) {
-	heldMu.Lock()
-	held = append(held, release)
-	heldMu.Unlock()
 }

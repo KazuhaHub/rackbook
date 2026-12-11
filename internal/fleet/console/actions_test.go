@@ -4,6 +4,7 @@ package console
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,7 +48,7 @@ func (r *testRunner) do(t *testing.T, ctx context.Context, name, args string) (o
 		mu.Lock()
 		out.WriteString(s)
 		mu.Unlock()
-	})
+	}, nil)
 	mu.Lock()
 	defer mu.Unlock()
 	return o, out.String()
@@ -149,8 +150,15 @@ func TestActionArgv(t *testing.T) {
 			t.Fatalf("%s: %+v", c.action, o)
 		}
 		calls := r.st.calls()
-		if len(calls) != before+1 {
-			t.Fatalf("%s: %d calls recorded", c.action, len(calls)-before)
+		want := 1
+		if c.action == ActionUnitRestart { // the canonical name of the unit is asked for first
+			want = 2
+			if first := calls[before]; first.Prog != "systemctl" || strings.Join(first.Args, " ") != "show -p Id --value -- nginx.service" {
+				t.Errorf("restart: first call %s %q", first.Prog, first.Args)
+			}
+		}
+		if len(calls) != before+want {
+			t.Fatalf("%s: %d calls recorded, want %d", c.action, len(calls)-before, want)
 		}
 		got := calls[len(calls)-1]
 		if got.Prog != c.prog || !reflect.DeepEqual(got.Args, c.want) {
@@ -443,5 +451,92 @@ func TestEveryActionHasAValidName(t *testing.T) {
 	}
 	if len(ActionNames()) != 8 {
 		t.Errorf("%d actions", len(ActionNames()))
+	}
+}
+
+func TestRestartAsksForTheCanonicalNameFirst(t *testing.T) {
+	r := newTestRunner(t)
+	show := `if [ "$1" = show ]; then %s; fi`
+	// An alias of the agent's own unit is refused, and nothing is restarted.
+	r.st.ctrl("systemctl", fmt.Sprintf(show, "echo infra-agent.service"))
+	o, _ := r.do(t, context.Background(), ActionUnitRestart, `{"unit":"alias.service"}`)
+	if o.ok || o.err == nil || o.err.Code != codeDenied {
+		t.Errorf("an alias of the agent: %+v", o)
+	}
+	if calls := r.st.calls(); len(calls) != 1 || strings.Join(calls[0].Args, " ") != "show -p Id --value -- alias.service" {
+		t.Errorf("calls %+v", calls)
+	}
+	// A lookup that fails is a refusal: not knowing which unit it is is no reason to restart it.
+	r.st.ctrl("systemctl", fmt.Sprintf(show, "exit 1"))
+	o, _ = r.do(t, context.Background(), ActionUnitRestart, `{"unit":"other.service"}`)
+	if o.ok || o.err == nil || o.err.Code != codeDenied {
+		t.Errorf("a failed lookup: %+v", o)
+	}
+	if n := len(r.st.calls()); n != 2 {
+		t.Errorf("%d calls: the unit was restarted", n)
+	}
+	// Any other unit is restarted, with the lock held for the restart only.
+	r.st.ctrl("systemctl", fmt.Sprintf(show, "echo nginx.service"))
+	o, _ = r.do(t, context.Background(), ActionUnitRestart, `{"unit":"web.service"}`)
+	if !o.ok {
+		t.Errorf("a plain restart: %+v", o)
+	}
+	calls := r.st.calls()
+	if len(calls) != 4 || calls[3].Args[0] != "restart" {
+		t.Errorf("calls %+v", calls)
+	}
+}
+
+// After the console let go of the infra lock it does not take it again at once: a configuration run that waits for the
+// lock (it tries a few times a second) gets its turn.
+func TestLockIsNotTakenAgainAtOnce(t *testing.T) {
+	r := newTestRunner(t)
+	r.cool = 1500 * time.Millisecond
+	r.st.ctrl("apt-get", "sleep 1")
+	first := make(chan outcome, 1)
+	go func() {
+		o, _ := r.do(t, context.Background(), ActionAptUpdate, `{}`)
+		first <- o
+	}()
+	waitFor(t, 10*time.Second, "the first action to run", func() bool { return len(r.st.calls()) == 1 })
+
+	// The configuration run waits for the lock.
+	type got struct {
+		release func()
+		err     error
+		at      time.Time
+	}
+	cycle := make(chan got, 1)
+	go func() {
+		rel, err := agent.HoldInfraLock(context.Background(), r.lockPath, 10*time.Second, time.Now)
+		cycle <- got{rel, err, time.Now()}
+	}()
+	if o := <-first; !o.ok {
+		t.Fatalf("first action: %+v", o)
+	}
+	// The console tries again at once and is refused; the waiting run gets the lock.
+	o, _ := r.do(t, context.Background(), ActionAptUpdate, `{}`)
+	if o.ok || o.err == nil || o.err.Code != codeRefused || !strings.Contains(o.err.Message, "may be waiting") {
+		t.Errorf("second action: %+v", o)
+	}
+	if n := len(r.st.calls()); n != 1 {
+		t.Errorf("%d programs ran", n)
+	}
+	select {
+	case c := <-cycle:
+		if c.err != nil {
+			t.Fatalf("the waiting run did not get the lock: %v", c.err)
+		}
+		c.release()
+	case <-time.After(10 * time.Second):
+		t.Fatal("the waiting run did not get the lock")
+	}
+	// Reading is not held back, and once the pause is over the lock is available again.
+	if o, _ := r.do(t, context.Background(), ActionUnitStatus, `{"unit":"a.service"}`); !o.ok {
+		t.Errorf("status: %+v", o)
+	}
+	time.Sleep(r.cool)
+	if o, _ := r.do(t, context.Background(), ActionAptUpdate, `{}`); !o.ok {
+		t.Errorf("after the pause: %+v", o)
 	}
 }

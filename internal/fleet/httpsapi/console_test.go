@@ -16,8 +16,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 
 	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
@@ -549,6 +552,32 @@ func TestConsoleByteCapEndsTheSession(t *testing.T) {
 	}
 }
 
+// When the session ends while the agent reads nothing of what Rackbook sent, the handler gives up the stalled write and
+// returns at once: it must not leave a copy that still writes to a finished response.
+func TestConsoleSessionEndsWhileTheAgentDoesNotRead(t *testing.T) {
+	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.Hold = 30 * time.Second })
+	a, c, _ := ch.pair(t, "h1")
+	// Far more than the agent's window: the copy to the agent stalls, and the agent reads none of it.
+	go func() { c.Write(bytes.Repeat([]byte{1}, 24<<20)) }()
+	time.Sleep(500 * time.Millisecond)
+	a.pw.Close() // the agent ends the stream
+	began := time.Now()
+	ch.startAttach(t, "h1", ch.freshNonce(t, "h1"))
+	ch.waitListening(t, "h1")
+	for {
+		c2, doc := ch.call(t, `{"apiVersion":"v1","op":"connect","host":"h1"}`)
+		if doc["ok"] == true {
+			c2.Close()
+			break
+		}
+		if replyCode(doc) != "busy" || time.Since(began) > 4*time.Second {
+			t.Fatalf("the host is not free %v after the session ended: %v", time.Since(began), doc)
+		}
+		c2.Close()
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestConsoleSessionCap(t *testing.T) {
 	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.MaxSessions = 1; c.Hold = 30 * time.Second })
 	a, c, _ := ch.pair(t, "h1")
@@ -631,6 +660,9 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 	if fi, err := os.Lstat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("no stale socket: %v", err)
 	}
+	// A permissive umask must not show in the socket, and the umask is put back afterwards.
+	oldMask := syscall.Umask(0)
+	defer syscall.Umask(oldMask)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); NewConsole(nil).ServeSocket(ctx, sock) }()
@@ -645,9 +677,19 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	fi, err := os.Stat(sock)
-	if err != nil || fi.Mode().Perm() != 0o660 {
-		t.Errorf("socket mode %v %v", fi.Mode(), err)
+	// The socket accepts connections a moment before it is widened to 0660: wait for the mode.
+	for {
+		fi, err := os.Lstat(sock)
+		if err == nil && fi.Mode().Perm() == 0o660 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("socket mode %v, error %v", fi, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := syscall.Umask(0); got != 0 {
+		t.Errorf("the umask was left at %04o", got)
 	}
 	cancel()
 	select {
@@ -692,6 +734,31 @@ func TestConsoleSocketRefusesBadFirstLines(t *testing.T) {
 			t.Errorf("line %.40q: %v", line, doc)
 		}
 		c.Close()
+	}
+}
+
+// Sessions are limited by MaxSessions, not by the few connections the socket serves while they wait for an answer.
+func TestConsoleSessionsAreNotLimitedByTheSocketConnections(t *testing.T) {
+	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.Hold = 30 * time.Second })
+	n := maxSocketConns + 1
+	var agents []*agentSide
+	var conns []net.Conn
+	for i := 0; i < n; i++ {
+		host := fmt.Sprintf("x%d", i)
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch.s.Recipients[host] = id.Recipient()
+		a, c, _ := ch.pair(t, host)
+		agents, conns = append(agents, a), append(conns, c)
+	}
+	// All of them are alive, and the socket still serves a new connection.
+	for i := range agents {
+		exchange(t, agents[i], conns[i])
+	}
+	if got := ch.listening(t); len(got) != 0 {
+		t.Errorf("listening %v", got)
 	}
 }
 

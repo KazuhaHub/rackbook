@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/fleet/agent"
 )
 
 // fastTiming shortens every wait of the console.
@@ -196,7 +198,8 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	ps.close()
 
 	calls := e.st.calls()
-	if len(calls) != 2 || calls[0].Prog != "systemctl" || calls[1].Prog != "journalctl" {
+	// systemctl twice (the canonical name of the unit, then the restart), then journalctl.
+	if len(calls) != 3 || calls[0].Prog != "systemctl" || calls[1].Prog != "systemctl" || calls[2].Prog != "journalctl" {
 		t.Errorf("calls %+v", calls)
 	}
 	if evs := e.hub.waitEvents(2); len(evs) != 2 {
@@ -344,6 +347,79 @@ func TestRunStopsListeningAfterAReboot(t *testing.T) {
 	time.Sleep(700 * time.Millisecond)
 	if m := e.attachCount(); m != n {
 		t.Errorf("the agent attached again while the host is going down: %d -> %d", n, m)
+	}
+}
+
+// A host that is still up after systemctl reboot does not leave the console deaf forever: after the hold it listens
+// again.
+func TestRunListensAgainWhenTheHostDoesNotGoDown(t *testing.T) {
+	logCapture(t, slog.LevelError)
+	e := newRunEnv(t, true)
+	e.tune.timing.rebootHold = 1500 * time.Millisecond
+	streams := e.hub.pairWith(strings.Repeat("ce", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	s.open(testHost, "alice@example.org", "r")
+	s.run(1, ActionReboot, nil)
+	if r := s.collect(1); r.Done["ok"] != true {
+		t.Fatalf("%+v", r.Done)
+	}
+	s.drain()
+	ps.close()
+	time.Sleep(200 * time.Millisecond)
+	n := e.attachCount()
+	time.Sleep(300 * time.Millisecond)
+	if m := e.attachCount(); m != n {
+		t.Errorf("the agent attached again during the hold: %d -> %d", n, m)
+	}
+	waitFor(t, 20*time.Second, "the agent to listen again", func() bool { return e.attachCount() > n })
+	// And the lock is free again for a configuration run.
+	l, err := agent.LockFile(context.Background(), e.opts.InfraLock, 0)
+	if err != nil {
+		t.Fatalf("the lock is still held: %v", err)
+	}
+	l.Close()
+}
+
+// A 204 that comes long before the hold is over is not an answer to ask again at once for.
+func TestRunBacksOffAfterAnEarlyNoContent(t *testing.T) {
+	logCapture(t, slog.LevelError)
+	e := newRunEnv(t, true)
+	e.tune.timing.shortHold = 5 * time.Second // the fake hub answers 204 at once
+	e.tune.timing.shortMin, e.tune.timing.shortMax = 200*time.Millisecond, 800*time.Millisecond
+	e.start()
+	waitFor(t, 20*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
+	e.stop()
+	gs := gaps(e.hub.attachList())
+	if gs[0] < 150*time.Millisecond || gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
+		t.Errorf("the waits do not grow: %v", gs)
+	}
+	for _, g := range gs {
+		if g > 1500*time.Millisecond {
+			t.Errorf("a wait of %v is above the maximum: %v", g, gs)
+		}
+	}
+}
+
+// A normal hold (a 204 after the whole wait) is followed by the short gap, and resets the backoff.
+func TestRunNormalHoldIsNotBackedOff(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.tune.timing.shortHold = 200 * time.Millisecond
+	e.tune.timing.shortMin, e.tune.timing.shortMax = 2*time.Second, 4*time.Second
+	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond): // the hub's hold
+			w.WriteHeader(http.StatusNoContent)
+		case <-r.Context().Done():
+		}
+	})
+	e.start()
+	waitFor(t, 20*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
+	e.stop()
+	for _, g := range gaps(e.hub.attachList()) {
+		if g > 1500*time.Millisecond {
+			t.Errorf("a wait of %v after a normal hold", g)
+		}
 	}
 }
 

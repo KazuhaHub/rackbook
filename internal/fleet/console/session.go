@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -43,10 +44,19 @@ type session struct {
 	now          func() time.Time
 	g            *guard
 
+	// root is the console's own context: when it ends the agent is stopping, and an action that cannot be cancelled is
+	// stopped with it. It is the parent of the session's context, which also ends for other reasons (a fault).
+	root context.Context
+
 	wmu  sync.Mutex
 	raw  net.Conn
 	tc   *tls.Conn
 	dead atomic.Bool
+	// deadCh is closed when the connection is dead: nothing more can be delivered.
+	deadCh   chan struct{}
+	deadOnce sync.Once
+	// fail carries a reason from a writer to the session loop that ends the session (an oversize line).
+	fail chan string
 
 	amu     sync.Mutex
 	actions []string
@@ -64,8 +74,9 @@ type sessionResult struct {
 	Reason string
 	// Refused is true for a session that never got ready, for a reason that is not the agent stopping.
 	Refused bool
-	// Reboot is true when the host was told to reboot: the agent must not listen again.
-	Reboot bool
+	// Reboot is true when the host was told to reboot: the agent must not listen again until RebootEnd is closed.
+	Reboot    bool
+	RebootEnd <-chan struct{}
 }
 
 type lineEvent struct {
@@ -79,32 +90,90 @@ type runningAction struct {
 	cancel context.CancelFunc
 }
 
-// actionResult is what the goroutine of an action hands back.
+// actionResult is what the goroutine of an action hands back. The goroutine has already written the audit line and sent
+// done.
 type actionResult struct {
 	id  int64
 	p   *plan
 	out outcome
-	// doneSent is true when the goroutine already sent done and the audit line (a reboot).
-	doneSent bool
 	// endAfter, when set, ends the session with that reason once the action is over.
 	endAfter string
 	reboot   bool
 }
 
-// writeLine writes one JSON line. Writes are serialized: output and answers interleave.
+var (
+	errSessionClosed = errors.New("the session is closed")
+	errLineTooLarge  = errors.New("a line to send is longer than the limit")
+)
+
+// markDead ends the connection for good: whatever is blocked in a write or a read gives up, and what is still to be
+// delivered is dropped.
+func (s *session) markDead() {
+	s.dead.Store(true)
+	s.deadOnce.Do(func() {
+		if s.deadCh != nil {
+			close(s.deadCh)
+		}
+	})
+	if s.raw != nil {
+		s.raw.Close()
+	}
+}
+
+// guardWrite starts the watchdog of one write to the peer: the connection is closed if the write does not end in
+// time, because the stream's deadlines do nothing. The caller stops the returned timer.
+func (s *session) guardWrite() *time.Timer {
+	return time.AfterFunc(s.tm.writeWait(), s.markDead)
+}
+
+// writeLine writes one JSON line. Writes are serialized: output and answers interleave. A write that does not end
+// within the write time closes the connection. A line longer than MaxLine is not sent: the session ends with the reason
+// "internal" (the peer would end it with a protocol error anyway, and the agent must not be the one that sends it).
 func (s *session) writeLine(b []byte) error {
+	if len(b) > MaxLine {
+		select {
+		case s.fail <- "internal":
+		default:
+		}
+		slog.Error("console: a line to send is longer than the limit", "session", s.hubSession, "bytes", len(b))
+		return errLineTooLarge
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	if s.dead.Load() {
-		return errors.New("the session is closed")
+		return errSessionClosed
 	}
-	if _, err := s.tc.Write(append(b, '\n')); err != nil {
-		s.dead.Store(true)
-		s.raw.Close()
+	wd := s.guardWrite()
+	_, err := s.tc.Write(append(b, '\n'))
+	wd.Stop()
+	if err != nil {
+		s.markDead()
 		return err
 	}
 	return nil
 }
+
+// closeNotify sends the TLS close_notify and closes the connection, under the same watchdog as a write.
+func (s *session) closeNotify() {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if !s.dead.Load() {
+		wd := s.guardWrite()
+		_ = s.tc.Close()
+		wd.Stop()
+	}
+	s.markDead()
+}
+
+// signal is a channel that is closed once.
+type signal struct {
+	c    chan struct{}
+	once sync.Once
+}
+
+func newSignal() *signal { return &signal{c: make(chan struct{})} }
+
+func (g *signal) fire() { g.once.Do(func() { close(g.c) }) }
 
 func (s *session) send(v any) error {
 	b, err := json.Marshal(v)
@@ -171,8 +240,26 @@ func (s *session) auditResult(id int64, name string, out outcome) {
 	if out.err != nil {
 		code = out.err.Code
 	}
-	s.audit.line(evResult, s.hubSession, s.who, s.ref, "id", id, "action", name, "ok", out.ok, "exit", out.exit,
+	s.audit.line(evResult, s.hubSession, s.who, s.ref, "id", id, "action", clip(name, 64), "ok", out.ok, "exit", out.exit,
 		"took", out.took.Round(time.Millisecond).String(), "truncated", out.truncated, "error", code)
+}
+
+// clip shortens s to at most n bytes, at a character boundary (the name of an action comes from the peer).
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// refuseRun answers a run that is in order but cannot be started now; it is audited like every other answer.
+func (s *session) refuseRun(m runMsg, code, msg string) {
+	out := outcome{exit: -1, err: werr(code, msg)}
+	s.auditResult(m.ID, m.Action, out)
+	s.sendDone(m.ID, out)
 }
 
 // refuse ends a session that was never ready: it is audited, and every hub is told.
@@ -185,13 +272,15 @@ func (s *session) refuse(why string) sessionResult {
 // run runs the session over raw until it ends. raw is closed on return.
 func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 	s.raw = raw
+	s.deadCh = make(chan struct{})
+	s.fail = make(chan string, 1)
 	fin := make(chan struct{})
 	defer close(fin)
-	defer raw.Close()
+	defer s.markDead()
 	goSafe(s.g, func() {
 		select {
 		case <-ctx.Done():
-			raw.Close()
+			s.markDead()
 		case <-fin:
 		}
 	})
@@ -334,6 +423,8 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 		pending  string
 		theirEnd bool
 		actDone  = make(chan actionResult, 1)
+		// lastReboot ends when the host is known not to go down after the latest reboot, or its hold is over.
+		lastReboot *signal
 	)
 	absT := time.NewTimer(s.set.SessionLimit())
 	defer absT.Stop()
@@ -341,7 +432,7 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 	defer idleT.Stop()
 	tick := time.NewTicker(s.tm.settings)
 	defer tick.Stop()
-	hard := time.AfterFunc(s.set.SessionLimit()+hardExtra, func() { raw.Close() })
+	hard := time.AfterFunc(s.set.SessionLimit()+hardExtra, s.markDead)
 	defer hard.Stop()
 	absC, idleC, inC := absT.C, idleT.C, lines
 
@@ -354,8 +445,10 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 			running.cancel()
 		}
 	}
+	// The peer is told "protocol" and nothing more; what was wrong is in the agent's log.
 	protocolFail := func(msg string) {
-		request("protocol: " + msg)
+		slog.Warn("console protocol error", "host", s.host, "session", s.hubSession, "detail", msg)
+		request(refusedProtocol)
 		inC = nil
 	}
 
@@ -403,10 +496,10 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 				lastID = m.ID
 				switch {
 				case running != nil:
-					s.sendDone(m.ID, outcome{exit: -1, err: werr(codeBusy, "another action is running")})
+					s.refuseRun(m, codeBusy, "another action is running")
 					continue
 				case pending != "":
-					s.sendDone(m.ID, outcome{exit: -1, err: werr(codeRefused, "the session is ending")})
+					s.refuseRun(m, codeRefused, "the session is ending")
 					continue
 				}
 				p, e := s.runner.prepare(m.Action, m.Args)
@@ -419,11 +512,16 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 				args, _ := json.Marshal(p.args)
 				s.audit.line(evAction, s.hubSession, s.who, s.ref, "id", m.ID, "action", p.name, "args", string(args))
 				s.addAction(p.name)
-				actx, acancel := context.WithCancel(ctx)
+				actx, acancel := s.actionContext(ctx, p)
 				running = &runningAction{id: m.ID, p: p, cancel: acancel}
 				idleC = nil
 				id := m.ID
-				goSafe(s.g, func() { actDone <- s.execute(actx, id, p) })
+				var rb *signal
+				if p.reboot {
+					rb = newSignal()
+					lastReboot = rb
+				}
+				goSafe(s.g, func() { actDone <- s.execute(actx, acancel, id, p, rb) })
 			case typeCancel:
 				var m cancelMsg
 				if err := decodeStrict(ev.line, &m); err != nil {
@@ -450,13 +548,11 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 			default:
 				protocolFail("unknown message type")
 			}
+		case why := <-s.fail:
+			request(why)
 		case r := <-actDone:
 			running.cancel()
 			running = nil
-			if !r.doneSent {
-				s.auditResult(r.id, r.p.name, r.out)
-				s.sendDone(r.id, r.out)
-			}
 			res.Reboot = res.Reboot || r.reboot
 			if r.endAfter != "" && pending == "" {
 				pending = r.endAfter
@@ -481,19 +577,43 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 			}
 		}
 	}
+	if running != nil && running.p.reboot {
+		res.Reboot = true // the host is going down, whatever happened to the session
+	}
+	if res.Reboot && lastReboot != nil {
+		res.RebootEnd = lastReboot.c
+	}
 	res.Reason = pending
 	s.finish(pending, started, !theirEnd)
 	return res
 }
 
-// finish says goodbye and records the end of a ready session.
-func (s *session) finish(reason string, started time.Time, sayEnd bool) {
-	if sayEnd && !s.dead.Load() {
-		// A peer that does not read must not hold the agent: the connection is closed if the write hangs.
-		t := time.AfterFunc(5*time.Second, func() { s.raw.Close() })
-		_ = s.send(endMsg{Type: typeEnd, Reason: reason})
-		t.Stop()
+// actionContext is the context of an action. A cancellable one ends with the session. One that cannot be cancelled
+// (an upgrade, a repair, a reboot) outlives the session: it ends only when it is done, at its own timeout, or when the
+// console itself is stopped (the agent is stopping), in which case its process gets SIGTERM.
+func (s *session) actionContext(ctx context.Context, p *plan) (context.Context, context.CancelFunc) {
+	if p.cancellable {
+		return context.WithCancel(ctx)
 	}
+	root := s.root
+	if root == nil {
+		root = context.Background()
+	}
+	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(root, cancel)
+	return actx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// finish says goodbye and records the end of a ready session. The end message and the TLS close are written under the
+// same watchdog as every write: a peer that does not read cannot hold the agent.
+func (s *session) finish(reason string, started time.Time, sayEnd bool) {
+	if sayEnd {
+		_ = s.send(endMsg{Type: typeEnd, Reason: reason})
+	}
+	s.closeNotify()
 	actions := s.actionList()
 	s.audit.line(evEnd, s.hubSession, s.who, s.ref, "reason", reason, "actions", strings.Join(actions, ","),
 		"seconds", int(time.Since(started).Seconds()))
@@ -502,39 +622,59 @@ func (s *session) finish(reason string, started time.Time, sayEnd bool) {
 	}
 }
 
-// execute runs one action in its own goroutine.
-func (s *session) execute(ctx context.Context, id int64, p *plan) actionResult {
+// execute runs one action in its own goroutine, and writes its audit line and its answer: the audit line does not
+// depend on the answer being delivered, and the session loop is not needed for either.
+func (s *session) execute(ctx context.Context, cancel context.CancelFunc, id int64, p *plan, rb *signal) actionResult {
+	defer cancel()
 	_ = s.send(startedMsg{Type: typeStarted, ID: id})
 	if p.reboot {
-		return s.reboot(ctx, id, p)
+		return s.reboot(ctx, id, p, rb)
 	}
-	out := s.runner.run(ctx, p, func(chunk string) { s.sendOutput(id, chunk) })
+	out := s.runner.run(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, s.deadCh)
+	s.auditResult(id, p.name, out)
+	s.sendDone(id, out)
 	return actionResult{id: id, p: p, out: out}
 }
 
 // reboot is the one action with its own order: the lock first, then the audit line, the answer and the witness events,
 // and only then the command, with the lock still held (a configuration run must not start while the host goes down).
-func (s *session) reboot(ctx context.Context, id int64, p *plan) actionResult {
+// Nothing in it waits for the peer: a write that does not go through is dropped after the write time.
+//
+// When the command succeeds the lock is kept for the hold time, so that no configuration run starts while the host goes
+// down. If the host is still up then, the lock is let go, an error is logged and the console listens again.
+func (s *session) reboot(ctx context.Context, id int64, p *plan, rb *signal) actionResult {
 	release, e := s.runner.lock(ctx)
 	if e != nil {
-		return actionResult{id: id, p: p, out: outcome{exit: -1, err: e}}
+		out := outcome{exit: -1, err: e}
+		s.auditResult(id, p.name, out)
+		s.sendDone(id, out)
+		rb.fire()
+		return actionResult{id: id, p: p, out: out}
 	}
 	out := outcome{ok: true, result: map[string]any{"note": "rebooting"}}
 	s.auditResult(id, p.name, out)
 	s.sendDone(id, out)
 	s.endWitnessed.Store(true)
 	s.wit.send(s.endEvent("reboot"), 5*time.Second)
-	eout := s.runner.exec(ctx, p, func(chunk string) { s.sendOutput(id, chunk) })
+	eout := s.runner.exec(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, nil, s.deadCh)
 	if eout.ok {
-		holdForever(release)
-		return actionResult{id: id, p: p, doneSent: true, endAfter: "reboot", reboot: true}
+		hold := s.runner.rebootWait()
+		// The timer refers to release, which keeps the lock's file descriptor open.
+		time.AfterFunc(hold, func() {
+			slog.Error("the host is still up after systemctl reboot; the infra lock is let go and the console listens again",
+				"session", s.hubSession, "waited", hold.String())
+			release()
+			rb.fire()
+		})
+		return actionResult{id: id, p: p, out: out, endAfter: "reboot", reboot: true}
 	}
 	release()
+	rb.fire()
 	msg := "systemctl reboot failed"
 	if eout.err != nil {
 		msg = eout.err.Error()
 	}
 	s.audit.line(evResult, s.hubSession, s.who, s.ref, "id", id, "action", p.name, "ok", false, "exit", eout.exit,
 		"took", eout.took.Round(time.Millisecond).String(), "truncated", eout.truncated, "error", msg)
-	return actionResult{id: id, p: p, doneSent: true, endAfter: "reboot failed"}
+	return actionResult{id: id, p: p, out: out, endAfter: "reboot failed"}
 }

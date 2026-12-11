@@ -5,7 +5,18 @@ package console
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+// What apt.upgradable puts in one answer. The whole done line must fit MaxLine, so the list is cut: at most
+// maxUpgradable packages, and at most upgradableBudget bytes of their JSON; each text is cut at upgradableField bytes.
+const (
+	maxUpgradable    = 300
+	upgradableBudget = 40 << 10
+	upgradableField  = 200
 )
 
 // upgradableRe matches a line of `apt-get --simulate upgrade`, such as
@@ -38,4 +49,37 @@ func parseUpgradable(out []byte) []upgradable {
 		list = append(list, upgradable{Name: m[1], Current: m[2], Candidate: m[3], Origin: m[4]})
 	}
 	return list
+}
+
+// clipField shortens s to at most upgradableField bytes, at a character boundary, and makes it valid UTF-8.
+func clipField(s string) string {
+	s = strings.ToValidUTF8(s, "\ufffd")
+	if len(s) <= upgradableField {
+		return s
+	}
+	n := upgradableField
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// upgradableResult is the result of apt.upgradable: the packages that fit, the number there are, and whether the list
+// is cut. The size of the JSON of the shown packages never exceeds upgradableBudget.
+func upgradableResult(all []upgradable) map[string]any {
+	shown := make([]upgradable, 0, min(len(all), maxUpgradable))
+	size := 0
+	for _, u := range all {
+		if len(shown) >= maxUpgradable {
+			break
+		}
+		u = upgradable{Name: clipField(u.Name), Current: clipField(u.Current), Candidate: clipField(u.Candidate), Origin: clipField(u.Origin)}
+		b, err := json.Marshal(u)
+		if err != nil || size+len(b)+1 > upgradableBudget {
+			break
+		}
+		size += len(b) + 1
+		shown = append(shown, u)
+	}
+	return map[string]any{"packages": shown, "total": len(all), "more": len(shown) < len(all)}
 }

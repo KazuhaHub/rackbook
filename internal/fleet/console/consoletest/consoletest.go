@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -402,7 +403,8 @@ func (s *Session) Authenticate(host string) (map[string]any, error) {
 		}
 		return nil, fmt.Errorf("no answer to the challenge: %w", err)
 	}
-	if s.opts.Auth == AuthGood && (m["type"] != "auth" || m["host"] != host || m["nonce"] != s.Nonce) {
+	nonce, _ := m["nonce"].(string)
+	if s.opts.Auth == AuthGood && (m["type"] != "auth" || m["host"] != host || subtle.ConstantTimeCompare([]byte(nonce), []byte(s.Nonce)) != 1) {
 		return m, fmt.Errorf("the agent's answer %v is not host %s with nonce %s", m, host, s.Nonce)
 	}
 	return m, nil
