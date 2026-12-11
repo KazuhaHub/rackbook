@@ -23,10 +23,12 @@ func answeredThen(b *browser, do func(b *browser) resp) (r resp, wait func()) {
 // No step before an answer shares a lock with any write after an answer (docs/design-local-accounts.md, 8.6, 8.8). A failed attempt on a
 // live account writes its counters after its answer, under the writer, the account's write lock and the audit log; a dead end writes nothing.
 // If the next request waited for any of them, its time would say whether the previous one was an account. The store here is slowed
-// (SlowWrite), so that the write after an answer is long enough to see.
+// (SlowWrite), so that the write after an answer is long enough to see. A request that waited for that write would take about slow; the
+// bound is half of it, which leaves room for a real password hash on a slow shared runner (one took 125 ms on macOS amd64 against an
+// earlier bound of 100 ms, while the write it would have waited for was 250 ms).
 func TestNoStepBeforeAnAnswerWaitsForAnAfterAnswerWrite(t *testing.T) {
-	const slow = 250 * time.Millisecond
-	const fast = 100 * time.Millisecond
+	const slow = 500 * time.Millisecond
+	const fast = slow / 2
 	for _, sso := range []bool{false, true} {
 		auth := "  throttle: {max: 1000}\n"
 		if sso {
