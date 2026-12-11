@@ -2372,6 +2372,8 @@ Release plan (details in `docs/design-v0.2.md`, "Versioning"):
 - **v0.8.1**: the v0.8.0 release, with those fixes: the hash-chained audit log, Activity, record history
   with restore, auditors, roles from the identity provider and the role editor, and local accounts beside
   single sign-on ([design](docs/design-local-accounts.md)). Its release notes list the upgrade steps.
+- **v0.8.2**: tagged but never published: the Windows archive check found no `unzip` on the runner.
+- **v0.8.3**: Go 1.27.5 for two `net/http` security fixes; the deprecated MCP tool names say v0.9.0.
 - **v0.9.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
   planned for v0.7.0, then v0.8.0, and moved again when v0.8.0 became the accounts release.
 

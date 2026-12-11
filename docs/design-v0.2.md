@@ -660,7 +660,8 @@ Rackbook uses SemVer (Go modules require SemVer tags). Release plan:
   from `/infra` with Rackbook's own age key; `sops` and `age` in the image.
 - **v0.8.0** — the audit log, record history and local accounts beside single
   sign-on (the tag's release failed on macOS and Windows; v0.8.1 is the
-  published one). The storage work and the alias removal moved on to v0.9.0.
+  published one; v0.8.3 adds Go 1.27.5). The storage work and the alias
+  removal moved on to v0.9.0.
 - **v0.9.0** — storage: one record per file (its design note,
   `design-v0.4-storage.md`, is not written yet); the deprecated MCP tool
   names are removed.
