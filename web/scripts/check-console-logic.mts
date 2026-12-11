@@ -46,6 +46,23 @@ import { activateLocale } from '../src/i18n/index.ts'
 import { countryName, flagEmoji, subdivisionCountry } from '../src/lib/countryDisplay.ts'
 import { COUNTRY_CODES } from '../src/lib/countries.ts'
 import { ADD_KINDS, addEntry, buildEntry, draftChanges, entryKey, hasEntry, kindOf, moveEntry, removeEntry, rolesBody, sameDraft, type Draft } from '../src/lib/rolesDraft.ts'
+import {
+  SSEParser,
+  appendOutput,
+  errorDetail,
+  errorKey,
+  failureKey,
+  freshSignInUrl,
+  isCancellable,
+  journalArgs,
+  linesError,
+  offeredActions,
+  priorityOk,
+  readPackages,
+  secondsText,
+  stillFresh,
+  unitError,
+} from '../src/lib/infraConsoleLogic.ts'
 
 let failed = 0
 function eq(name: string, got: unknown, want: unknown) {
@@ -550,6 +567,117 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('no changes', draftChanges(base, base), [])
   eq('request body', rolesBody('v1', base, '  hello '), { version: 'v1', roles: { admin: base.admin, editor: base.editor, viewer: base.viewer }, auditors: base.auditors, message: 'hello' })
   eq('request body without a message', 'message' in rolesBody('v1', base, '  '), false)
+}
+
+// the remote console: the event stream, the rules for arguments, what a refusal means (lib/infraConsoleLogic.ts)
+{
+  const ev = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`
+  const all = (chunks: string[]) => {
+    const p = new SSEParser()
+    return [...chunks.flatMap((c) => p.push(c)), ...p.end()]
+  }
+  const stream = ev({ type: 'started', ref: 'rb-7' }) + ev({ type: 'output', data: 'a\nb' }) + ev({ type: 'wait' }) + ev({ type: 'done', ok: true, exit: 0 })
+  eq('sse whole', all([stream]).map((e) => e.type), ['started', 'output', 'wait', 'done'])
+  eq('sse in one-byte chunks', all([...stream]).map((e) => e.type), ['started', 'output', 'wait', 'done'])
+  eq('sse keeps the newline inside the data', (all([ev({ type: 'output', data: 'a\nb' })])[0] as { data: string }).data, 'a\nb')
+  eq('sse cut in the middle of an event waits', new SSEParser().push('data: {"type":"wait"}'), [])
+  eq('sse CRLF', all(['data: {"type":"wait"}\r\n\r\n']).length, 1)
+  eq('sse CRLF split between chunks', all(['data: {"type":"wait"}\r', '\n\r', '\n']).length, 1)
+  eq('sse comment and other fields are ignored', all([': hi\nevent: x\nid: 3\ndata: {"type":"wait"}\n\n']).length, 1)
+  eq('sse data without the space', all(['data:{"type":"wait"}\n\n']).length, 1)
+  eq('sse several data lines are one event', all(['data: {"type":\ndata: "wait"}\n\n']).length, 1)
+  eq('sse not JSON is dropped', all(['data: nope\n\n', ev({ type: 'wait' })]).length, 1)
+  eq('sse an object without a type is dropped', all([ev({ ok: true }), ev([1]), ev('x')]).length, 0)
+  eq('sse the last event without an empty line', all(['data: {"type":"wait"}\n']).length, 1)
+  eq('sse empty', all(['']), [])
+  eq('sse unicode in output', (all([ev({ type: 'output', data: '重启 ✓' })])[0] as { data: string }).data, '重启 ✓')
+
+  eq('unit ok', unitError('nginx.service'), null)
+  eq('unit with @ and dash', unitError('getty@tty1.service'), null)
+  eq('unit trimmed', unitError('  ssh.service '), null)
+  eq('unit missing', unitError(''), 'unit_required')
+  eq('unit optional and empty', unitError('', { optional: true }), null)
+  eq('unit without a type', unitError('nginx'), 'unit_invalid')
+  eq('unit with a wrong type', unitError('nginx.conf'), 'unit_invalid')
+  eq('unit with a leading dash', unitError('-x.service'), 'unit_invalid')
+  eq('unit with a backslash', unitError('a\\x2d.service'), 'unit_invalid')
+  eq('unit with a space', unitError('a b.service'), 'unit_invalid')
+  eq('unit 200 characters before the type', unitError('a'.repeat(201) + '.service'), 'unit_invalid')
+  eq('unit 200 characters before the type, the limit', unitError('a'.repeat(200) + '.service'), null)
+  eq('restart wants a service', unitError('cron.timer', { serviceOnly: true }), 'service_only')
+  eq('restart a service', unitError('cron.service', { serviceOnly: true }), null)
+  eq('status of a timer', unitError('cron.timer'), null)
+  eq('lines default', linesError(''), null)
+  eq('lines 1', linesError('1'), null)
+  eq('lines 1000', linesError('1000'), null)
+  eq('lines 0', linesError('0'), 'lines_invalid')
+  eq('lines 1001', linesError('1001'), 'lines_invalid')
+  eq('lines text', linesError('12a'), 'lines_invalid')
+  eq('lines fraction', linesError('1.5'), 'lines_invalid')
+  eq('lines negative', linesError('-3'), 'lines_invalid')
+  eq('priority names and digits', ['', 'err', 'debug', '0', '7'].map(priorityOk), [true, true, true, true, true])
+  eq('priority unknown', ['8', 'error', '07', 'ERR'].map(priorityOk), [false, false, false, false])
+  eq('journal arguments, nothing filled in', journalArgs({ lines: '', unit: '', priority: '' }), {})
+  eq('journal arguments, all', journalArgs({ lines: ' 50 ', unit: ' ssh.service', priority: 'err' }), { lines: 50, unit: 'ssh.service', priority: 'err' })
+
+  eq('refusal by a configuration run', failureKey({ code: 'refused', reason: 'config_run' }), 'config_run')
+  eq('refusal in the cool-down', failureKey({ code: 'refused', reason: 'cooldown' }), 'cooldown')
+  eq('refusal, another action running', failureKey({ code: 'refused', reason: 'console_busy' }), 'console_busy')
+  eq('refusal, session ending', failureKey({ code: 'refused', reason: 'ending' }), 'ending')
+  eq('refusal for another reason', failureKey({ code: 'refused', reason: 'other' }), 'refused')
+  eq('refusal without a reason', failureKey({ code: 'refused' }), 'refused')
+  eq('a reason without a refusal is not a refusal', failureKey({ code: 'failed', reason: 'config_run' }), 'failed')
+  eq('failure codes', ['denied', 'busy', 'timeout', 'failed', 'not_found', 'bad_request', 'internal'].map((code) => failureKey({ code })), ['denied', 'busy', 'timeout', 'failed', 'not_found', 'bad_request', 'internal'])
+  eq('an unknown failure code', failureKey({ code: 'nonsense' }), 'other')
+  eq('no error object', failureKey(undefined), 'failed')
+
+  const err = (code: string, body: Record<string, unknown> = {}, message = 'm', unreachable = false) => ({ code, message, body, unreachable })
+  const codes = ['fresh_signin_required', 'fresh_signin_unavailable', 'not_listening', 'busy', 'read_only', 'audit_unavailable', 'confirm_required', 'hub_unavailable']
+  eq('error keys', codes.map((c) => errorKey(err(c))), codes)
+  eq('host key missing', errorKey(err('host_key', { reason: 'missing' })), 'host_key_missing')
+  eq('host key not in the rule', errorKey(err('host_key', { reason: 'not_in_sops_rule' })), 'host_key_not_in_sops_rule')
+  eq('host key, another reason', errorKey(err('host_key', { reason: 'x' })), 'host_key')
+  eq('unknown error code', errorKey(err('strange')), 'other')
+  eq('unreachable server', errorKey(err('unreachable', {}, 'm', true)), 'unreachable')
+  eq('detail: the reason and the message', errorDetail(err('agent_refused', { reason: 'wrong_nonce' }, 'no answer')), 'wrong_nonce · no answer')
+  eq('detail: the same text once', errorDetail(err('hub_unavailable', { detail: 'refused' }, 'refused')), 'refused')
+
+  const pk = readPackages({ packages: [{ name: 'a', current: '1', candidate: '2', origin: 'x' }, { name: 'b', candidate: '3' }, { nope: 1 }, null], total: 9, more: true })
+  eq('packages', pk, { rows: [{ name: 'a', current: '1', candidate: '2', origin: 'x' }, { name: 'b', current: '', candidate: '3', origin: '' }], total: 9, more: true })
+  eq('packages without more', readPackages({ packages: [] }), { rows: [], total: undefined, more: false })
+  eq('no packages in the result', readPackages({ note: 'rebooting' }), null)
+  eq('no result', readPackages(undefined), null)
+
+  eq('output kept', appendOutput({ text: 'ab', cut: false }, 'cd', 10), { text: 'abcd', cut: false })
+  eq('output keeps the end', appendOutput({ text: 'abcd', cut: false }, 'efg', 5), { text: 'cdefg', cut: true })
+  eq('output stays cut', appendOutput({ text: 'x', cut: true }, 'y', 10), { text: 'xy', cut: true })
+  eq('seconds', [secondsText(120), secondsText(9400), secondsText(12600), secondsText(95000)], ['0.1', '9.4', '13', '95'])
+  eq('sign-in link', freshSignInUrl('/infra/hosts/a b?x=1'), '/auth/oidc/start?fresh=1&return=%2Finfra%2Fhosts%2Fa%20b%3Fx%3D1')
+  eq('fresh now', stillFresh({ fresh: true }, 5), true)
+  eq('fresh until later', stillFresh({ fresh: true, freshUntil: new Date(1000).toISOString() }, 500), true)
+  eq('fresh until it passed', stillFresh({ fresh: true, freshUntil: new Date(1000).toISOString() }, 1500), false)
+  eq('not fresh', stillFresh({ fresh: false, freshUntil: new Date(9999999).toISOString() }, 5), false)
+  const info = { state: 'listening', fresh: true, maxAgeSeconds: 900, actions: [{ name: 'unit.status', cancellable: true }, 'apt.upgrade', { name: 'apt.update', cancellable: false }] } as const
+  eq('offered actions', [...(offeredActions(info as never) ?? [])], ['unit.status', 'apt.upgrade', 'apt.update'])
+  eq('no catalog offers everything', offeredActions({ state: 'listening', fresh: true, maxAgeSeconds: 900 }), undefined)
+  eq('cancellable by the catalog', [isCancellable(info as never, 'unit.status'), isCancellable(info as never, 'apt.update'), isCancellable(info as never, 'apt.upgrade'), isCancellable(info as never, 'system.reboot')], [true, false, false, false])
+  eq('cancellable without a catalog', [isCancellable(undefined, 'journal.tail'), isCancellable(undefined, 'packages.repair')], [true, false])
+
+  // the audit events of the console as sentences
+  const cases: [string, Parameters<typeof eventSentence>[0], Record<string, string>][] = [
+    ['console started', { time: '', area: 'infra', kind: 'console_started', host: 'alpha-host', action: 'unit.restart', detail: ['args:{"unit":"nginx.service"}', 'commit:a1b2c3d'] }, { 'en-US': 'started the console action “Restart” on alpha-host ({"unit":"nginx.service"})', 'zh-CN': '在 alpha-host 上开始了远程控制台操作“重启服务”（{"unit":"nginx.service"}）', 'zh-TW': '在 alpha-host 上開始了遠端主控台操作「重啟服務」（{"unit":"nginx.service"}）' }],
+    ['console started without arguments', { time: '', area: 'infra', kind: 'console_started', host: 'alpha-host', action: 'system.reboot', detail: ['args:{}'] }, { 'en-US': 'started the console action “Reboot” on alpha-host' }],
+    ['console finished ok', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.upgrade', outcome: 'ok' }, { 'en-US': 'the console action “Install upgrades” on alpha-host ended: succeeded', 'zh-CN': 'alpha-host 上的远程控制台操作“安装升级”已结束：成功' }],
+    ['console finished refused', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'refused', code: 'config_run' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: refused by the machine (a configuration run was in progress)' }],
+    ['console finished with an unknown action', { time: '', area: 'infra', kind: 'console_finished', host: 'h', action: 'x.y', outcome: 'weird' }, { 'en-US': 'the console action “x.y” on h ended: weird' }],
+    ['console refused, stale sign-in', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'fresh_signin_required' }, { 'en-US': 'was refused the console action “Status” on alpha-host: sign-in too old', 'zh-CN': '在 alpha-host 上执行远程控制台操作“状态”被拒绝：登录时间太久' }],
+    ['console refused by the agent', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'agent_refused:no_answer' }, { 'en-US': 'was refused the console action “Status” on alpha-host: the machine refused the connection (no_answer)' }],
+  ]
+  for (const loc of ['zh-CN', 'en-US', 'zh-TW'] as const) {
+    await activateLocale(loc)
+    for (const [name, item, want] of cases) if (want[loc] !== undefined) eq(`event ${name} (${loc})`, eventSentence(item as Parameters<typeof eventSentence>[0]), want[loc])
+  }
+  await activateLocale('zh-CN')
 }
 
 if (failed) process.exit(1)

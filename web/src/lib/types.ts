@@ -62,6 +62,8 @@ export type MetaUser = {
   canInfra?: boolean
   /** may also edit it: the editors are on and the server is not read-only (a recent sign-in is still needed per save) */
   canInfraWrite?: boolean
+  /** may use the remote console of the machines under /infra (an infra administrator, the console is on and the server is not read-only) */
+  canInfraConsole?: boolean
   /** listed in --infra-auditors: reads /infra without secrets, edits nothing */
   infraAuditor?: boolean
   /** the language this person chose (server-side preference); absent = none chosen */
