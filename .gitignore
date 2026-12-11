@@ -9,6 +9,7 @@ web/node_modules
 /rackbook-notify
 /infra-hub
 /infra-agent
+/dist-fleet/
 # `go build` run inside a command directory
 /cmd/*/rackbook
 /cmd/*/rackbook-entra

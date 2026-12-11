@@ -70,7 +70,7 @@ applies and reports the config bundle, see [agent.md](agent.md)); this document 
   the App is not configured, so every older config loads unchanged. The package is `internal/githubapp`; its fake
   GitHub (REST API plus smart-HTTP git that accepts only valid tokens) is `internal/githubapp/githubapptest`.
 - **No SSH server.** Phase 4a removed it (v0.10.0). The config keys it used (`listen`, `hostKey`, `clients.*.sshKey`,
-  `ipLists.*.hosts`) are accepted and ignored with one warning, because hubs follow the latest release and a release
+  `ipLists.*.hosts`) are accepted and ignored with one warning, because a hub is moved from one release to the next and a release
   must read the previous one's config. A config without `https.listen` is refused. The git mirror stays: it is where
   the bundle comes from. `status` no longer has a per-host `lastSeen`, `main` or `mainAttestation`; the host's report
   carries `receivedAt`.
@@ -111,7 +111,7 @@ Rackbook (or the owner) shows one command, in the same spirit as Beszel's agent 
 `infra-hub token`:
 
 ```
-curl -fsSL -k --pinnedpubkey 'sha256//<hub pin>' https://<hub address>:<port>/install | sudo sh -s -- <token> <host> [--hub]
+curl -fsSL -k --pinnedpubkey 'sha256//<hub pin>' https://<hub address>:<port>/install | sudo sh -s -- <token> <host> --release=vX.Y.Z [--hub]
 ```
 
 1. curl only talks to a hub whose key matches the pin (the one in the token; `-k` only switches off the certificate

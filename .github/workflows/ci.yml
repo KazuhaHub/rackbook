@@ -92,6 +92,7 @@ jobs:
       - run: make smoke-build
       # The hub and the agent: Linux only, built as released and run once.
       - run: make fleet-build
+      - run: make fleet-dist
 
   # Three jobs at once, each a share of the packages (make test-shard); the
   # runner has 4 CPUs, which one job alone keeps busy for about two minutes.

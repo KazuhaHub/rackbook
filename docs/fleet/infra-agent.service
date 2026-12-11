@@ -1,9 +1,9 @@
 # Example unit for infra-agent. Copy it to /etc/systemd/system/infra-agent.service, then:
 #   systemctl daemon-reload && systemctl enable --now infra-agent
-# The settings are in /etc/infra/agent.env (the default of --env-file) (docs/agent.md); the agent reads that file itself.
+# The settings are in /etc/infra/agent.env (the default of --env-file) (docs/fleet/agent.md); the agent reads that file itself.
 [Unit]
 Description=infra-agent (fetch, verify and apply the config bundle, report)
-Documentation=https://github.com/KazuhaHub/infra-hub/blob/main/docs/agent.md
+Documentation=https://github.com/KazuhaHub/rackbook/blob/main/docs/fleet/agent.md
 After=network-online.target
 Wants=network-online.target
 

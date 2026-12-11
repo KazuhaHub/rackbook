@@ -21,7 +21,6 @@ import (
 	"github.com/kazuhahub/rackbook/internal/fleet/certs"
 	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 	"github.com/kazuhahub/rackbook/internal/fleet/state"
-	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 // APIVersion is carried by every document.
@@ -156,7 +155,8 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"apiVersion": APIVersion, "status": "ok", "version": version.Version})
+	// No version here: this answer needs no sign-in.
+	writeJSON(w, http.StatusOK, map[string]string{"apiVersion": APIVersion, "status": "ok"})
 }
 
 // readBody reads at most limit bytes; it answers 413 itself when the body is larger.

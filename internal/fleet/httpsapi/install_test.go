@@ -125,10 +125,17 @@ func TestInstallRefusesBadInput(t *testing.T) {
 	}{
 		{"no arguments", nil, 2},
 		{"no host", []string{good}, 2},
-		{"unknown flag", []string{good, "web1", "--frobnicate"}, 2},
-		{"not a token", []string{"hello", "web1"}, 1},
-		{"bad host name", []string{good, "web 1;rm"}, 1},
-		{"leading dash host", []string{good, "-x"}, 1},
+		{"unknown flag", []string{good, "web1", "--release=v0.16.0", "--frobnicate"}, 2},
+		{"no release", []string{good, "web1"}, 2},
+		{"no release, other flags", []string{good, "web1", "--hub", "--force"}, 2},
+		{"release is not a tag", []string{good, "web1", "--release=latest"}, 1},
+		{"release with a path", []string{good, "web1", "--release=v0.16.0/../x"}, 1},
+		{"release as two arguments", []string{good, "web1", "--release", "v0.16.0"}, 2},
+		{"not a token", []string{"hello", "web1", "--release=v0.16.0"}, 1},
+		{"bad host name", []string{good, "web 1;rm", "--release=v0.16.0"}, 1},
+		{"leading dash host", []string{good, "-x", "--release=v0.16.0"}, 1},
+		{"release with a second line", []string{good, "web1", "--release=v0.16.0\nx"}, 1},
+		{"host name with a second line", []string{good, "web1\nx", "--release=v0.16.0"}, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -149,7 +156,7 @@ func TestInstallRefusesBadInput(t *testing.T) {
 		})
 	}
 	if os.Getuid() != 0 {
-		out, err := exec.Command("sh", p, good, "web1").CombinedOutput()
+		out, err := exec.Command("sh", p, good, "web1", "--release=v0.16.0").CombinedOutput()
 		if err == nil || !strings.Contains(string(out), "run as root") {
 			t.Errorf("as a normal user: %v %s", err, out)
 		}

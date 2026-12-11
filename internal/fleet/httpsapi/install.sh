@@ -2,12 +2,14 @@
 # infra-agent installer, served by an infra-hub at GET /install. It holds no secret. Use it on a Debian or Ubuntu host that
 # is already on the tailnet, as root:
 #
-#   curl -fsSk --pinnedpubkey <pin> https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> [--hub] [--force]
+#   curl -fsSk --pinnedpubkey <pin> https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z [--hub] [--force]
 #
 # What it does: installs what the agent's runs need if it is missing (ansible-core, git, openssh-client, age, curl, openssl,
 # ca-certificates through apt; sops from its GitHub release, checked against the release's checksums file), creates
 # /etc/infra (0700) and /etc/infra/age.key (and prints its public key), writes /etc/infra/agent.env (0600), installs the
-# latest infra-agent release (checked against the release's SHA256SUMS) and the systemd unit. It does NOT start the agent.
+# infra-agent of the named release (checked against the release's SHA256SUMS) and the systemd unit. It does NOT start the
+# agent. --release is the tag the infra repository pins (infra_hub_release), so a new host starts on the version the
+# others run.
 # With --hub it also creates /etc/infra/deploy_key and writes github_known_hosts (hub hosts only).
 # It is safe to run again. It never replaces an existing age.key or a different agent.env unless --force is given (the old
 # file is kept as <file>.bak-<time>); with --force it replaces them.
@@ -20,7 +22,7 @@ main() {
     umask 022
 
     sops_version=3.13.3 # keep in sync with sops_version in the infra repository (inventory/group_vars/all.yml)
-    agent_repo=https://github.com/KazuhaHub/infra-hub/releases
+    agent_repo=https://github.com/KazuhaHub/rackbook/releases
     sops_repo=https://github.com/getsops/sops/releases/download
     lib_dir=/usr/local/lib/infra-agent
     etc_dir=/etc/infra
@@ -29,7 +31,7 @@ main() {
     github_host_key='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
 
     usage() {
-        echo "usage: sh -s -- <ih1 token> <inventory host name> [--hub] [--force]" >&2
+        echo "usage: sh -s -- <ih1 token> <inventory host name> --release=vX.Y.Z [--hub] [--force]" >&2
         exit 2
     }
     die() {
@@ -44,8 +46,10 @@ main() {
     shift 2
     hub=0
     force=0
+    tag=""
     for arg in "$@"; do
         case $arg in
+        --release=*) tag=${arg#--release=} ;;
         --hub) hub=1 ;;
         --force) force=1 ;;
         *) usage ;;
@@ -55,6 +59,14 @@ main() {
     ih1.?*) ;;
     *) die "the first argument is not an ih1. join token" ;;
     esac
+    [ -n "$tag" ] || usage
+    # grep below checks line by line, so a value with a second line is refused first.
+    nl='
+'
+    case "$token$host$tag" in
+    *"$nl"*) die "an argument has a line break" ;;
+    esac
+    printf '%s\n' "$tag" | grep -Eq '^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$' || die "--release must be a tag like v0.16.0"
     [ "${#token}" -le 16384 ] || die "the join token is too long"
     printf '%s\n' "${token#ih1.}" | grep -Eq '^[A-Za-z0-9_-]+$' || die "the join token has characters that are not allowed"
     printf '%s\n' "$host" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || die "the host name has characters that are not allowed"
@@ -151,14 +163,14 @@ main() {
         chmod 644 "$etc_dir/github_known_hosts"
     fi
 
-    # 6. infra-agent, the latest release; the redirect of the latest-release URL names the tag.
-    tag=$(curl -fsSLI --max-time 30 -o /dev/null -w '%{url_effective}' "$agent_repo/latest" </dev/null | sed 's|.*/||')
-    printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "cannot resolve the latest infra-hub release (got '$tag')"
+    # 6. infra-agent, from the release named by --release.
     dir=$lib_dir/$tag
     if [ ! -x "$dir/infra-agent" ]; then
         say "downloading infra-agent $tag"
-        curl -fsSL --max-time 180 -o "$work/infra-agent-linux-$arch" "$agent_repo/download/$tag/infra-agent-linux-$arch" </dev/null
-        curl -fsSL --max-time 60 -o "$work/SHA256SUMS" "$agent_repo/download/$tag/SHA256SUMS" </dev/null
+        curl -fsSL --max-time 180 -o "$work/infra-agent-linux-$arch" "$agent_repo/download/$tag/infra-agent-linux-$arch" </dev/null ||
+            die "release $tag has no infra-agent for $arch (the first release here that carries the agent is v0.16.0)"
+        curl -fsSL --max-time 60 -o "$work/SHA256SUMS" "$agent_repo/download/$tag/SHA256SUMS" </dev/null ||
+            die "release $tag has no SHA256SUMS"
         (cd "$work" && grep " [*]\{0,1\}infra-agent-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet -) ||
             die "the infra-agent download does not match the release's SHA256SUMS"
         chmod 755 "$work/infra-agent-linux-$arch"
@@ -169,15 +181,15 @@ main() {
     ln -sfn "$dir/infra-agent" "$lib_dir/infra-agent.new"
     mv -T "$lib_dir/infra-agent.new" "$lib_dir/infra-agent"
 
-    # 7. The unit (docs/infra-agent.service of infra-hub, with the stable path of the binary). Not started.
+    # 7. The unit (docs/fleet/infra-agent.service, with the stable path of the binary). Not started.
     unit=/etc/systemd/system/infra-agent.service
     cat >"$work/unit" <<'UNIT'
 # Example unit for infra-agent. Copy it to /etc/systemd/system/infra-agent.service, then:
 #   systemctl daemon-reload && systemctl enable --now infra-agent
-# The settings are in /etc/infra/agent.env (the default of --env-file) (docs/agent.md); the agent reads that file itself.
+# The settings are in /etc/infra/agent.env (the default of --env-file) (docs/fleet/agent.md); the agent reads that file itself.
 [Unit]
 Description=infra-agent (fetch, verify and apply the config bundle, report)
-Documentation=https://github.com/KazuhaHub/infra-hub/blob/main/docs/agent.md
+Documentation=https://github.com/KazuhaHub/rackbook/blob/main/docs/fleet/agent.md
 After=network-online.target
 Wants=network-online.target
 

@@ -76,3 +76,10 @@ release:
   # workflow, so the repository can use immutable releases.
   draft: true
   replace_existing_draft: true
+  # The hub and the agent (docs/fleet): raw Linux binaries and their SHA256SUMS,
+  # built by `make fleet-dist` before GoReleaser runs. The machines' installers
+  # download these names.
+  extra_files:
+    - glob: ./dist-fleet/*
+  # Whether the hub or the agent changed in this release; the workflow sets it.
+  footer: '{{ if index .Env "FLEET_NOTE" }}{{ .Env.FLEET_NOTE }}{{ end }}'

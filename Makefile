@@ -14,7 +14,7 @@ ACTIONLINT  := github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 # CI adds -count=1 so a run never reuses cached results.
 TESTFLAGS ?=
 
-.PHONY: build web go-build fleet-build test test-shard test-timing vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
+.PHONY: build web go-build fleet-build fleet-dist test test-shard test-timing vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
 
 # Full build: console first (it is embedded into the binary), then the binary.
 build: web go-build
@@ -39,6 +39,17 @@ fleet-build:
 	GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "$(FLEET_LDFLAGS)" -o infra-hub ./cmd/infra-hub
 	GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "$(FLEET_LDFLAGS)" -o infra-agent ./cmd/infra-agent
 	@if [ "$$(go env GOHOSTOS)" = linux ]; then ./infra-hub version && ./infra-agent version; else echo "not Linux: built, not run"; fi
+
+# What a release publishes for the machines: both programs for both
+# architectures under the names the installers download, and their SHA256SUMS.
+# The release workflow runs this with VERSION set to the tag.
+FLEET_DIST := dist-fleet
+FLEET_FILES := infra-agent-linux-amd64 infra-agent-linux-arm64 infra-hub-linux-amd64 infra-hub-linux-arm64
+fleet-dist:
+	rm -rf $(FLEET_DIST) && mkdir $(FLEET_DIST)
+	@set -e; for f in $(FLEET_FILES); do cmd=$${f%-linux-*}; arch=$${f##*-}; \
+		echo "$$f"; GOOS=linux GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -ldflags "$(FLEET_LDFLAGS)" -o $(FLEET_DIST)/$$f ./cmd/$$cmd; done
+	@cd $(FLEET_DIST) && if command -v sha256sum >/dev/null; then sha256sum $(FLEET_FILES) > SHA256SUMS; else shasum -a 256 $(FLEET_FILES) > SHA256SUMS; fi && cat SHA256SUMS
 
 vet:
 	go vet $(GOPKGS)
@@ -136,4 +147,4 @@ docker:
 	docker build --build-arg VERSION=$(VERSION) -t rackbook:$(VERSION) .
 
 clean:
-	rm -rf rackbook rackbook-entra rackbook-notify infra-hub infra-agent dist
+	rm -rf rackbook rackbook-entra rackbook-notify infra-hub infra-agent dist dist-fleet

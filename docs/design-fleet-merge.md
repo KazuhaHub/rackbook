@@ -67,7 +67,10 @@ not touch the hub or the agent. Following the newest release would restart a
 root program on every machine for a console-only change. So the tag is pinned,
 like the Rackbook image already is. The bootstrap script and the install
 script the hub serves stop resolving "latest" too: the first reads the pin,
-the second installs the version of the hub that serves it.
+the second takes the tag as a required `--release=vX.Y.Z` argument. (The first
+plan was for the hub to write its own version into the script. The script is
+served without sign-in, so that would show the version to anyone who can reach
+the hub.)
 
 ## Costs
 

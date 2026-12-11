@@ -538,7 +538,7 @@ Agreed with the owner on 2026-11-18:
    fixed header.
 10. **Built-in authorization server**, so standalone users without MCPHub can
     add Rackbook directly to Claude, Cursor, VS Code or MCP Inspector. It is
-    proposed for **v0.6.0** (renumbered four times, see the versioning note below), before the storage work (now v0.9.0).
+    proposed for **v0.6.0** (renumbered four times, see the versioning note below), before the storage work (now v0.17.0).
     **Approved in round 5 (decision 12) and built in v0.6.0.**
     - Spec: the MCP authorization spec — OAuth 2.1 + PKCE S256, RFC 8707
       resource indicators (`aud` = the `/mcp` URL), RFC 8414 metadata, and
@@ -661,8 +661,11 @@ Rackbook uses SemVer (Go modules require SemVer tags). Release plan:
 - **v0.8.0** — the audit log, record history and local accounts beside single
   sign-on (the tag's release failed on macOS and Windows; v0.8.1 is the
   published one; v0.8.3 adds Go 1.27.5). The storage work and the alias
-  removal moved on to v0.9.0.
-- **v0.9.0** — storage: one record per file (its design note,
+  removal moved on to v0.9.0, and then to v0.17.0.
+- **v0.16.0** — the hub and the agent are built and released here
+  (`design-fleet-merge.md`). The number jumps past the tags infra-hub used;
+  there is no v0.9.0 to v0.15.0.
+- **v0.17.0** — storage: one record per file (its design note,
   `design-v0.4-storage.md`, is not written yet); the deprecated MCP tool
   names are removed.
 - **1.0** — once the storage layout, config format and API are stable.
@@ -930,7 +933,7 @@ Details settled while building:
       contract tests.
 
     The renames of the v0.2 tools ship in v0.6.0, with deprecated aliases that
-    are removed in v0.9.0 (planned for v0.7.0; moved when v0.7.0 became the
+    are removed in v0.17.0 (planned for v0.7.0; moved when v0.7.0 became the
     language release, owner decision 2026-11-20; moved again when v0.8.0 became
     the accounts release).
 
