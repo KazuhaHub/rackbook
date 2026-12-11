@@ -1,6 +1,7 @@
 # Design: a remote console in Rackbook
 
-Status: proposed, nothing built. Decisions for the owner are at the end.
+Status: accepted by the owner on 2026-12-11, nothing built yet. The decisions
+are at the end.
 
 ## Goal
 
@@ -113,10 +114,15 @@ Each is a release of its own and useful alone.
    The old file is kept as a backup. The agent's own configuration cannot be
    written. Files the configuration repository manages carry a warning.
 4. **Terminal.** A root shell in the browser.
+5. **Install and remove packages from the console.** Planned, after the
+   package list in the repository (decision 6) has been in use. Package names
+   are checked against a strict pattern and passed as arguments, never as
+   options. Every change shows that it is not in the repository and offers to
+   add the package to that machine's list.
 
 Rough size: phase 1 is the largest (the channel: about 800 lines in the
 agent, 300 in the hub, 600 in Rackbook, plus the page and three roles in the
-configuration repository); phases 2 to 4 are a few hundred lines each.
+configuration repository); phases 2 to 5 are a few hundred lines each.
 
 ## What it must never do
 
@@ -134,7 +140,10 @@ configuration manages is put back at the next run; a package installed by
 hand is on that one machine only and gone after a reinstall. The page says so
 after each change and points to the editors.
 
-## Decisions for the owner
+## Decisions
+
+The owner accepted every recommendation on 2026-12-11. For decision 6 both
+parts are wanted: (a) first, and (b) planned as phase 5.
 
 1. **The agent listens to Rackbook's console key, pinned in the signed
    configuration.** Recommended: nothing changes for the hub, and Rackbook can
@@ -149,8 +158,7 @@ after each change and points to the editors.
    phase 1. Installing and removing by hand makes machines differ from the
    repository. Two choices: (a) install and remove stay in the repository, as
    a list per machine edited in Rackbook; (b) the console also installs and
-   removes, with the warning above. Recommended: (a), and (b) only if (a)
-   proves too slow in practice.
+   removes, with the warning above. Decided: (a) first; (b) is phase 5.
 7. **Reboot during a configuration run is refused, with no override.**
    Recommended.
 8. **Which machines first.** Recommended: `development` only until phase 1
