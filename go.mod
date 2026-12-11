@@ -1,6 +1,6 @@
 module github.com/kazuhahub/rackbook
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/KazuhaHub/authcore v0.6.3-0.20261129005549-252b06487329
