@@ -299,7 +299,8 @@ func TestTimeoutKillsTheProcessGroup(t *testing.T) {
 
 func TestRestartTimeoutSaysSystemdCarriesOn(t *testing.T) {
 	r := newTestRunner(t)
-	r.st.ctrl("systemctl", "sleep 60")
+	// Only the restart hangs: the lookup of the canonical name before it must answer.
+	r.st.ctrl("systemctl", `if [ "$1" = restart ]; then sleep 60; fi`)
 	r.timeouts[ActionUnitRestart] = 300 * time.Millisecond
 	o, _ := r.do(t, context.Background(), ActionUnitRestart, `{"unit":"a.service"}`)
 	if o.err == nil || o.err.Code != codeTimeout || !strings.Contains(o.err.Message, "carries on") {

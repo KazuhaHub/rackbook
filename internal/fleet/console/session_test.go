@@ -1250,11 +1250,14 @@ func TestSessionLineAtTheLimitIsSent(t *testing.T) {
 	if len(line) != MaxLine {
 		t.Fatalf("test line of %d bytes", len(line))
 	}
-	if err := e.s.writeLine(line); err != nil {
-		t.Fatal(err)
-	}
+	// The pipe is not buffered: the write ends only when the peer reads, so the read comes first.
+	wrote := make(chan error, 1)
+	go func() { wrote <- e.s.writeLine(line) }()
 	if m := s.recvMap(); m["type"] != "output" || s.longest != MaxLine {
 		t.Errorf("%v, longest %d", m["type"], s.longest)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
 	}
 }
 

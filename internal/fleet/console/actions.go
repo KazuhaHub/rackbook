@@ -93,7 +93,8 @@ type plan struct {
 	result func(out []byte) any
 	// timeoutNote is added to a timeout answer.
 	timeoutNote string
-	// pre runs before the lock is taken and the process starts; an answer from it refuses the action.
+	// pre runs once the lock is held (if the action takes it), before the process starts; an answer from it refuses the
+	// action and the lock is let go.
 	pre func(ctx context.Context) *wireError
 }
 
@@ -375,11 +376,8 @@ func (r *runner) run(ctx context.Context, p *plan, emit func(string), gone <-cha
 	if r.hook != nil {
 		r.hook(p.name)
 	}
-	if p.pre != nil {
-		if e := p.pre(ctx); e != nil {
-			return outcome{exit: -1, err: e}
-		}
-	}
+	// The lock comes first: while a configuration run holds it nothing at all runs, not even the lookup of pre. The
+	// lock is let go again when pre refuses.
 	var release func()
 	if p.lock {
 		var e *wireError
@@ -388,6 +386,11 @@ func (r *runner) run(ctx context.Context, p *plan, emit func(string), gone <-cha
 			return outcome{exit: -1, err: e}
 		}
 		defer release()
+	}
+	if p.pre != nil {
+		if e := p.pre(ctx); e != nil {
+			return outcome{exit: -1, err: e}
+		}
 	}
 	return r.exec(ctx, p, emit, release, gone)
 }

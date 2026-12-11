@@ -227,7 +227,7 @@ its own), so a peer that stops reading cannot hold the agent. The agent ends a s
 | 2 | agent | `{"type":"auth","host":"web1","nonce":"<64 hex>"}` |
 | 3 | Rackbook | `{"type":"hello","who":"alice@example.org","ref":"a1b2"}`, within 20 seconds of step 2 |
 | 4 | agent | `{"type":"ready","host":"web1","session":"<hub sid>","capabilities":["actions"],"actions":[...],"limits":{"sessionSeconds":1800,"idleSeconds":600},"expiresAt":"<RFC 3339>"}` |
-| 5 | Rackbook | `{"type":"run","id":N,"action":"unit.restart","args":{...}}`: `id` strictly increasing, 1 to 2147483647; one action at a time (a `run` during another is answered `busy`) |
+| 5 | Rackbook | `{"type":"run","id":N,"action":"unit.restart","args":{...}}`: `id` strictly increasing, 1 to 2147483647; one action at a time (a `run` during another is answered `busy`; once `done` for an id has been sent, the next `run` is accepted: the action no longer counts as running from before `done` is written) |
 | 5a | agent | `{"type":"started","id":N}` |
 | 5b | agent | `{"type":"output","id":N,"data":"..."}`: sent as the program's output is read, with no fixed delay; invalid UTF-8 is replaced by U+FFFD (3 bytes), and then `data` is at most 16 KiB; a chunk whose JSON would not fit a line is split in two |
 | 5c | agent | `{"type":"done","id":N,"ok":true,"exit":0,"tookMs":120,"truncated":false,"result":{...},"error":{"code":"...","message":"..."}}`; `result` and `error` are optional |
@@ -301,8 +301,9 @@ Details:
   lets the lock go and listens again.
 - **`unit.status`** treats exit codes 0 to 3 as success; exit 4 is `not_found`.
 - **`unit.restart`**: the unit is first looked up with `systemctl show`, and a unit whose canonical name (the `Id`, which
-  an alias resolves to) is `infra-agent.service` is refused (`denied`), as is a unit that cannot be looked up. If the
-  restart's timeout passes, systemd's job carries on and the answer says so.
+  an alias resolves to) is `infra-agent.service` is refused (`denied`), as is a unit that cannot be looked up. The lock is taken first and the lookup runs with it held (it is
+  let go when the lookup refuses), so nothing at all runs while a configuration run holds the lock. If the restart's timeout
+  passes, systemd's job carries on and the answer says so.
 - **`apt.upgradable`** returns `result.packages`, a list of `{"name","current","candidate","origin"}`, `result.total`, the
   number of packages apt would install, and `result.more`, true when the list was cut. A package that is new has `current`
   empty. At most 300 packages are listed, and fewer when their JSON would pass about 40 KiB; every text is cut at 200

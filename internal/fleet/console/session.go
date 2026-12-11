@@ -58,6 +58,12 @@ type session struct {
 	// fail carries a reason from a writer to the session loop that ends the session (an oversize line).
 	fail chan string
 
+	// active is the id of the action that is running (0: none). It is cleared by the action itself, before its answer is
+	// written, so that a peer that sends the next run after it read done is never told "busy". rmu orders that: the
+	// clearing and the answer (and the started message of the next action) happen under it.
+	active atomic.Int64
+	rmu    sync.Mutex
+
 	amu     sync.Mutex
 	actions []string
 	who     string
@@ -91,7 +97,7 @@ type runningAction struct {
 }
 
 // actionResult is what the goroutine of an action hands back. The goroutine has already written the audit line and sent
-// done.
+// done (and, but for a reboot that went through, cleared s.active).
 type actionResult struct {
 	id  int64
 	p   *plan
@@ -423,6 +429,8 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 		pending  string
 		theirEnd bool
 		actDone  = make(chan actionResult, 1)
+		// outstanding counts the goroutines of actions whose result the loop has not taken yet.
+		outstanding int
 		// lastReboot ends when the host is known not to go down after the latest reboot, or its hold is over.
 		lastReboot *signal
 	)
@@ -461,7 +469,7 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 			}
 			break
 		}
-		if pending != "" && running == nil {
+		if pending != "" && outstanding == 0 {
 			break
 		}
 		select {
@@ -495,7 +503,7 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 				}
 				lastID = m.ID
 				switch {
-				case running != nil:
+				case s.active.Load() != 0:
 					s.refuseRun(m, codeBusy, "another action is running")
 					continue
 				case pending != "":
@@ -514,6 +522,8 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 				s.addAction(p.name)
 				actx, acancel := s.actionContext(ctx, p)
 				running = &runningAction{id: m.ID, p: p, cancel: acancel}
+				s.active.Store(m.ID)
+				outstanding++
 				idleC = nil
 				id := m.ID
 				var rb *signal
@@ -521,7 +531,13 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 					rb = newSignal()
 					lastReboot = rb
 				}
-				goSafe(s.g, func() { actDone <- s.execute(actx, acancel, id, p, rb) })
+				goSafe(s.g, func() {
+					r := s.execute(actx, acancel, id, p, rb)
+					select {
+					case actDone <- r:
+					case <-fin:
+					}
+				})
 			case typeCancel:
 				var m cancelMsg
 				if err := decodeStrict(ev.line, &m); err != nil {
@@ -529,7 +545,7 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 					continue
 				}
 				switch {
-				case running == nil || running.id != m.ID:
+				case running == nil || running.id != m.ID || s.active.Load() != m.ID:
 					_ = s.send(errorMsg{Type: typeError, ID: m.ID, Code: codeNotFound, Message: "that action is not running"})
 				case !running.p.cancellable:
 					_ = s.send(errorMsg{Type: typeError, ID: m.ID, Code: codeNotCancellable, Message: running.p.name + " cannot be cancelled"})
@@ -551,13 +567,18 @@ func (s *session) run(ctx context.Context, raw net.Conn) (res sessionResult) {
 		case why := <-s.fail:
 			request(why)
 		case r := <-actDone:
-			running.cancel()
-			running = nil
+			outstanding--
+			s.active.CompareAndSwap(r.id, 0) // a reboot that went through keeps it until now
+			// The peer may have sent the next run as soon as it read done, before this result was taken.
+			if running != nil && running.id == r.id {
+				running.cancel()
+				running = nil
+			}
 			res.Reboot = res.Reboot || r.reboot
 			if r.endAfter != "" && pending == "" {
 				pending = r.endAfter
 			}
-			if pending == "" {
+			if pending == "" && running == nil {
 				idleT.Reset(s.set.IdleLimit())
 				idleC = idleT.C
 			}
@@ -626,14 +647,28 @@ func (s *session) finish(reason string, started time.Time, sayEnd bool) {
 // depend on the answer being delivered, and the session loop is not needed for either.
 func (s *session) execute(ctx context.Context, cancel context.CancelFunc, id int64, p *plan, rb *signal) actionResult {
 	defer cancel()
+	s.rmu.Lock() // the answer of the action before this one is written first
 	_ = s.send(startedMsg{Type: typeStarted, ID: id})
+	s.rmu.Unlock()
 	if p.reboot {
 		return s.reboot(ctx, id, p, rb)
 	}
 	out := s.runner.run(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, s.deadCh)
-	s.auditResult(id, p.name, out)
-	s.sendDone(id, out)
+	s.complete(id, p.name, out, true)
 	return actionResult{id: id, p: p, out: out}
+}
+
+// complete writes the audit line of an action and sends its answer. With clear the action no longer counts as running
+// from before the answer is written: once the peer has read done, its next run is accepted. The audit line comes first
+// and does not depend on the answer being delivered.
+func (s *session) complete(id int64, name string, out outcome, clear bool) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	if clear {
+		s.active.CompareAndSwap(id, 0)
+	}
+	s.auditResult(id, name, out)
+	s.sendDone(id, out)
 }
 
 // reboot is the one action with its own order: the lock first, then the audit line, the answer and the witness events,
@@ -646,14 +681,12 @@ func (s *session) reboot(ctx context.Context, id int64, p *plan, rb *signal) act
 	release, e := s.runner.lock(ctx)
 	if e != nil {
 		out := outcome{exit: -1, err: e}
-		s.auditResult(id, p.name, out)
-		s.sendDone(id, out)
+		s.complete(id, p.name, out, true)
 		rb.fire()
 		return actionResult{id: id, p: p, out: out}
 	}
 	out := outcome{ok: true, result: map[string]any{"note": "rebooting"}}
-	s.auditResult(id, p.name, out)
-	s.sendDone(id, out)
+	s.complete(id, p.name, out, false) // the session ends with this action: nothing more is accepted
 	s.endWitnessed.Store(true)
 	s.wit.send(s.endEvent("reboot"), 5*time.Second)
 	eout := s.runner.exec(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, nil, s.deadCh)
