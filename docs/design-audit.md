@@ -84,7 +84,9 @@ plain-language explanation (section 8).
 ### 3.1 The audit log
 
 One file per month, `--state-dir/audit/audit-YYYY-MM.jsonl`, append-only, one JSON object per line, mode
-0600. Every line is written with a single `write` and then `fsync`.
+0600. Every line is written with a single `write` and then `fsync`. When a new month file is created the directory is
+`fsync`ed too, except on Windows, which cannot fsync a directory: there the entry of the new file is left to NTFS's journal
+(see 4.3 of `design-local-accounts.md`).
 
 ```json
 {"seq": 1842, "time": "2026-11-22T10:15:03Z", "event": "login", "identity": "oidc:…",
@@ -112,7 +114,7 @@ reads both. The existing `login` and `logout` server-log lines stay, so a log co
 
 **Tamper evidence.** Each line carries `prev`, the SHA-256 of the previous line, and a running `seq`. A
 separate file, `audit/head.json`, holds the `seq` and hash of the last line, rewritten (write, `fsync`,
-rename) after every append. `rackbook audit verify` and the server at start check that:
+rename; on Windows the rename is a write-through `MoveFileEx`, and there is no directory `fsync`) after every append. `rackbook audit verify` and the server at start check that:
 
 - each line's `prev` matches the line before it (an edited, removed or reordered line breaks this);
 - the last line matches `head.json` (lines cut from the end break this);

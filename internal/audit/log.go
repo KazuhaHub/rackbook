@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/fsutil"
 )
 
 // Options configures a Log.
@@ -419,16 +421,20 @@ func (l *Log) appendAll(es []Event) error {
 	}
 	path := filepath.Join(l.dir, name)
 	_, statErr := os.Stat(path)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|appendFlag|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	st, err := l.stat(f)
+	if _, err := l.stat(f); err != nil {
+		f.Close()
+		return err // the file cannot be inspected: write nothing, never truncate blindly
+	}
+	// where a write goes when appendFlag is empty, and the size to cut back to: the end the seek found, not the one a Stat said
+	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		f.Close()
-		return err // the size is unknown: write nothing, never truncate blindly
+		return err
 	}
-	size := st.Size()
 	_, werr := f.Write(buf)
 	if werr == nil {
 		l.meter("audit.fsync")
@@ -501,17 +507,10 @@ func (l *Log) writeHead() error {
 		os.Remove(tmp)
 		return werr
 	}
-	if err := os.Rename(tmp, filepath.Join(l.dir, headName)); err != nil {
+	if err := fsutil.Rename(tmp, filepath.Join(l.dir, headName)); err != nil {
 		return err
 	}
 	return syncDir(l.dir)
 }
 
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
+func syncDir(dir string) error { return fsutil.SyncDir(dir) }

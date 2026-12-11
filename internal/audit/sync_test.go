@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func TestRecordSyncIsOnDiskWhenItReturns(t *testing.T) {
@@ -36,7 +38,7 @@ func TestRecordSyncIsOnDiskWhenItReturns(t *testing.T) {
 	if len(got) != 2 || got[0].Target != "local:alice" || got[0].Detail[0] != "change:abc" {
 		t.Fatalf("events = %+v", got)
 	}
-	if st, err := os.Stat(filepath.Join(dir, "audit-2026-11.jsonl")); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(filepath.Join(dir, "audit-2026-11.jsonl")); err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", st, err)
 	}
 }

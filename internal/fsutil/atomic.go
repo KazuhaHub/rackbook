@@ -36,19 +36,5 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := Rename(tmp.Name(), path); err != nil {
 		return err
 	}
-	return syncDir(dir)
-}
-
-// syncDir flushes a directory entry. Windows cannot fsync a directory, and
-// NTFS makes the rename durable on its own, so nothing is done there.
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return SyncDir(dir)
 }

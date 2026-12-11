@@ -1,7 +1,9 @@
 # Reusable verification: the console build once, then the Go tests and a smoke
-# test of the built binary natively on every supported platform. Only
-# release.yml runs it, as the gate before anything is published; it publishes
-# the very console build that was tested here. Pull request CI (ci.yml) is lighter.
+# test of the built binary natively on every supported platform. release.yml runs
+# it as the gate before anything is published, and publishes the very console
+# build that was tested here. verify-main.yml runs it on every push to main and on
+# a pull request that carries the label "verify-all", so a platform failure shows
+# up before a tag. Pull request CI (ci.yml) is lighter.
 name: verify
 
 on:
@@ -17,6 +19,7 @@ env:
 jobs:
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     defaults:
@@ -45,6 +48,8 @@ jobs:
     name: ${{ matrix.name }}
     needs: web
     runs-on: ${{ matrix.runner }}
+    # the slowest platform took about 15 minutes in run 47654384672 (macos-amd64, with failures); a hang must not hold a runner for the 6 hours of the default
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:

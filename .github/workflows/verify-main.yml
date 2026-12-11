@@ -1,0 +1,52 @@
+# Runs the full cross-platform verification (verify.yml: the Go tests natively on
+# Linux, macOS and Windows, amd64 and arm64, and a smoke test of the built binary)
+# outside a release. Pull request CI (ci.yml) runs Linux only, so a change that
+# works on Linux and breaks on macOS or Windows used to be found only when a tag
+# was pushed and release.yml called verify.yml, with nothing yet published.
+#
+# - Every push to main is checked, so a platform failure is seen at the merge and
+#   not at the tag. A newer push cancels a run that is still going: the newest
+#   commit contains everything before it, and nothing is lost by skipping the
+#   verdict of the commits in between.
+# - A pull request is checked on all six platforms when it carries the label
+#   "verify-all". Add the label to any pull request that touches file modes,
+#   sockets, paths, locking, signals, fsync or anything else that differs by
+#   operating system; every push to the branch while the label is on runs it
+#   again. Without the label the run is skipped, which costs nothing.
+# - "Run workflow" (workflow_dispatch) runs it on a branch, once this file is on
+#   the default branch: gh workflow run verify-main.yml --ref <branch>
+name: verify-main
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  pull_request:
+    types: [labeled, unlabeled, synchronize, opened, reopened]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+# A pull request run that is skipped (no label, or another label was added or removed)
+# gets a group of its own, so that it cannot cancel a matrix that is running. Removing
+# verify-all itself joins the group of the matrix and cancels it; the job is then skipped.
+concurrency:
+  group: verify-main-${{ github.event_name }}-${{ github.ref }}-${{ (github.event_name != 'pull_request' || (github.event.action == 'unlabeled' && github.event.label.name == 'verify-all') || (contains(github.event.pull_request.labels.*.name, 'verify-all') && (github.event.action != 'labeled' || github.event.label.name == 'verify-all'))) && 'run' || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  verify:
+    # not a pull request, or one with the label (and when the event is a label being
+    # added, it is that label)
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'verify-all') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'verify-all'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml

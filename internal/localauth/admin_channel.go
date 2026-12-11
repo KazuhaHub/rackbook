@@ -218,11 +218,21 @@ func (a *AdminServer) Close() {
 
 func (a *AdminServer) loop() {
 	defer close(a.done)
+	wait := time.Second
 	for {
 		c, err := a.ln.Accept()
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// a failure that may pass (no handles left, a pipe instance that could not be made): wait and accept again,
+			// longer each time up to a minute, so a failure that stays does not flood the log; Close ends it at the next Accept
+			a.log("admin channel: accept failed, trying again", "err", err, "in", wait)
+			time.Sleep(wait)
+			wait = min(2*wait, time.Minute)
+			continue
 		}
+		wait = time.Second
 		select {
 		case a.sem <- struct{}{}:
 			go func() {

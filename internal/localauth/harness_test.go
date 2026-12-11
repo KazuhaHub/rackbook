@@ -24,6 +24,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/login"
 	"github.com/kazuhahub/rackbook/internal/roles"
 	"github.com/kazuhahub/rackbook/internal/statekey"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 const (
@@ -80,7 +81,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, dir: t.TempDir(), key: k, clk: &clock{}}
+	e := &env{t: t, dir: testutil.ShortTempDir(t), key: k, clk: &clock{}}
 	e.clk.t.Store(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC).Unix())
 	e.setAuth(o)
 	pin := accounts.NewPin(e.dir, k)

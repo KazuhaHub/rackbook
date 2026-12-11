@@ -116,7 +116,7 @@ func newStack(t *testing.T, o stackOpts) *stack {
 	}
 	var key *statekey.Key
 	if !o.noLocal {
-		s.state = filepath.Join(t.TempDir(), "state")
+		s.state = filepath.Join(testutil.ShortTempDir(t), "state")
 		if err := os.Mkdir(s.state, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -664,7 +664,7 @@ func newServeStack(t *testing.T) *serveStack {
 	t.Setenv("RACKBOOK_OIDC_ISSUER", "")
 	t.Setenv("RACKBOOK_OIDC_CLIENT_ID", "")
 	t.Setenv("RACKBOOK_CAPTCHA_SECRET", "")
-	x := &serveStack{state: filepath.Join(t.TempDir(), "state")}
+	x := &serveStack{state: filepath.Join(testutil.ShortTempDir(t), "state")}
 	if err := os.Mkdir(x.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -812,6 +812,7 @@ func TestSignInCaptchaSecretIsOfOneProviderAndAFailedPushBreaksNothing(t *testin
 	}
 	// the push fails (the directory of rackbook.yml cannot be written): the secret of turnstile is stored, harmlessly, and recaptcha keeps working
 	dir := filepath.Dir(s.cfgPath)
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}

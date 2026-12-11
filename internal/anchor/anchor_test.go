@@ -643,6 +643,9 @@ func TestAnAnchorFileThatIsNoRegularFileAtTheTipIsRecordedNotSkipped(t *testing.
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "a symbolic link" {
+				testutil.SkipOnWindows(t, "Git for Windows commits a symbolic link as a regular file unless core.symlinks is on")
+			}
 			e := newEnv(t, "audit:\n  anchor: daily\n")
 			e.activity(2)
 			e.tick(t)

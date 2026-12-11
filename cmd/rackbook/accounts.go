@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/user"
@@ -278,15 +279,9 @@ func loadNewKey(cmd *cobra.Command, stateDir string) (*statekey.Key, error) {
 
 // test seams for writeKeyFileDurably
 var (
-	syncKeyFile = func(f *os.File) error { return f.Sync() }
-	syncKeyDir  = func(dir string) error {
-		d, err := os.Open(dir)
-		if err != nil {
-			return err
-		}
-		defer d.Close()
-		return d.Sync()
-	}
+	syncKeyFile  = func(f *os.File) error { return f.Sync() }
+	syncKeyDir   = fsutil.SyncDir
+	flushKeyFile = fsutil.FlushFile
 )
 
 // writeKeyFileDurably writes content to path, which must not exist, with mode 0600: a temporary file in the same
@@ -317,11 +312,26 @@ func writeKeyFileDurably(path, content string) error {
 	if err := os.Link(tmp, path); err != nil {
 		return err
 	}
+	// the directory is fsynced where that can be done; on Windows, which cannot, the linked file is flushed instead
 	if err := syncKeyDir(dir); err != nil {
-		os.Remove(path)
-		return err
+		return removeUndurableKey(path, err)
+	}
+	// On Windows the flush is the only step that makes the link durable (a link is not written through, and there is no
+	// directory fsync), so it must succeed: nothing is encrypted under the key yet, so removing it and failing loses nothing,
+	// while going on could re-encrypt the store under a key that a power cut takes away.
+	if err := flushKeyFile(path); err != nil {
+		return removeUndurableKey(path, err)
 	}
 	return nil
+}
+
+// removeUndurableKey removes a key file that could not be made durable. If that fails too (on Windows, a scanner that
+// holds the file), the error says so: the file must be deleted by hand before the next try.
+func removeUndurableKey(path string, err error) error {
+	if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return fmt.Errorf("%w; the key file %s could not be removed either, delete it before trying again: %v", err, path, rerr)
+	}
+	return err
 }
 
 // offlineSession prepares an offline command: the state key, the lock of the state directory (so a

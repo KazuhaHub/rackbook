@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/audit"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 const claimRoles = "  roles:\n    admin: [\"group:ops\", \"app-role:Rackbook.Admin\"]\n    viewer: [\"*@kazuha.org\"]\n"
@@ -457,7 +458,7 @@ func (e *env) identitiesFile() map[string]any {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o600 {
+	if testutil.UnixModes && st.Mode().Perm() != 0o600 {
 		e.t.Fatalf("identities.json has mode %v", st.Mode().Perm())
 	}
 	b, _ := os.ReadFile(p)

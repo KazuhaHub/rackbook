@@ -113,3 +113,38 @@ func SkipOnWindows(t testing.TB, why string) {
 		t.Skip("SKIPPED on Windows: " + why)
 	}
 }
+
+// UnixModes says whether file and directory permission bits mean something here. On Windows they do not: a file made
+// with mode 0600 reports 0666 and a directory 0777, and chmod on a directory does not stop anyone from writing into it.
+var UnixModes = runtime.GOOS != "windows"
+
+// shortTempMax is the longest base directory ShortTempDir takes as it is. The socket path is
+// <base>/rbt-<digits>/state/.admin-<digits>/s, about 40 bytes more than the base, and macOS allows 103.
+const shortTempMax = 40
+
+// ShortTempDir is a temporary directory with a short path, removed when the test ends. Use it for a directory that
+// will hold a Unix socket: t.TempDir puts the test's name in the path, and on macOS the base is already
+// /var/folders/xx/yyyy/T, so with a long test name the path goes over the 104 bytes of a socket address.
+//
+// The base is, in order: $RACKBOOK_TEST_SHORT_TMP if it is set; os.TempDir() (so TMPDIR) if it is short enough; else
+// /tmp. A short TMPDIR, such as a per-job one on a shared machine, is therefore kept and /tmp is left alone. The
+// directory is named rbt-*. On Windows, which has no such limit (the admin channel is a named pipe), it is t.TempDir.
+func ShortTempDir(t testing.TB) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return t.TempDir()
+	}
+	base := os.Getenv("RACKBOOK_TEST_SHORT_TMP")
+	if base == "" {
+		base = os.TempDir()
+		if len(base) > shortTempMax {
+			base = "/tmp"
+		}
+	}
+	dir, err := os.MkdirTemp(base, "rbt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}

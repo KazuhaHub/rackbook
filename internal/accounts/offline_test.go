@@ -13,6 +13,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/statekey"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func (e *env) offline() (Offline, *bytes.Buffer) {
@@ -482,7 +483,7 @@ func TestRekeyRoundTrip(t *testing.T) {
 	e.mustInvite(s, "bob")
 	e.verifyChain()
 	for _, p := range []string{e.accountsPath("accounts.enc"), SecretsPath(e.dir), e.accountsPath("usernames")} {
-		if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		if st, _ := os.Stat(p); testutil.UnixModes && st.Mode().Perm() != 0o600 {
 			t.Errorf("%s mode %v", p, st.Mode().Perm())
 		}
 	}

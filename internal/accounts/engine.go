@@ -245,17 +245,7 @@ func (e *engine[D]) lockW() {
 	}
 }
 
-func syncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
+func syncDir(dir string) error { return fsutil.SyncDir(dir) }
 
 // renameSync renames and fsyncs the directory.
 func renameSync(from, to string) error {

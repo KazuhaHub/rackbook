@@ -16,6 +16,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/fsutil"
 	"github.com/kazuhahub/rackbook/internal/statekey"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 func runWithStdin(t *testing.T, stdin string, args ...string) (string, error) {
@@ -40,7 +41,7 @@ func newAccountsFixture(t *testing.T) *accountsFixture {
 	t.Helper()
 	t.Setenv("RACKBOOK_STATE_KEY", "")
 	t.Setenv("RACKBOOK_SESSION_KEY", "")
-	f := &accountsFixture{state: filepath.Join(t.TempDir(), "state")}
+	f := &accountsFixture{state: filepath.Join(testutil.ShortTempDir(t), "state")}
 	if err := os.Mkdir(f.state, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestAccountsRekeyGenerate(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	st, err := os.Stat(newFile)
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 		t.Fatalf("new key file: %v %v", st, err)
 	}
 	raw, _ := os.ReadFile(newFile)
@@ -341,11 +342,12 @@ func TestRekeyGenerateWritesTheKeyDurablyBeforeAnythingIsReencrypted(t *testing.
 	}{
 		{"file fsync fails", func() { syncKeyFile = func(*os.File) error { return errors.New("fsync failed") } }},
 		{"directory fsync fails", func() { syncKeyDir = func(string) error { return errors.New("dir fsync failed") } }},
+		{"flush of the linked key fails (the step that makes it durable on Windows)", func() { flushKeyFile = func(string) error { return errors.New("flush failed") } }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newAccountsFixture(t)
-			oldFile, oldDir := syncKeyFile, syncKeyDir
-			t.Cleanup(func() { syncKeyFile, syncKeyDir = oldFile, oldDir })
+			oldFile, oldDir, oldFlush := syncKeyFile, syncKeyDir, flushKeyFile
+			t.Cleanup(func() { syncKeyFile, syncKeyDir, flushKeyFile = oldFile, oldDir, oldFlush })
 			c.fail()
 			newFile := filepath.Join(t.TempDir(), "new.key")
 			out, err := run(t, f.args("accounts", "rekey", "--generate", "--new-key-file", newFile)...)

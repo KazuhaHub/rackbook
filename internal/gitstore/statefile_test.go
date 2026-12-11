@@ -358,6 +358,7 @@ func TestStateFileHistoryRefusesWhatIsNoRegularFileAndNeverDesyncs(t *testing.T)
 		staged bool // the middle step prepares the index itself
 	}{
 		{"a directory", func(t *testing.T, e env) {
+			testutil.SkipOnWindows(t, "a file name cannot contain a newline there")
 			clear(t, e)
 			// inside it, a name with a newline and what looks like the header of the next object
 			fake := "x\n0123456789abcdef0123456789abcdef01234567 blob 3\nabc"
@@ -369,6 +370,7 @@ func TestStateFileHistoryRefusesWhatIsNoRegularFileAndNeverDesyncs(t *testing.T)
 			}
 		}, false},
 		{"a symbolic link", func(t *testing.T, e env) {
+			testutil.SkipOnWindows(t, "Git for Windows commits a symbolic link as a regular file unless core.symlinks is on")
 			clear(t, e)
 			if err := os.Symlink("somewhere-else", abs(e)); err != nil {
 				t.Skip("no symbolic links here")

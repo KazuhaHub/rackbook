@@ -15,6 +15,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/login"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 // parallel runs n requests at once and returns their answers in order.
@@ -288,6 +289,7 @@ func TestAFailedTickLatchesEveryAttemptUntilAWriteWorks(t *testing.T) {
 	e := newEnv(t, envOpts{auth: "  throttle: {max: 1000}\n", mutate: func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(logs, nil)) }})
 	alice := e.addAccount("alice")
 	dir := e.dir + "/accounts"
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}

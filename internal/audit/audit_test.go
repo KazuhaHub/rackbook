@@ -14,6 +14,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 type fakeClock struct{ t time.Time }
@@ -104,11 +105,11 @@ func TestChainAcrossAMonthBoundary(t *testing.T) {
 	}
 	for _, n := range []string{"audit-2026-10.jsonl", "audit-2026-11.jsonl", "head.json"} {
 		st, err := os.Stat(filepath.Join(dir, n))
-		if err != nil || st.Mode().Perm() != 0o600 {
+		if err != nil || (testutil.UnixModes && st.Mode().Perm() != 0o600) {
 			t.Fatalf("%s: %v %v", n, err, st)
 		}
 	}
-	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(dir); testutil.UnixModes && st.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %v", st.Mode())
 	}
 	var h head
@@ -735,6 +736,7 @@ func TestFailingToSetTheTailAsideFailsTheLog(t *testing.T) {
 	dir := tornDir(t, 5)
 	p := filepath.Join(dir, "audit-2026-11.jsonl")
 	before, _ := os.ReadFile(p)
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}
@@ -987,6 +989,7 @@ func TestAWriteErrorIsLoggedNotReturned(t *testing.T) {
 	var logs bytes.Buffer
 	l, dir := newLog(t, Options{Logger: slogTo(&logs)})
 	l.Record(ev("login"))
+	testutil.SkipOnWindows(t, "a read-only directory does not stop files being created in it on Windows")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Skip(err)
 	}
