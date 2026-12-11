@@ -110,20 +110,28 @@ func FreshSignIn(id *Identity, now time.Time) bool {
 	return age >= -time.Minute && age < FreshSignInWindow
 }
 
-// RequireFreshSignIn answers 403 fresh_signin_required, with where to sign in again, and returns false when id has no fresh
-// sign-in. It is not reauth_required, so the console does not send the browser away by itself.
-func RequireFreshSignIn(w http.ResponseWriter, r *http.Request, id *Identity, now time.Time) bool {
+// RequireFreshSignIn answers 403 and returns true when the request's identity (from its context) has no fresh sign-in, like
+// RequireRecentAuth: true means it has refused and written the response, false means go on. A single sign-on session without
+// a fresh sign-in gets fresh_signin_required, with where to sign in again (not reauth_required, so the console does not send
+// the browser away by itself); any other identity (a local account, a token, none) gets fresh_signin_unavailable and no link,
+// because no sign-in at a provider can make it fresh. It checks neither the issuer nor the role: call it after the
+// infrastructure administrator gate, never in place of it.
+func RequireFreshSignIn(w http.ResponseWriter, r *http.Request, now time.Time) bool {
+	id := FromContext(r.Context())
 	if FreshSignIn(id, now) {
-		return true
+		return false
 	}
-	body := map[string]any{
-		"error":         "fresh_signin_required",
-		"message":       "sign in again at your organisation's provider, then try again",
-		"signin":        FreshSignInPath,
-		"maxAgeSeconds": int(FreshSignInWindow.Seconds()),
-	}
-	if id != nil && !id.FreshAt.IsZero() {
-		body["signedInAt"] = id.FreshAt.UTC().Format(time.RFC3339)
+	body := map[string]any{"error": "fresh_signin_unavailable", "message": "only a person who signs in through the organisation's provider can do this"}
+	if id != nil && id.Method == MethodOIDC {
+		body = map[string]any{
+			"error":         "fresh_signin_required",
+			"message":       "sign in again at your organisation's provider, then try again",
+			"signin":        FreshSignInPath,
+			"maxAgeSeconds": int(FreshSignInWindow.Seconds()),
+		}
+		if !id.FreshAt.IsZero() {
+			body["signedInAt"] = id.FreshAt.UTC().Format(time.RFC3339)
+		}
 	}
 	b, _ := json.Marshal(body)
 	h := w.Header()
@@ -131,5 +139,5 @@ func RequireFreshSignIn(w http.ResponseWriter, r *http.Request, id *Identity, no
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)
 	_, _ = w.Write(append(b, '\n'))
-	return false
+	return true
 }

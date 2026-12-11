@@ -24,7 +24,7 @@ type pendingEntry struct {
 	ret   string
 	// test is the id of the test sign-in this login belongs to ("" for a real one): it ends in a result, not a session
 	test string
-	// fresh says the sign-in was started with fresh=1: the callback needs an auth_time no older than began (see markFresh)
+	// fresh says the sign-in was started with fresh=1: the callback needs an auth_time no older than began
 	fresh   bool
 	began   time.Time
 	expires time.Time
@@ -46,8 +46,9 @@ func newPendingStore(now func() time.Time) *pendingStore {
 }
 
 // put stores state and the return path and returns the random id that goes
-// into the browser-binding cookie.
-func (p *pendingStore) put(st authoidc.State, ret string) (string, error) {
+// into the browser-binding cookie. A fresh login (started with fresh=1) must prove
+// the provider asked the person again, since began.
+func (p *pendingStore) put(st authoidc.State, ret string, fresh bool, began time.Time) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
@@ -74,7 +75,7 @@ func (p *pendingStore) put(st authoidc.State, ret string) (string, error) {
 		p.order.Remove(front)
 		delete(p.items, front.Value.(string))
 	}
-	p.items[id] = &pendingEntry{state: st, ret: ret, expires: now.Add(pendingTTL), elem: p.order.PushBack(id)}
+	p.items[id] = &pendingEntry{state: st, ret: ret, fresh: fresh, began: began, expires: now.Add(pendingTTL), elem: p.order.PushBack(id)}
 	return id, nil
 }
 
@@ -84,15 +85,6 @@ func (p *pendingStore) tag(id, test string) {
 	defer p.mu.Unlock()
 	if e := p.items[id]; e != nil {
 		e.test = test
-	}
-}
-
-// markFresh marks the pending login id as one that must prove the provider asked the person again, and remembers when it began.
-func (p *pendingStore) markFresh(id string, began time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if e := p.items[id]; e != nil {
-		e.fresh, e.began = true, began
 	}
 }
 

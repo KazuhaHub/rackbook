@@ -254,7 +254,7 @@ func (s *Service) trialStart(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.trialPage(id, ""), http.StatusSeeOther)
 		return
 	}
-	pid, err := s.pending.put(az.State, s.trialPage(id, ""))
+	pid, err := s.pending.put(az.State, s.trialPage(id, ""), false, time.Time{})
 	if err != nil {
 		s.tests.fail(id, "idp_unavailable")
 		http.Redirect(w, r, s.trialPage(id, ""), http.StatusSeeOther)

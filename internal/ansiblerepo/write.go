@@ -310,7 +310,13 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 	out.Issues = newIssues(before, after)
 	// What is being written must pass every check, whatever state the file was in:
 	// an old problem in a file this edit rewrites is not a warning.
+	// The inventory is the exception for variable and group-switch findings: it
+	// legitimately carries older content (an ansible_host on a host), which an
+	// edit of its groups leaves alone; only what the edit adds blocks.
 	for i := range out.Issues {
+		if exemptFromRewrite(out.Issues[i]) {
+			continue
+		}
 		if _, touched := p.files[out.Issues[i].File]; touched {
 			for _, a := range after {
 				if a.key() == out.Issues[i].key() {
@@ -328,6 +334,10 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 		}
 	}
 	return out
+}
+
+func exemptFromRewrite(i Issue) bool {
+	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group")
 }
 
 // planEdit computes the plan of an Edit against the current tree.

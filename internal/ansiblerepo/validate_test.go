@@ -267,8 +267,10 @@ func TestOldProblemsDoNotBlockAnEdit(t *testing.T) {
 	}
 }
 
-// A key that was already committed outside Rackbook is a warning, not a block, like an ansible_* one.
-func TestInfraKeyAlreadyCommittedIsAWarning(t *testing.T) {
+// At the validation level an issue the unedited tree already had is a warning;
+// whether an edit may keep it depends on whether the edit rewrites that file
+// (TestInfraKeyCommittedOutsideThroughTheEditPath).
+func TestInfraKeyAlreadyThereIsOnlyANewIssueWhenAdded(t *testing.T) {
 	t.Parallel()
 	before := goodTree()
 	before["inventory/host_vars/b.yaml"] = "infra_agent_mode: verify\n"

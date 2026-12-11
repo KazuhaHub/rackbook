@@ -61,14 +61,11 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := s.pending.put(az.State, ret)
+	id, err := s.pending.put(az.State, ret, fresh, s.now())
 	if err != nil {
 		s.log.Error("could not store the login state", "err", err)
 		s.loginFail(w, r, "idp_unavailable", ret)
 		return
-	}
-	if fresh {
-		s.pending.markFresh(id, s.now())
 	}
 	setCookie(w, LoginCookie, id, int(pendingTTL.Seconds()))
 	w.Header().Set("Cache-Control", "no-store")
@@ -81,7 +78,10 @@ func freshAuthURL(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	q := u.Query()
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", err
+	}
 	q.Set("prompt", "login")
 	q.Set("max_age", "0")
 	u.RawQuery = q.Encode()
@@ -251,7 +251,10 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		// A token without it, or with an old one, is a silent re-sign-in and is refused; the session they have stays as it is.
 		now := s.now().Unix()
 		at, ok := authTime(assertion)
-		if !ok || at < entry.began.Unix()-int64(freshSkew.Seconds()) || at > now+int64(freshSkew.Seconds()) {
+		skew := int64(freshSkew.Seconds())
+		// it also cannot be later than the token's own issue time (a token vouches for a sign-in that already happened)
+		late := !assertion.IssuedAt.IsZero() && at > assertion.IssuedAt.Unix()+skew
+		if !ok || at < entry.began.Unix()-skew || at > now+skew || late {
 			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "authTime", at, "found", ok)
 			s.record(r, audit.Event{Event: "login_refused", Reason: "not_fresh", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
 			s.loginFail(w, r, "not_fresh", entry.ret)

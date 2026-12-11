@@ -647,7 +647,8 @@ Public endpoints (no session):
   `not_fresh`) and leaves the session the person had as it is. A fresh sign-in puts `auth_time` in the session (`fsh`) and its `login`
   event carries the detail `fresh`; the next ordinary sign-in has none. A gate that needs one answers `403 fresh_signin_required`
   `{"message", "signin": "/auth/oidc/start?fresh=1&return=/", "maxAgeSeconds": 900, "signedInAt"?}` (not `reauth_required`: the console
-  does not redirect by itself).
+  does not redirect by itself); for an identity that is not a single sign-on session (a local account, a token) it answers
+  `403 fresh_signin_unavailable` `{"message"}` with no `signin` link, because no sign-in at the provider can make it fresh.
 - `GET /auth/oidc/callback` — completes the login; always redirects (to `return`
   on success, else to `/auth/login?error=<code>`).
 - `POST /auth/logout` (same-origin only) → `200 {"login": "/auth/login?error=logged_out"}`
@@ -853,7 +854,7 @@ attempts); `422 invalid` `{issues: [{code, severity: error|confirm|warning, file
 anyone else. Issues with severity `confirm` (a heuristic secret finding) are let through when
 `confirmSecretScan` is true. Issue codes: `yaml.invalid`, `yaml.multi_document`, `yaml.not_mapping`,
 `yaml.duplicate_key`, `inventory.missing`, `inventory.shape`, `inventory.not_managed`,
-`inventory.no_host_vars`, `inventory.no_secrets`, `inventory.agent_missing`, `inventory.agent_extra`, `yaml.anchor`, `yaml.tag`, `vars.template`, `vars.ansible_key`, `vars.infra_key`,
+`inventory.no_host_vars`, `inventory.no_secrets`, `inventory.agent_missing`, `inventory.agent_extra`, `inventory.switch_group`, `yaml.anchor`, `yaml.tag`, `vars.template`, `vars.ansible_key`, `vars.infra_key`,
 `feature.unknown`, `feature.not_mapping`, `feature.settings_not_mapping`, `feature.unknown_setting`,
 `feature.secret_in_vars`, `feature.secret_unavailable`, `feature.hidden_value`, `feature.bad_value`,
 `feature.missing_required`, `secret.found`, `secrets.invalid`, `secrets.no_metadata`, `secrets.not_encrypted`,

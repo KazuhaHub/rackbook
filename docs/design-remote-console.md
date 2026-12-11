@@ -76,6 +76,15 @@ cannot write: which capabilities the machine allows (`actions`, `read`,
 `write`, `terminal`), and the limits. So neither the console itself nor a
 stolen session can switch it on or widen it.
 
+The switch is a map keyed by host name, in a file Rackbook's editors cannot
+write (`group_vars/all.yml`). It is never group membership and never a group's
+variables: Rackbook's group editor can add a host to any group, so a switch
+that followed a group would be one click. Rackbook also refuses to add a host
+to a group whose `group_vars` define `infra_console*` or `infra_agent_*`
+variables, and refuses those variables, and any `infra_hub_*` other than
+`infra_hub_release`, in `host_vars` and in anything `inventory/hosts.yml`
+carries (`all.vars`, group `vars`, host entries).
+
 If the setting is missing or wrong, the console is off and the agent carries
 on with everything else. One session per machine at a time. A session ends
 after 30 minutes, or 10 minutes idle. Opening one needs a sign-in in the last
@@ -163,6 +172,9 @@ parts are wanted: (a) first, and (b) planned as phase 5.
    Recommended.
 8. **Which machines first.** Recommended: `development` only until phase 1
    has run for a while; the machine that runs Rackbook and the main hub last.
+9. **The per-host switch is a host-keyed map in `group_vars/all.yml`, never group
+   membership or a group's variables.** Rackbook's group editor can add a host to
+   any group, so membership must not be able to switch anything on.
 
 ## Decisions taken while building phase 1
 

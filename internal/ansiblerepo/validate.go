@@ -267,6 +267,7 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 		out = append(out, iss...)
 		if root, _ := parseMapFile(inventoryFile, invBytes); root != nil {
 			out = append(out, indirectionIssues(inventoryFile, root)...)
+			out = append(out, inventoryVarsIssues(inventoryFile, root)...)
 		}
 	}
 
@@ -384,6 +385,17 @@ func featureMessage(i Issue) string {
 
 func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 	var out []Issue
+	// The per-host switch of the remote console is a map in group_vars/all.yml,
+	// never a group: a host must not join a group whose variables switch it on.
+	for _, g := range inv.order {
+		if len(inv.hosts[g]) == 0 || !switchKeyIn(t, g) {
+			continue
+		}
+		for _, h := range inv.hosts[g] {
+			out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, "all.children."+g+".hosts."+h,
+				fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_* or infra_console* variables; a host does not join such a group here", h, g), "host", h, "group", g))
+		}
+	}
 	managed := rules.ManagedGroup
 	if managed != "" && inv.has(managed) {
 		// every host of every group is managed
@@ -506,20 +518,36 @@ func hasTemplate(s string) bool {
 	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
 }
 
+// infraKey says whether a variable name belongs to the agent, the remote
+// console or the hub (infra_hub_release is the one a host may set: it pins a release).
+func infraKey(lk string) bool {
+	return strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_console") ||
+		(strings.HasPrefix(lk, "infra_hub_") && lk != "infra_hub_release")
+}
+
 // hostVarsIssues applies what only a host's own variables must satisfy: no
 // templating anywhere (a key or a value, any depth, block scalars included: the
 // target runs Ansible as root and would evaluate it) and no ansible_* connection,
-// privilege or interpreter variables, and no infra_agent_* or infra_console* variables, at the top level.
+// privilege or interpreter variables, and no infra_agent_*, infra_console* or
+// infra_hub_* (other than infra_hub_release) variables, at the top level.
 func hostVarsIssues(file string, root *yaml.Node) []Issue {
+	return varsIssuesAt(file, root, "")
+}
+
+// varsIssuesAt is hostVarsIssues for a mapping of variables found at path
+// prefix (a vars: block or a host entry of the inventory).
+func varsIssuesAt(file string, root *yaml.Node, prefix string) []Issue {
 	var out []Issue
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		k := root.Content[i].Value
-		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "ansible_") {
-			out = append(out, newIssue("vars.ansible_key", SevError, file, k, "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
-		}
-		if strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_console") {
-			out = append(out, newIssue("vars.infra_key", SevError, file, k, "infra_agent_* and infra_console* variables (the agent and the remote console) are set in group_vars, not edited here", "name", k))
+	if root.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			k := root.Content[i].Value
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(lk, "ansible_") {
+				out = append(out, newIssue("vars.ansible_key", SevError, file, join(prefix, k), "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
+			}
+			if infraKey(lk) {
+				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console* and infra_hub_* variables (the agent, the remote console and the hub) are set in group_vars, not edited here", "name", k))
+			}
 		}
 	}
 	var walk func(n *yaml.Node, at string)
@@ -542,6 +570,74 @@ func hostVarsIssues(file string, root *yaml.Node) []Issue {
 			walk(c, at)
 		}
 	}
-	walk(root, "")
+	walk(root, prefix)
 	return out
+}
+
+// inventoryVarsIssues applies the host variable checks to every variable the
+// inventory carries: all.vars, the vars of every group at any depth, and the
+// mapping of every host entry (all.hosts and the hosts of every group).
+func inventoryVarsIssues(file string, root *yaml.Node) []Issue {
+	var out []Issue
+	hosts := func(h *yaml.Node, p string) {
+		if h == nil || h.Kind != yaml.MappingNode {
+			return
+		}
+		for j := 0; j+1 < len(h.Content); j += 2 {
+			if v := h.Content[j+1]; !isNull(v) && v.Kind == yaml.MappingNode {
+				out = append(out, varsIssuesAt(file, v, join(p, h.Content[j].Value))...)
+			}
+		}
+	}
+	var group func(g *yaml.Node, p string)
+	group = func(g *yaml.Node, p string) {
+		if g == nil || g.Kind != yaml.MappingNode {
+			return
+		}
+		if v := mapGet(g, "vars"); v != nil && !isNull(v) {
+			out = append(out, varsIssuesAt(file, v, p+".vars")...)
+		}
+		hosts(mapGet(g, "hosts"), p+".hosts")
+		if ch := mapGet(g, "children"); ch != nil && ch.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(ch.Content); i += 2 {
+				group(ch.Content[i+1], p+".children."+ch.Content[i].Value)
+			}
+		}
+	}
+	group(mapGet(root, "all"), "all")
+	return out
+}
+
+// switchKeyIn reports whether a group's own group_vars (a file or a directory
+// of files named after the group) define a top-level infra_console* or infra_agent_* variable.
+func switchKeyIn(t Tree, group string) bool {
+	if group == "" || strings.ContainsAny(group, "/\\") || group == "." || group == ".." {
+		return false
+	}
+	var files []string
+	for _, ext := range []string{".yml", ".yaml"} {
+		files = append(files, groupVarsDir+"/"+group+ext)
+	}
+	for _, n := range t.List(groupVarsDir + "/" + group) {
+		if isYAMLName(n) {
+			files = append(files, groupVarsDir+"/"+group+"/"+n)
+		}
+	}
+	for _, f := range files {
+		b, ok := t.Read(f)
+		if !ok {
+			continue
+		}
+		root, _ := parseMapFile(f, b)
+		if root == nil || root.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			lk := strings.ToLower(root.Content[i].Value)
+			if strings.HasPrefix(lk, "infra_console") || strings.HasPrefix(lk, "infra_agent_") {
+				return true
+			}
+		}
+	}
+	return false
 }

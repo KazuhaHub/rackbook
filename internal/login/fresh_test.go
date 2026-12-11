@@ -2,6 +2,7 @@ package login
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,91 @@ func TestFreshAtIsCappedAtNow(t *testing.T) {
 	b.loginFresh("admin", "")
 	if sess := e.sessionOf(b); sess.Fresh == 0 || sess.Fresh > e.clk.Now().Unix() {
 		t.Fatalf("fsh %d, now %d", sess.Fresh, e.clk.Now().Unix())
+	}
+}
+
+// The edges of what auth_time may be, against the clock of this server (the attempt began at base) and the token's own issue time.
+func TestFreshSignInAuthTimeBoundaries(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		edit func(c map[string]any, base int64)
+		ok   bool
+	}{
+		{"began-60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base-60 }, true},
+		{"began-61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base-61 }, false},
+		{"now+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+60 }, true},
+		{"now+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+61 }, false},
+		{"issued-at+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-40 }, true},
+		{"issued-at+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-39 }, false},
+		{"float seconds", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)+0.5 }, true},
+		{"old float", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)-3600.5 }, false},
+		{"numeric string", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, strconv.FormatInt(base, 10) }, false},
+		{"null", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, nil }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, options{})
+			b := e.browser()
+			base := e.clk.Now().Unix()
+			e.idp.Mutate = func(c map[string]any) { tc.edit(c, base) }
+			r := b.loginFresh("admin", "")
+			if tc.ok != (r.StatusCode == 303 && r.Loc() == "/") {
+				t.Fatalf("ok=%v: %d %q", tc.ok, r.StatusCode, r.Loc())
+			}
+			if !tc.ok && (!strings.Contains(r.Loc(), "error=not_fresh") || b.cookie(SessionCookie) != nil) {
+				t.Fatalf("%q", r.Loc())
+			}
+			if tc.ok {
+				if s := e.sessionOf(b); s.Fresh == 0 || s.Fresh > base {
+					t.Fatalf("fsh %d, now %d", s.Fresh, base)
+				}
+			}
+		})
+	}
+}
+
+// When the provider answers a fresh sign-in with an error, the pending login is dropped and no session is made.
+func TestFreshSignInIdentityProviderError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	b := e.browser()
+	r1 := b.get("/auth/oidc/start?fresh=1")
+	if r1.StatusCode != 302 {
+		t.Fatalf("start: %d", r1.StatusCode)
+	}
+	az, _ := url.Parse(r1.Loc())
+	state := az.Query().Get("state")
+	if az.Query().Get("prompt") != "login" {
+		t.Fatalf("%v", az.Query())
+	}
+	bind := b.cookie(LoginCookie).Value
+	if r := b.get("/auth/oidc/callback?error=login_required&state=" + state); r.Loc() != "/auth/login?error=idp_error" {
+		t.Fatalf("%q", r.Loc())
+	}
+	if b.cookie(SessionCookie) != nil {
+		t.Fatal("no session")
+	}
+	b.setCookie(LoginCookie, bind)
+	r2 := b.get(r1.Loc())
+	if r := b.get(r2.Loc()); r.Loc() != "/auth/login?error=expired" || b.cookie(SessionCookie) != nil {
+		t.Fatalf("the dropped login cannot be completed: %q", r.Loc())
+	}
+}
+
+// An authorization URL whose query cannot be parsed fails the start like any other start error.
+func TestFreshAuthURLNeedsAParsableQuery(t *testing.T) {
+	t.Parallel()
+	if _, err := freshAuthURL("https://idp.example/authorize?state=%zz&x=1"); err == nil {
+		t.Fatal("a broken query is refused")
+	}
+	got, err := freshAuthURL("https://idp.example/authorize?state=s&prompt=none&max_age=300")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(got)
+	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" || q.Get("state") != "s" {
+		t.Fatalf("%s", got)
 	}
 }
