@@ -131,6 +131,8 @@ type server struct {
 	reveals *revealLimiter
 	// cursorKey signs the activity cursors; made at start, never stored.
 	cursorKey []byte
+	// console is the state of the remote console routes (infra_console.go).
+	console *consoleState
 }
 
 // routeMux is the mux with a list of the patterns registered through it, so
@@ -173,6 +175,7 @@ func build(o Options) (http.Handler, []string) {
 		panic(err)
 	}
 	s.reveals = &revealLimiter{log: s.log}
+	s.console = &consoleState{}
 	if o.Infra != nil {
 		s.reveals.Path = o.Infra.RevealStatePath
 	}
@@ -511,6 +514,9 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 			user["infraAuditor"] = true // read-only, no secrets
 		case s.writesOn():
 			user["canInfraWrite"] = true
+		}
+		if s.consoleOn() && s.canInfraAdmin(r) {
+			user["canInfraConsole"] = true
 		}
 	}
 	if id := s.who(r); id != nil {

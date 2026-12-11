@@ -30,7 +30,7 @@ func newRoot() *cobra.Command {
 		newCheck(), newServe(), newMCP(), newExport(),
 		newList(), newGet(), newAdd(), newSet(), newRm(),
 		newSchema(), newAcceptRemote(), newVersion(),
-		newToken(), newAudit(), newAccounts(),
+		newToken(), newAudit(), newAccounts(), newConsoleKey(),
 	)
 	return root
 }

@@ -110,6 +110,9 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.StringSlice("infra-admins", nil, "exact identities (comma-separated) who may see /infra, and at most one group:<id> or app-role:<value> entry (the syntax of auth.roles; it needs the --infra-oidc-issuer, -client-id and -tenant pins, and counts for --infra-claims-absolute after the sign-in); they must sign in with --auth oidc (API tokens, MCP and OAuth tokens never count; not read from rackbook.yml)")
 	f.StringSlice("infra-auditors", nil, "exact identities (comma-separated) who may read /infra but not its secrets and may change nothing; the same rules as --infra-admins, with its own single group:/app-role: entry, independent of the administrators' (OIDC login sessions only, the identity provider pinned by the --infra-oidc-* flags; needs --infra-admins)")
 	f.String("hub-status-file", "", "status.json of the infra hub (infra-hub status -o json), shown under /infra; kept fresh by a timer outside Rackbook (needs --infra-repo)")
+	f.Bool("infra-console", false, "turn on the remote console of the infra machines (a fixed list of actions run on a machine through the hub: service status and restart, journal, package upgrades, reboot); needs --infra-console-socket, --infra-console-key-file and --state-dir (every action is audited first), and is off under --read-only")
+	f.String("infra-console-socket", "", "the unix socket of the infra hub's console (the hub's console.socket); needs --infra-console")
+	f.String("infra-console-key-file", "", "the console key: a PEM file with one Ed25519 private key readable by its owner only (make it with `rackbook console-key init`); needs --infra-console")
 	f.StringSlice("trusted-proxy", nil, "CIDRs (or addresses) of reverse proxies whose CF-Connecting-IP header is believed when rate-limiting failed API-token attempts")
 	return cmd
 }
@@ -690,7 +693,7 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 	status, _ := f.GetString("hub-status-file")
 	key, _ := f.GetString("infra-ssh-key")
 	if dir == "" {
-		for _, name := range []string{"infra-admins", "infra-auditors", "hub-status-file", "infra-ssh-key", "infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-write", "sops-age-key-file", "infra-write-max-age", "infra-claims-absolute", "infra-managed-group", "infra-agent-group"} {
+		for _, name := range []string{"infra-admins", "infra-auditors", "hub-status-file", "infra-ssh-key", "infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-write", "sops-age-key-file", "infra-write-max-age", "infra-claims-absolute", "infra-managed-group", "infra-agent-group", "infra-console", "infra-console-socket", "infra-console-key-file"} {
 			if f.Changed(name) {
 				return nil, fmt.Errorf("--%s needs --infra-repo", name)
 			}
@@ -699,6 +702,10 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 	}
 	if mode != auth.ModeOIDC {
 		return nil, errors.New("--infra-repo needs --auth oidc (or its name login): /infra is open only to people who signed in with the console login")
+	}
+	console, err := newInfraConsole(f, auditLog, readOnly, logger)
+	if err != nil {
+		return nil, err
 	}
 	ia, err := auth.NewInfraAdmins(admins)
 	if err != nil {
@@ -817,7 +824,7 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 		repo.Run(ctx)
 	}()
 	logger.Info("infra pages on", "repo", absDir, "branch", branch, "admins", ia.Len(), "adminClaim", ia.ClaimEntry(), "auditors", infraAuditors.Len(), "auditorClaim", infraAuditors.ClaimEntry(), "hubStatus", status != "", "editors", write && !readOnly, "issuer", issuer, "writeMaxAge", ia.WriteAge().String())
-	return &api.InfraOptions{Repo: repo, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit}, nil
+	return &api.InfraOptions{Repo: repo, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit, Console: console}, nil
 }
 
 // inside reports whether path is dir or below it.

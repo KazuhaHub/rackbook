@@ -751,6 +751,7 @@ rackbook serve --auth oidc … \
 | `--infra-claims-absolute` | How long after a sign-in the `group:` or `app-role:` entry of `--infra-admins` or `--infra-auditors` counts (default and longest `24h`, shortest `1h`; anything else stops the server at start). It is set here, never read from `rackbook.yml`, so nobody who can edit the ledger can lengthen it |
 | `--infra-write-max-age` | How recent a person's sign-in must be for a write (default `12h`). An older session can still read; a write answers `403 reauth_required` and the console offers *Sign in again* |
 | `--infra-managed-group`, `--infra-agent-group` | The inventory group whose hosts must each have host_vars and a SOPS file and that must contain every host of every group (default `managed`), and the group that must list exactly the managed hosts (default `infra_agent`). A group the inventory does not have switches its rule off; `""` disables the rule |
+| `--infra-console`, `--infra-console-socket`, `--infra-console-key-file` | Turn on the [remote console](#the-remote-console): `--infra-console-socket` is the unix socket of the infra hub's console, `--infra-console-key-file` is Rackbook's console key (make it with `rackbook console-key init`). All three go together, they need `--state-dir` (every action is written to the audit log before it is sent), and under `--read-only` the console stays off. A socket that is not there yet is only a warning at start |
 | `--hub-status-file` | The hub's `infra-hub status -o json` document (`apiVersion: v1`), rewritten by a timer on the same machine; mount it read-only into the container |
 
 What the pages show:
@@ -864,6 +865,36 @@ after `auth.oidc` was edited and Rackbook restarted) is refused with `403` on ev
 Rackbook logs a warning at start when the ledger's settings do not match. Keep the values equal to the
 console's own `auth.oidc` (`issuer`, `client_id`, `identity_claim`, `allowed_tenants`). Sessions
 made by an older version carry no client ID and need one new sign-in after the upgrade.
+
+### The remote console
+
+The console runs a short, fixed list of actions **on one machine**, through the infra hub, from the host's page under `/infra`:
+the status of a service, its last journal lines, the packages that can be upgraded, restart a service, update the package
+lists, upgrade the packages, repair an interrupted package install, and reboot. There is no shell and nothing else can be asked
+for. It is off unless `--infra-console` is given.
+
+**Who may use it.** Only infra administrators (`--infra-admins`); an infra auditor, an API token or an MCP client cannot. A run
+also needs a **fresh sign-in**: the person must have signed in at the identity provider in the last **15 minutes**. A session
+that is older shows *Sign in again*, and a repeated sign-in that the provider answers silently does not count. Upgrading
+packages, repairing them and rebooting also ask for a confirmation, and cannot be cancelled once they have started.
+
+**What happens where.** An action happens on the machine and is **not in the infra repository**: nothing is committed, and the
+next configuration run does not know about it (a service you restarted by hand may be started again, or a package you upgraded
+may be held back, by what the repository says). Each action is recorded in three places under one reference
+(`rb-<number>`): Rackbook's [audit log](#audit-log) (`console_started` before anything is sent, `console_finished` after), the hub
+and the machine's own journal. If Rackbook cannot write the audit log, the console refuses to run. If Rackbook itself stops
+while an action runs, the audit log has the start and not the end; the machine's journal has the result.
+
+**Setting it up.**
+
+1. Make Rackbook's key, once: `rackbook console-key init --key-file /run/secrets/console.key`. It writes a file only its owner
+   can read (never over an existing one) and prints the key's **pin** (`sha256//...`); `rackbook console-key pin --key-file ...`
+   prints it again.
+2. Put the pin where the machines look for it: `infra_console_rackbook_keys` in the infra repository (see the hub's console
+   documentation, `docs/fleet/console.md`). The machine then talks only to a Rackbook that holds this key.
+3. Give each host its `age_public_key` in `inventory/host_vars/<host>.yml`, and make that key a recipient of the host's rule in
+   `.sops.yaml`. Rackbook refuses a host whose key is missing or not in the rule (`host_key`).
+4. Start Rackbook with `--infra-console --infra-console-socket <the hub's console socket> --infra-console-key-file <the key>`.
 
 ### Editing the infra repository
 
@@ -1589,6 +1620,7 @@ With `--state-dir`, Rackbook keeps an append-only audit log in `<state-dir>/audi
 - Writes that did not end in a commit on `/infra`: `write_refused` (with the `area` and a `code` such as
   `conflict`, `forbidden`, `validation_failed`).
 - Secrets: `secret_revealed`, `secret_reveal_refused` and `reencrypted`: who, which host and file, never a value.
+- The remote console: `console_started` (written first, and without it nothing is sent), `console_finished` and `console_refused`: who, which host and action, the reference `rb-<number>`, never the output.
 - `commit`: written after Rackbook's own push to the data repository (`area: ledger`) or the infra repository
   (`area: infra`) succeeded. It holds the full commit hash, the repository name, the record and who made the
   change (for an API token, the token's name is in `detail`). A write that opens a pull request, or fails, is not
