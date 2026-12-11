@@ -40,7 +40,7 @@ main() {
 
     token=${1:-}
     host=${2:-}
-    [ -n "$token" ] && [ -n "$host" ] || usage
+    if [ -z "$token" ] || [ -z "$host" ]; then usage; fi
     shift 2
     hub=0
     force=0
