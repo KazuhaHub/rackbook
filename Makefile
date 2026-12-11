@@ -14,7 +14,7 @@ ACTIONLINT  := github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 # CI adds -count=1 so a run never reuses cached results.
 TESTFLAGS ?=
 
-.PHONY: build web go-build test test-shard test-timing vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
+.PHONY: build web go-build fleet-build test test-shard test-timing vet pkgs-check smoke-build fmt-check staticcheck actionlint go-lint web-check web-i18n-dom ci check smoke run docker clean
 
 # Full build: console first (it is embedded into the binary), then the binary.
 build: web go-build
@@ -27,6 +27,18 @@ go-build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook ./cmd/rackbook
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook-entra ./cmd/rackbook-entra
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook-notify ./cmd/rackbook-notify
+
+# The hub and the agent (docs/fleet): Linux only, so they are not part of
+# go-build. Built as their release is (static, -trimpath, version set) and run
+# once; on another system this cross-compiles and skips the run.
+FLEET_VERSION_PKG := github.com/kazuhahub/rackbook/internal/fleet/version
+FLEET_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+FLEET_DATE := $(shell TZ=UTC git show -s --date=format-local:%Y-%m-%d --format=%cd HEAD 2>/dev/null || echo unknown)
+FLEET_LDFLAGS := -s -w -X $(FLEET_VERSION_PKG).Version=$(patsubst v%,%,$(VERSION)) -X $(FLEET_VERSION_PKG).Commit=$(FLEET_COMMIT) -X $(FLEET_VERSION_PKG).Date=$(FLEET_DATE)
+fleet-build:
+	GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "$(FLEET_LDFLAGS)" -o infra-hub ./cmd/infra-hub
+	GOOS=linux CGO_ENABLED=0 go build -trimpath -ldflags "$(FLEET_LDFLAGS)" -o infra-agent ./cmd/infra-agent
+	@if [ "$$(go env GOHOSTOS)" = linux ]; then ./infra-hub version && ./infra-agent version; else echo "not Linux: built, not run"; fi
 
 vet:
 	go vet $(GOPKGS)
@@ -124,4 +136,4 @@ docker:
 	docker build --build-arg VERSION=$(VERSION) -t rackbook:$(VERSION) .
 
 clean:
-	rm -rf rackbook rackbook-entra rackbook-notify dist
+	rm -rf rackbook rackbook-entra rackbook-notify infra-hub infra-agent dist

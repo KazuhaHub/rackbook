@@ -32,4 +32,5 @@ jobs:
       - name: Go version matches go.mod
         shell: bash
         run: test "$(go env GOVERSION)" = "go$(go list -m -f '{{.GoVersion}}')"
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      # What ships (see the govulncheck job in ci.yml).
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/...

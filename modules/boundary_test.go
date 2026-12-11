@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -11,7 +12,17 @@ const mod = "github.com/kazuhahub/rackbook"
 // deps lists the packages of this module that pkg imports, directly or not.
 func deps(t *testing.T, pkg string) []string {
 	t.Helper()
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pkg).CombinedOutput()
+	return depsFor(t, "", pkg)
+}
+
+// depsFor is deps for a build on the given operating system ("" = this one).
+func depsFor(t *testing.T, goos, pkg string) []string {
+	t.Helper()
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", pkg)
+	if goos != "" {
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go list -deps %s: %v\n%s", pkg, err, out)
 	}
@@ -39,6 +50,36 @@ func TestBoundary(t *testing.T) {
 		for _, p := range deps(t, mod+"/"+m) {
 			if strings.HasPrefix(p, mod+"/internal") || p == mod+"/web" {
 				t.Errorf("%s imports %s; modules use only the public HTTP API", m, p)
+			}
+		}
+	}
+}
+
+// The hub and the agent (cmd/infra-hub, cmd/infra-agent, internal/fleet) are
+// separate programs with their own trust level: the agent runs as root on
+// every machine. The console and the modules must never contain their code,
+// and they must not contain the console's.
+func TestFleetBoundary(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("SKIPPED: the go command is not on PATH")
+	}
+	fleet := func(p string) bool {
+		return p == mod+"/internal/fleet" || strings.HasPrefix(p, mod+"/internal/fleet/") ||
+			strings.HasPrefix(p, mod+"/cmd/infra-")
+	}
+	for _, m := range []string{"cmd/rackbook", "cmd/rackbook-entra", "cmd/rackbook-notify", "web", "modsettings"} {
+		// For Linux, the one system the hub and agent packages exist on.
+		for _, p := range depsFor(t, "linux", mod+"/"+m) {
+			if fleet(p) {
+				t.Errorf("%s imports hub or agent code: %s", m, p)
+			}
+		}
+	}
+	// The two programs and every package under internal/fleet, test helpers included.
+	for _, m := range []string{"cmd/infra-hub", "cmd/infra-agent", "internal/fleet/..."} {
+		for _, p := range depsFor(t, "linux", mod+"/"+m) {
+			if !fleet(p) {
+				t.Errorf("%s imports %s; the hub and the agent use only internal/fleet", m, p)
 			}
 		}
 	}
