@@ -23,9 +23,10 @@ type StatusInput struct {
 	Now               time.Time
 	Main              string
 	MainAttestation   string
-	MirrorLastSuccess time.Time                   // zero: the mirror has never fetched
-	Hosts             []string                    // the configured clients
-	Reports           map[string]state.HostReport // the latest agent report per host
+	MirrorLastSuccess time.Time                       // zero: the mirror has never fetched
+	Hosts             []string                        // the configured clients
+	Reports           map[string]state.HostReport     // the latest agent report per host
+	Console           map[string][]state.ConsoleEvent // the newest console events per host, oldest first
 	Issuer            string
 	Certs             map[string]certs.CertStatus
 	IPLists           *iplists.IPStatus
@@ -71,6 +72,8 @@ type Host struct {
 	Name string `json:"name"`
 	// Report is the latest report the host's agent sent over HTTPS; omitted until it has sent one.
 	Report *state.HostReport `json:"report,omitempty"`
+	// Console are the newest console events the host's agent witnessed, oldest first; omitted when there are none.
+	Console []state.ConsoleEvent `json:"console,omitempty"`
 }
 
 // Cert is one certificate name of the allow list.
@@ -166,6 +169,9 @@ func NewStatus(in StatusInput) Status {
 		if r, ok := in.Reports[name]; ok {
 			r.Features = append([]state.FeatureSummary(nil), r.Features...)
 			host.Report = &r
+		}
+		if ev := in.Console[name]; len(ev) > 0 {
+			host.Console = append([]state.ConsoleEvent(nil), ev...)
 		}
 		out.Hosts = append(out.Hosts, host)
 	}

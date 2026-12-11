@@ -270,6 +270,25 @@ func DecryptChallenge(id *Identity, armored string) (nonceHex string, err error)
 	return hex.EncodeToString(plain[len(prefix):]), nil
 }
 
+// DecryptArmored decrypts an armored age message with the host's key and returns the plaintext, which may be at most max
+// bytes (a longer one is an error). The caller must check what the plaintext is before it acts on it, and must never
+// hand it back to the sender unchecked: that is the oracle DecryptChallenge exists to close. The errors never contain
+// the plaintext.
+func (i *Identity) DecryptArmored(armored string, max int) ([]byte, error) {
+	r, err := age.Decrypt(armor.NewReader(strings.NewReader(armored)), i.ids...)
+	if err != nil {
+		return nil, errors.New("cannot decrypt it with this host's age key")
+	}
+	plain, err := io.ReadAll(io.LimitReader(r, int64(max)+1))
+	if err != nil {
+		return nil, errors.New("cannot decrypt it with this host's age key")
+	}
+	if len(plain) > max {
+		return nil, fmt.Errorf("the plaintext is longer than %d bytes", max)
+	}
+	return plain, nil
+}
+
 // Report asks for a challenge, answers it with the nonce decrypted by the host's age key and posts the report.
 func (h *Hub) Report(ctx context.Context, host string, id *Identity, rep ReportBody) error {
 	reqBody, _ := json.Marshal(map[string]any{"host": host, "format": 2})

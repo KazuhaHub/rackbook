@@ -154,6 +154,12 @@ func serve(ctx context.Context, cfg config.Config) error {
 	}
 	hs.Bundles = bundles
 	hs.WaitTimeout = time.Duration(cfg.WaitTimeoutSeconds) * time.Second
+	hs.Events = st // witness events from the agents (/v1/console/event) are always recorded
+	if cfg.Console != nil {
+		// A socket that cannot be opened is logged and leaves the console off; it never stops the hub.
+		hs.Console = httpsapi.NewConsole(func(host string) bool { _, ok := hs.Recipients[host]; return ok })
+		go hs.Console.ServeSocket(ctx, cfg.Console.Socket)
+	}
 	run := &httpsapi.Runner{Key: key, Addresses: cfg.HTTPSAddresses, Listen: cfg.HTTPS.Listen, Server: hs}
 	httpsDone := make(chan struct{})
 	go func() { defer close(httpsDone); run.Run(ctx) }()

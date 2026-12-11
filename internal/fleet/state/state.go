@@ -31,12 +31,31 @@ type FeatureSummary struct {
 	Message string `json:"message,omitempty"`
 }
 
+// ConsoleEvent is one witness statement an agent made about a console session on its host. The hub stores what the
+// agent said (Time is the agent's clock); ReceivedAt is the hub's.
+type ConsoleEvent struct {
+	Kind       string   `json:"kind"` // start, end or refused
+	Session    string   `json:"session,omitempty"`
+	Who        string   `json:"who,omitempty"`
+	Ref        string   `json:"ref,omitempty"`
+	Time       string   `json:"time,omitempty"`
+	ReceivedAt string   `json:"receivedAt"`
+	Reason     string   `json:"reason,omitempty"`
+	Actions    []string `json:"actions,omitempty"`
+}
+
+// MaxConsoleEvents is how many console events are kept per host (the newest).
+const MaxConsoleEvents = 20
+
 type stateFile struct {
 	// MirrorLastSuccess is the last time the mirror fetched from upstream successfully (shown by `infra-hub status`).
 	MirrorLastSuccess time.Time `json:"mirror_last_success"`
 	// Reports is the latest report per host. Older files also have a "hosts" object (last-seen times of the removed SSH
 	// server); it is ignored on load and not written.
 	Reports map[string]HostReport `json:"reports,omitempty"`
+	// Console holds the newest console events per host, oldest first. A hub that does not know the key reads the file
+	// without error and drops the key when it next writes.
+	Console map[string][]ConsoleEvent `json:"console,omitempty"`
 }
 
 // State keeps the mirror time and the latest report per host in memory and in a small JSON file. Setters only mark the
@@ -48,6 +67,7 @@ type State struct {
 	wmu     sync.Mutex // serialises Flush, so an older copy never lands after a newer one
 	mu      sync.Mutex
 	reports map[string]HostReport
+	console map[string][]ConsoleEvent
 	mirror  time.Time
 	dirty   bool
 	writes  int
@@ -55,7 +75,7 @@ type State struct {
 
 // LoadState reads path; a missing file is an empty state. A damaged file is an error (the caller starts empty).
 func LoadState(path string) (*State, error) {
-	s := &State{path: path, now: time.Now, reports: map[string]HostReport{}}
+	s := &State{path: path, now: time.Now, reports: map[string]HostReport{}, console: map[string][]ConsoleEvent{}}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return s, nil
@@ -70,6 +90,9 @@ func LoadState(path string) (*State, error) {
 	s.mirror = f.MirrorLastSuccess
 	if f.Reports != nil {
 		s.reports = f.Reports
+	}
+	if f.Console != nil {
+		s.console = f.Console
 	}
 	return s, nil
 }
@@ -89,6 +112,29 @@ func (s *State) Reports() map[string]HostReport {
 	out := make(map[string]HostReport, len(s.reports))
 	for k, v := range s.reports {
 		out[k] = v
+	}
+	return out
+}
+
+// AddConsoleEvent appends a console event for host, keeps the newest MaxConsoleEvents and marks the state dirty.
+func (s *State) AddConsoleEvent(host string, e ConsoleEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := append(append([]ConsoleEvent(nil), s.console[host]...), e)
+	if len(list) > MaxConsoleEvents {
+		list = list[len(list)-MaxConsoleEvents:]
+	}
+	s.console[host] = list
+	s.dirty = true
+}
+
+// ConsoleEvents is a copy of the stored console events, oldest first per host.
+func (s *State) ConsoleEvents() map[string][]ConsoleEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string][]ConsoleEvent, len(s.console))
+	for k, v := range s.console {
+		out[k] = append([]ConsoleEvent(nil), v...)
 	}
 	return out
 }
@@ -117,7 +163,7 @@ func (s *State) Flush() error {
 		s.mu.Unlock()
 		return nil
 	}
-	data, err := json.MarshalIndent(stateFile{MirrorLastSuccess: s.mirror, Reports: s.reports}, "", "  ")
+	data, err := json.MarshalIndent(stateFile{MirrorLastSuccess: s.mirror, Reports: s.reports, Console: s.console}, "", "  ")
 	s.dirty = false
 	s.mu.Unlock()
 	if err == nil {

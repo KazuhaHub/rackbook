@@ -1,0 +1,490 @@
+//go:build linux
+
+package console
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fastTiming shortens every wait of the console.
+func fastTiming() timing {
+	return timing{
+		offWait: 100 * time.Millisecond, gap: 50 * time.Millisecond,
+		errMin: 100 * time.Millisecond, errMax: 400 * time.Millisecond,
+		failMin: 150 * time.Millisecond, failMax: 600 * time.Millisecond,
+		noConsoleFor: 5 * time.Second, faultWait: 200 * time.Millisecond,
+		handshake: 5 * time.Second, authWait: 2 * time.Second, settings: 100 * time.Millisecond,
+		witness: 5 * time.Second, witnessRetry: 100 * time.Millisecond, watchdog: 5 * time.Second,
+	}
+}
+
+// logCapture installs a default logger that records everything, for the length of the test.
+func logCapture(t *testing.T, level slog.Level) *syncBuf {
+	t.Helper()
+	buf := &syncBuf{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return buf
+}
+
+func (s *syncBuf) text() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// runEnv is the console's loop under test, with a fake hub and a fake Rackbook.
+type runEnv struct {
+	t      *testing.T
+	st     *stubs
+	rb     *fakeRB
+	hub    *fakeHub
+	se     settingsEnv
+	audit  *syncBuf
+	opts   Options
+	tune   *tuning
+	cancel context.CancelFunc
+	done   <-chan struct{}
+}
+
+func newRunEnv(t *testing.T, writeSettings bool) *runEnv {
+	t.Helper()
+	asOwner(t)
+	id, rec := newHostIdentity(t)
+	rb := newFakeRB(t, id, rec)
+	hub := newFakeHub(t, rec)
+	dir := t.TempDir()
+	se := settingsEnv{dir: dir, path: filepath.Join(dir, "console.json"), off: filepath.Join(dir, "console.off")}
+	e := &runEnv{t: t, st: newStubs(t), rb: rb, hub: hub, se: se, audit: &syncBuf{}}
+	if writeSettings {
+		e.writeSettings()
+	}
+	e.tune = &tuning{timing: fastTiming(), killGrace: 300 * time.Millisecond, timeouts: map[string]time.Duration{}}
+	e.opts = Options{Host: testHost, Hubs: []string{hub.URL}, Pins: []string{hub.Pin}, ID: id, InfraLock: filepath.Join(dir, "infra", "lock"),
+		SettingsPath: se.path, OffPath: se.off, Paths: e.st.paths, Audit: slog.New(slog.NewJSONHandler(e.audit, nil)), tune: e.tune}
+	return e
+}
+
+func (e *runEnv) writeSettings() {
+	content := fmt.Sprintf(`{"apiVersion":"v1","host":%q,"hub":%q,"rackbookKeys":[%q],"capabilities":["actions"]}`, testHost, e.hub.URL, e.rb.pin)
+	if err := os.WriteFile(e.se.path, []byte(content), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	os.Chmod(e.se.path, 0o644)
+}
+
+func (e *runEnv) start() {
+	e.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	e.cancel = cancel
+	e.done = Start(ctx, e.opts)
+	e.t.Cleanup(e.stop)
+}
+
+func (e *runEnv) stop() {
+	e.cancel()
+	select {
+	case <-e.done:
+	case <-time.After(20 * time.Second):
+		e.t.Error("the console did not stop")
+	}
+}
+
+func (e *runEnv) attachCount() int {
+	e.hub.mu.Lock()
+	defer e.hub.mu.Unlock()
+	return len(e.hub.attaches)
+}
+
+// nextSession waits for the hub to pair and does the TLS handshake as Rackbook.
+func (e *runEnv) nextSession(streams <-chan *pairedStream) (*rbSide, *pairedStream) {
+	e.t.Helper()
+	select {
+	case ps := <-streams:
+		side, err := e.rb.accept(ps.Conn(), rbOptions{})
+		if err != nil {
+			e.t.Fatalf("handshake: %v", err)
+		}
+		return side, ps
+	case <-time.After(15 * time.Second):
+		e.t.Fatal("the agent did not attach")
+		return nil, nil
+	}
+}
+
+func TestRunWithoutConsoleJSONNeverCallsAHub(t *testing.T) {
+	logs := logCapture(t, slog.LevelDebug)
+	e := newRunEnv(t, false)
+	e.start()
+	time.Sleep(700 * time.Millisecond)
+	e.stop()
+	if n := len(e.hub.requests); n != 0 {
+		t.Errorf("%d requests: %v", n, e.hub.requests)
+	}
+	// The journal of such a host stays as it is: only debug lines, and each reason once.
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(logs.text()), "\n") {
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "level=DEBUG") || !strings.Contains(lines[0], "console.json is missing") {
+		t.Errorf("log lines %q", lines)
+	}
+}
+
+func TestRunWithoutConsoleJSONLogsNothingAtInfo(t *testing.T) {
+	logs := logCapture(t, slog.LevelInfo)
+	e := newRunEnv(t, false)
+	os.WriteFile(e.se.off, nil, 0o644) // a switch without a console.json is a host without a console
+	e.start()
+	time.Sleep(400 * time.Millisecond)
+	e.stop()
+	if txt := logs.text(); txt != "" {
+		t.Errorf("log output: %q", txt)
+	}
+	if len(e.audit.lines(t)) != 0 {
+		t.Error("audit output")
+	}
+}
+
+func TestRunInvalidSettingsAreLoggedOncePerReason(t *testing.T) {
+	logs := logCapture(t, slog.LevelInfo)
+	e := newRunEnv(t, false)
+	os.WriteFile(e.se.path, []byte(`{"apiVersion":"v1"}`), 0o644)
+	os.Chmod(e.se.path, 0o644)
+	e.start()
+	time.Sleep(600 * time.Millisecond)
+	if n := strings.Count(logs.text(), "console is off"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logs.text())
+	}
+	os.WriteFile(e.se.path, []byte(`{"apiVersion":"v2"}`), 0o644) // another reason: logged again
+	time.Sleep(600 * time.Millisecond)
+	e.stop()
+	if n := strings.Count(logs.text(), "console is off"); n != 2 {
+		t.Errorf("%d warnings: %s", n, logs.text())
+	}
+	if !strings.Contains(logs.text(), "level=WARN") || len(e.hub.requests) != 0 {
+		t.Errorf("%s / %v", logs.text(), e.hub.requests)
+	}
+}
+
+func TestRunSessionEndToEnd(t *testing.T) {
+	e := newRunEnv(t, true)
+	streams := e.hub.pairWith(strings.Repeat("0f", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	ready := s.open(testHost, "alice@example.org", "ref-1")
+	if ready["session"] != strings.Repeat("0f", 16) {
+		t.Errorf("ready %v", ready)
+	}
+	if r := s.doAction(1, ActionUnitRestart, map[string]any{"unit": "nginx.service"}); r.Done["ok"] != true {
+		t.Errorf("%+v", r)
+	}
+	if r := s.doAction(2, ActionJournalTail, map[string]any{"lines": 3}); r.Done["ok"] != true {
+		t.Errorf("%+v", r)
+	}
+	s.send(map[string]any{"type": "end", "reason": "done"})
+	s.expectEOF()
+	ps.close()
+
+	calls := e.st.calls()
+	if len(calls) != 2 || calls[0].Prog != "systemctl" || calls[1].Prog != "journalctl" {
+		t.Errorf("calls %+v", calls)
+	}
+	if evs := e.hub.waitEvents(2); len(evs) != 2 {
+		t.Errorf("events %v", evs)
+	}
+	e.hub.mu.Lock()
+	a := e.hub.attaches[0]
+	e.hub.mu.Unlock()
+	if a.Proto != 2 || len(a.Nonce) != 64 {
+		t.Errorf("attach %+v", a)
+	}
+	// The agent listens again after the session.
+	s2, ps2 := e.nextSession(streams)
+	s2.open(testHost, "bob@example.org", "ref-2")
+	s2.send(map[string]any{"type": "end"})
+	s2.expectEOF()
+	ps2.close()
+	if l := e.audit.events(t, "start"); len(l) != 2 || l[1]["who"] != "bob@example.org" {
+		t.Errorf("start lines %v", l)
+	}
+}
+
+func TestRunAttachesAgainAfterANoContent(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.start()
+	waitFor(t, 10*time.Second, "three attaches", func() bool { return e.attachCount() >= 3 })
+	e.stop()
+	if e.hub.challenges < e.attachCount() {
+		t.Errorf("%d challenges for %d attaches: a nonce is used once", e.hub.challenges, e.attachCount())
+	}
+}
+
+func gaps(ts []attachInfo) []time.Duration {
+	var out []time.Duration
+	for i := 1; i < len(ts); i++ {
+		out = append(out, ts[i].At.Sub(ts[i-1].At))
+	}
+	return out
+}
+
+func TestRunBacksOffAfterErrors(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) { errJSON(w, http.StatusInternalServerError, "internal") }
+	logCapture(t, slog.LevelError)
+	e.start()
+	waitFor(t, 15*time.Second, "five attaches", func() bool { return e.attachCount() >= 5 })
+	e.stop()
+	e.hub.mu.Lock()
+	gs := gaps(e.hub.attaches)
+	e.hub.mu.Unlock()
+	if gs[1] <= gs[0] {
+		t.Errorf("the second wait (%v) is not longer than the first (%v)", gs[1], gs[0])
+	}
+	for _, g := range gs {
+		if g < 80*time.Millisecond || g > 1500*time.Millisecond {
+			t.Errorf("gap %v out of range: %v", g, gs)
+		}
+	}
+	if gs[len(gs)-1] < 300*time.Millisecond {
+		t.Errorf("the backoff did not grow to its maximum: %v", gs)
+	}
+}
+
+func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.hub.noConsole = true
+	logs := logCapture(t, slog.LevelInfo)
+	e.start()
+	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
+	time.Sleep(800 * time.Millisecond) // many offWaits
+	if n := e.hub.countRequests("/v1/console/attach/"); n != 1 {
+		t.Errorf("%d attaches", n)
+	}
+	e.stop()
+	if !strings.Contains(logs.text(), "no console endpoints") {
+		t.Errorf("log: %s", logs.text())
+	}
+}
+
+func TestRunSuspensionEnds(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.tune.timing.noConsoleFor = 400 * time.Millisecond
+	e.hub.noConsole = true
+	e.start()
+	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
+	waitFor(t, 10*time.Second, "the second attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 2 })
+}
+
+func TestRunFailedSessionsBackOff(t *testing.T) {
+	e := newRunEnv(t, true)
+	streams := e.hub.pairWith(strings.Repeat("ab", 16))
+	logCapture(t, slog.LevelError)
+	e.start()
+	// A hub that pairs at once with something that is not Rackbook, in a loop.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case ps := <-streams:
+				ps.w.Write([]byte("garbage that is not a TLS handshake\n"))
+				ps.flush()
+				ps.close()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	waitFor(t, 20*time.Second, "four pairings", func() bool { return e.attachCount() >= 4 })
+	e.stop()
+	e.hub.mu.Lock()
+	gs := gaps(e.hub.attaches)
+	e.hub.mu.Unlock()
+	if gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
+		t.Errorf("the waits do not grow: %v", gs)
+	}
+	for _, g := range gs {
+		if g < 100*time.Millisecond {
+			t.Errorf("a pairing followed the last one after only %v: %v", g, gs)
+		}
+	}
+	// Each failure is audited and told to the hub.
+	if n := len(e.audit.events(t, "refused")); n < 3 {
+		t.Errorf("%d refused lines", n)
+	}
+	waitFor(t, 10*time.Second, "refused events", func() bool {
+		n := 0
+		for _, k := range e.hub.eventKinds() {
+			if k == "refused" {
+				n++
+			}
+		}
+		return n >= 3
+	})
+}
+
+func TestRunStopsListeningAfterAReboot(t *testing.T) {
+	e := newRunEnv(t, true)
+	streams := e.hub.pairWith(strings.Repeat("cd", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	s.open(testHost, "alice@example.org", "r")
+	s.run(1, ActionReboot, nil)
+	if r := s.collect(1); r.Done["ok"] != true {
+		t.Fatalf("%+v", r.Done)
+	}
+	s.drain()
+	ps.close()
+	time.Sleep(300 * time.Millisecond)
+	n := e.attachCount()
+	time.Sleep(700 * time.Millisecond)
+	if m := e.attachCount(); m != n {
+		t.Errorf("the agent attached again while the host is going down: %d -> %d", n, m)
+	}
+}
+
+func TestRunPanicIsRecoveredAndTheLoopGoesOn(t *testing.T) {
+	logs := logCapture(t, slog.LevelError)
+	e := newRunEnv(t, true)
+	first := true
+	e.tune.hook = func(name string) {
+		if first {
+			first = false
+			panic("forced fault in an action")
+		}
+	}
+	streams := e.hub.pairWith(strings.Repeat("ee", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	s.open(testHost, "alice@example.org", "r")
+	s.run(1, ActionUnitStatus, map[string]any{"unit": "a.service"})
+	s.drain()
+	ps.close()
+	// The agent attaches again, after the fault wait, and the next action works.
+	s2, ps2 := e.nextSession(streams)
+	s2.open(testHost, "alice@example.org", "r")
+	if r := s2.doAction(1, ActionAptList, nil); r.Done["ok"] != true {
+		t.Errorf("%+v", r.Done)
+	}
+	s2.send(map[string]any{"type": "end"})
+	s2.expectEOF()
+	ps2.close()
+	if !strings.Contains(logs.text(), "console stopped by a fault") || !strings.Contains(logs.text(), "level=ERROR") {
+		t.Errorf("log: %s", logs.text())
+	}
+}
+
+func TestRunReadsTheSettingsAgainBeforeEveryAttach(t *testing.T) {
+	logCapture(t, slog.LevelError)
+	e := newRunEnv(t, true)
+	e.start()
+	waitFor(t, 10*time.Second, "an attach", func() bool { return e.attachCount() >= 2 })
+	// The off switch: no more attaches.
+	os.WriteFile(e.se.off, nil, 0o644)
+	time.Sleep(300 * time.Millisecond) // an attach that was on its way
+	n := e.attachCount()
+	time.Sleep(600 * time.Millisecond)
+	if m := e.attachCount(); m != n {
+		t.Errorf("attached with console.off present: %d -> %d", n, m)
+	}
+	os.Remove(e.se.off)
+	waitFor(t, 10*time.Second, "attaching again", func() bool { return e.attachCount() > n })
+	// A settings file that became invalid.
+	os.WriteFile(e.se.path, []byte("{}"), 0o644)
+	time.Sleep(300 * time.Millisecond)
+	n = e.attachCount()
+	time.Sleep(600 * time.Millisecond)
+	if m := e.attachCount(); m != n {
+		t.Errorf("attached with invalid settings: %d -> %d", n, m)
+	}
+}
+
+func TestRunStopsWhileHoldingARequest(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	e.start()
+	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
+	start := time.Now()
+	e.stop()
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("stopping took %v", time.Since(start))
+	}
+}
+
+func TestRunStopsAnOpenSession(t *testing.T) {
+	e := newRunEnv(t, true)
+	streams := e.hub.pairWith(strings.Repeat("aa", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	s.open(testHost, "alice@example.org", "r")
+	e.cancel()
+	s.drain()
+	ps.close()
+	select {
+	case <-e.done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the console did not stop")
+	}
+	if l := e.audit.events(t, "end"); len(l) != 1 || l[0]["reason"] != "agent stopping" {
+		t.Errorf("end lines %v", l)
+	}
+	// The end is told to the hub even though the agent is stopping.
+	e.hub.waitEvents(2)
+}
+
+func TestRunSettingsChangedWhileTheHubHeldTheRequest(t *testing.T) {
+	logCapture(t, slog.LevelError)
+	e := newRunEnv(t, true)
+	released := make(chan struct{})
+	streams := e.hub.pairWith(strings.Repeat("bb", 16))
+	pair := e.hub.attachFn
+	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) {
+		<-released
+		pair(w, r)
+	}
+	e.start()
+	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
+	os.WriteFile(e.se.off, nil, 0o644) // switched off while the hub holds the request
+	close(released)
+	select {
+	case ps := <-streams:
+		// The agent must not run a session now: it closes the stream.
+		buf := make([]byte, 1)
+		done := make(chan struct{})
+		go func() { ps.r.Read(buf); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("the agent kept the stream open")
+		}
+		ps.close()
+	case <-time.After(5 * time.Second):
+		t.Fatal("not paired")
+	}
+	if n := len(e.audit.events(t, "start")); n != 0 {
+		t.Errorf("%d sessions started", n)
+	}
+}
+
+func TestOptionsDefaults(t *testing.T) {
+	c := newConsole(context.Background(), Options{Host: "h"})
+	if c.o.SettingsPath != DefaultSettingsPath || c.o.OffPath != DefaultOffPath || c.o.Paths != DefaultPaths() {
+		t.Errorf("%+v", c.o)
+	}
+	if DefaultPaths().Systemctl != "/usr/bin/systemctl" || DefaultPaths().AptGet != "/usr/bin/apt-get" ||
+		DefaultPaths().Dpkg != "/usr/bin/dpkg" || DefaultPaths().Journalctl != "/usr/bin/journalctl" {
+		t.Errorf("%+v", DefaultPaths())
+	}
+}

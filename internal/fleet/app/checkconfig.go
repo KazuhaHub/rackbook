@@ -30,8 +30,12 @@ func (c *cli) newCheckConfig() *cobra.Command {
 			if _, err := state.LoadState(cfg.State); err != nil {
 				return fmt.Errorf("state %s: %w", cfg.State, err)
 			}
-			fmt.Fprintf(c.stdout, "config ok: https %s, %d clients, %d certs, %d ip lists\n",
-				cfg.HTTPS.Listen, len(cfg.Clients), len(cfg.Certs), len(cfg.IPLists))
+			socket := ""
+			if cfg.Console != nil {
+				socket = ", console socket " + cfg.Console.Socket
+			}
+			fmt.Fprintf(c.stdout, "config ok: https %s, %d clients, %d certs, %d ip lists%s\n",
+				cfg.HTTPS.Listen, len(cfg.Clients), len(cfg.Certs), len(cfg.IPLists), socket)
 			return nil
 		},
 	}

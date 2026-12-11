@@ -71,7 +71,20 @@ type Config struct {
 	IPLists   map[string]iplists.IPList   `json:"ipLists"`
 	// IPListDir holds one file per provider (default: iplists next to the repo, i.e. in StateDirectory).
 	IPListDir string `json:"ipListDir"`
+	// Console (optional) turns on the remote console broker: Rackbook connects to the unix socket named here and the hub
+	// splices that connection to the agent of a host. Absent: the hub has no console socket.
+	Console *ConsoleConfig `json:"console"`
 }
+
+// ConsoleConfig is the console block.
+type ConsoleConfig struct {
+	// Socket is the absolute path of the unix socket the hub listens on for Rackbook (at most MaxSocketPath bytes, the
+	// limit of a unix socket address). Who may connect is decided by the directory and its group.
+	Socket string `json:"socket"`
+}
+
+// MaxSocketPath is the longest socket path the kernel accepts (sun_path is 108 bytes with its NUL).
+const MaxSocketPath = 107
 
 // GitHubApp is the GitHub App the hub authenticates as.
 type GitHubApp struct {
@@ -353,6 +366,11 @@ func ParseConfig(data []byte) (Config, error) {
 	}
 	if err := c.checkIPLists(); err != nil {
 		return Config{}, err
+	}
+	if c.Console != nil {
+		if p := c.Console.Socket; !filepath.IsAbs(p) || len(p) > MaxSocketPath || strings.ContainsRune(p, 0) {
+			return Config{}, fmt.Errorf("config: console.socket must be an absolute path of at most %d bytes", MaxSocketPath)
+		}
 	}
 	return c, nil
 }

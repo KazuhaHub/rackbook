@@ -149,3 +149,45 @@ func TestStatusBundle(t *testing.T) {
 		t.Error("an unexamined bundle must be omitted")
 	}
 }
+
+func TestStatusConsoleEvents(t *testing.T) {
+	in := fixture()
+	plain, err := json.Marshal(NewStatus(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), `"console"`) {
+		t.Errorf("a status without events has a console key:\n%s", plain)
+	}
+	// An empty map and a host with an empty list change nothing either.
+	in.Console = map[string][]state.ConsoleEvent{"web-2": nil}
+	if again, _ := json.Marshal(NewStatus(in)); !bytes.Equal(again, plain) {
+		t.Errorf("an empty event list changed the output:\n%s", again)
+	}
+	in.Console = map[string][]state.ConsoleEvent{"web-2": {
+		{Kind: "start", Session: strings.Repeat("ab", 16), Who: "alice@example.org", Ref: "a1", Time: "2026-11-19T08:00:00Z", ReceivedAt: "2026-11-19T08:00:01Z"},
+		{Kind: "end", Who: "alice@example.org", Time: "2026-11-19T08:05:00Z", ReceivedAt: "2026-11-19T08:05:01Z", Reason: "idle", Actions: []string{"unit.status"}},
+	}}
+	doc := NewStatus(in)
+	var web2, app1 *Host
+	for i := range doc.Hosts {
+		switch doc.Hosts[i].Name {
+		case "web-2":
+			web2 = &doc.Hosts[i]
+		case "app-1":
+			app1 = &doc.Hosts[i]
+		}
+	}
+	if len(web2.Console) != 2 || web2.Console[0].Kind != "start" || web2.Console[1].Kind != "end" || len(app1.Console) != 0 {
+		t.Fatalf("web-2 %+v, app-1 %+v", web2.Console, app1.Console)
+	}
+	out, _ := json.Marshal(doc)
+	if strings.Count(string(out), `"console"`) != 1 {
+		t.Errorf("only the host with events has the key:\n%s", out)
+	}
+	// The status owns its copy.
+	in.Console["web-2"][0].Kind = "refused"
+	if web2.Console[0].Kind != "start" {
+		t.Error("the status shares the events with its input")
+	}
+}
