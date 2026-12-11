@@ -91,3 +91,53 @@ func (a *Authenticator) require(w http.ResponseWriter, r *http.Request, sso bool
 	_, _ = w.Write(append(b, '\n'))
 	return true
 }
+
+// FreshSignInWindow is how recent a forced sign-in must be for FreshSignIn (the remote console, docs/design-remote-console.md).
+const FreshSignInWindow = 15 * time.Minute
+
+// FreshSignInPath is where a person is sent to sign in again at the provider and be asked for their credentials: it adds
+// prompt=login and max_age=0 and the callback checks the provider's auth_time. The console builds the return path itself, because
+// the browser sends no Referer.
+const FreshSignInPath = OIDCReauthPath + "?fresh=1&return=/"
+
+// FreshSignIn says id is a single sign-on session whose last forced sign-in, as the provider timed it (auth_time), was less than
+// FreshSignInWindow ago (a minute of clock difference in the future is let through).
+func FreshSignIn(id *Identity, now time.Time) bool {
+	if id == nil || id.Method != MethodOIDC || id.FreshAt.IsZero() {
+		return false
+	}
+	age := now.Sub(id.FreshAt)
+	return age >= -time.Minute && age < FreshSignInWindow
+}
+
+// RequireFreshSignIn answers 403 and returns true when the request's identity (from its context) has no fresh sign-in, like
+// RequireRecentAuth: true means it has refused and written the response, false means go on. A single sign-on session without
+// a fresh sign-in gets fresh_signin_required, with where to sign in again (not reauth_required, so the console does not send
+// the browser away by itself); any other identity (a local account, a token, none) gets fresh_signin_unavailable and no link,
+// because no sign-in at a provider can make it fresh. It checks neither the issuer nor the role: call it after the
+// infrastructure administrator gate, never in place of it.
+func RequireFreshSignIn(w http.ResponseWriter, r *http.Request, now time.Time) bool {
+	id := FromContext(r.Context())
+	if FreshSignIn(id, now) {
+		return false
+	}
+	body := map[string]any{"error": "fresh_signin_unavailable", "message": "only a person who signs in through the organisation's provider can do this"}
+	if id != nil && id.Method == MethodOIDC {
+		body = map[string]any{
+			"error":         "fresh_signin_required",
+			"message":       "sign in again at your organisation's provider, then try again",
+			"signin":        FreshSignInPath,
+			"maxAgeSeconds": int(FreshSignInWindow.Seconds()),
+		}
+		if !id.FreshAt.IsZero() {
+			body["signedInAt"] = id.FreshAt.UTC().Format(time.RFC3339)
+		}
+	}
+	b, _ := json.Marshal(body)
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(append(b, '\n'))
+	return true
+}

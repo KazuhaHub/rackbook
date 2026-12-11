@@ -187,6 +187,10 @@ const messages = {
           title: 'Couldn’t start your session',
           body: 'Your account details are too long to fit in the sign-in cookie, so Rackbook cannot sign you in. Ask an admin to check the name and identity claims of your account.',
         },
+        not_fresh: {
+          title: 'The new sign-in was not confirmed',
+          body: 'This needs a new sign-in, but the identity provider did not confirm that you signed in again. Try again. If it keeps happening, ask an admin to check that the provider returns auth_time.',
+        },
         claims: {
           title: 'Couldn’t confirm your identity',
           body: 'The identity provider’s response has no usable account identifier. Ask an admin to check auth.oidc.identity_claim and the token claims of the app registration.',
@@ -1710,6 +1714,7 @@ const messages = {
           'yaml.tag': (p: Record<string, string>) => `The YAML tag ${p.name} is not allowed in files edited here.`,
           'vars.template': () => 'Templating ({{, {% or {#) is not allowed in host variables edited here.',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}: ansible_* variables (connection, privilege, interpreter) are not edited here.`,
+          'vars.infra_key': (p: Record<string, string>) => `${p.name}: infra_agent_*, infra_console* and infra_hub_* variables (the agent, the remote console and the hub; only infra_hub_release may be set per host) are set in group_vars, not edited here.`,
           'inventory.missing': () => 'inventory/hosts.yml does not exist.',
           'inventory.shape': () => 'The inventory must be all.children.<group>.hosts.<host>.',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} is in ${p.group} but not in ${p.managed}.`,
@@ -1717,6 +1722,7 @@ const messages = {
           'inventory.no_secrets': (p: Record<string, string>) => `Managed host ${p.host} has no SOPS secrets file.`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} is managed but not in ${p.group}.`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} is in ${p.group} but not managed.`,
+          'inventory.switch_group': (p: Record<string, string>) => `${p.host} cannot be added to ${p.group}: the group_vars of ${p.group} set infra_agent_* or infra_console* variables, and a host does not join such a group here.`,
           'feature.unknown': (p: Record<string, string>) => `${p.feature} is not a feature of this repository.`,
           'feature.not_mapping': () => 'features must be a mapping of feature names.',
           'feature.settings_not_mapping': (p: Record<string, string>) => `The settings of ${p.feature} must be a mapping.`,

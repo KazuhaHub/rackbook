@@ -516,9 +516,9 @@ func TestPendingStoreIsBoundedAndExpires(t *testing.T) {
 	t.Parallel()
 	clk := newClock()
 	p := newPendingStore(clk.Now)
-	first, _ := p.put(testState("first"), "/")
+	first, _ := p.put(testState("first"), "/", false, time.Time{})
 	for i := 0; i < pendingCapacity; i++ {
-		if _, err := p.put(testState("x"), "/"); err != nil {
+		if _, err := p.put(testState("x"), "/", false, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -528,12 +528,12 @@ func TestPendingStoreIsBoundedAndExpires(t *testing.T) {
 	if _, res := p.take(first, "first"); res != takeUnknown {
 		t.Fatal("the oldest entry should have been evicted")
 	}
-	id, _ := p.put(testState("v"), "/r")
+	id, _ := p.put(testState("v"), "/r", false, time.Time{})
 	clk.Advance(pendingTTL + time.Second)
 	if _, res := p.take(id, "v"); res != takeUnknown {
 		t.Fatal("an expired entry must not be taken")
 	}
-	id, _ = p.put(testState("v"), "/r")
+	id, _ = p.put(testState("v"), "/r", false, time.Time{})
 	if e, res := p.take(id, "v"); res != takeOK || e.ret != "/r" {
 		t.Fatal("take")
 	}

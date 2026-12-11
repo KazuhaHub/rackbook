@@ -895,6 +895,18 @@ refused, even of a listed person. Writes use a GitHub App token narrowed to the 
 with `contents: write`; reads keep using `contents: read`. The org is expected to enforce MFA in the
 identity provider: a fresh sign-in is the second factor.
 
+**Fresh sign-in.** Some actions on /infra will need more than a recent session: a *fresh sign-in*, which means the identity
+provider itself asked the person to sign in again within the last 15 minutes, not a silent renewal from its own session. The
+sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=0` to the request, then reads the
+`auth_time` claim of the ID token and refuses the sign-in (`not_fresh`; the session the person already had stays as it is) unless
+that time is recent. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:
+add `auth_time` under *Token configuration* of the app registration; without it every fresh sign-in is refused. Whether a second
+factor is asked again depends on the provider's own policy (for example Conditional Access); `prompt=login` makes it ask for the
+first factor again, nothing more. What counts is whatever the provider counts as an authentication: device single sign-on or a
+passkey may satisfy it without the person typing a password, and `auth_time` is then the time of that authentication. A gate
+that needs a fresh sign-in answers `fresh_signin_required` to a single sign-on session and `fresh_signin_unavailable` to any other
+identity (a local account, a token). Nothing uses the fresh sign-in yet, so this changes nothing today.
+
 #### Editing secrets
 
 With `--sops-age-key-file` the infra administrators also get a **Secrets** page per host
@@ -966,7 +978,13 @@ console in the current language and nothing is committed):
 - every managed host has a `host_vars` file and `secrets/<host>.sops.yaml`;
 - **host_vars are evaluated by Ansible as root on every machine, so**: no key or string value at any depth
   (block scalars included) contains `{{`, `{%` or `{#`, and no top-level key starts with `ansible_`
-  (connection, privilege and interpreter variables);
+  (connection, privilege and interpreter variables), no top-level key starts with `infra_agent_`, `infra_console` or
+  `infra_hub_` (the agent, the remote console and the hub are set in `group_vars`; only `infra_hub_release`, which pins a release, may
+  be set per host; refused as `vars.infra_key`);
+- the same variable checks apply to every variable `inventory/hosts.yml` carries (`all.vars`, the `vars:` of every group at any
+  depth, and every host entry that is a mapping), where what was already committed stays a warning and what an edit adds is refused,
+  a revert included; a host is not added to a group whose `group_vars` set `infra_agent_*` or `infra_console*` variables
+  (`inventory.switch_group`);
 - no anchors, aliases, merge keys (`<<`) or explicit YAML tags in a file Rackbook writes (they would hide
   values from the checks below);
 - each `features.<name>` entry exists in `features/` and its settings fit `feature.yml`: known keys,
@@ -2522,7 +2540,7 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 固定的那一个（签发方、客户端 ID、身份声明 `--infra-oidc-identity-claim` 和租户 `--infra-oidc-tenant` 都来自命令行，不来自台账里可被改动的 `auth.oidc`）；API 令牌、MCP、OAuth 令牌一律 `403`。`--infra-admins`（以及各自独立的 `--infra-auditors`）除了具体身份，还可以再带**最多一个** `group:<id>` 或 `app-role:<值>`：在 Entra 里改这个用户组或应用角色就能增减管理员，不必重新部署；它要求签发方、客户端和租户都已固定，只对 OIDC 浏览器会话有效（令牌、OAuth、MCPHub、本地账号永远不行），用户组或应用角色被截断时视为不匹配；仅靠它得到的权限在登录后 `--infra-claims-absolute`（默认且最长 24 小时，最短 1 小时，只在命令行设置、不读 `rackbook.yml`）失效，需重新登录。代价是：谁能改这个 Entra 用户组或应用角色的分配，谁就能让任何人成为每台主机的 root，所以应使用只有指定负责人能修改的专用用户组，或由指定 Entra 管理员分配的应用角色（详见上文 *Infra administrators by one group or app role*）。
 加上 `--infra-write` 后，管理员还能编辑 host_vars、按 `feature.yml` 生成的功能开关表单和主机分组，并在提交历史里还原某次提交：
 每次保存就是一个直接提交到主分支的提交（作者是登录的人，带 `Edited-by`、`Edited-via`、`Files` 尾注），提交前由
-Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*` 变量，不许有锚点、别名、合并键；group_vars 不可编辑），写入需要最近
+Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*`、`infra_agent_*`、`infra_console*`、`infra_hub_*`（`infra_hub_release` 除外）变量（`vars.infra_key`），`inventory/hosts.yml` 里的 `vars:` 与主机条目同样检查（回退也一样），不能把主机加入 group_vars 设有 `infra_agent_*`/`infra_console*` 的组，不许有锚点、别名、合并键；group_vars 不可编辑），写入需要最近
 `--infra-write-max-age`（默认 12 小时）内登录过。密钥（SOPS）的编辑见 v0.7.4：加上 `--sops-age-key-file`（Rackbook 自己的 age 密钥，镜像里自带固定版本的 `sops` 与 `age`）后，每台主机多一个“密钥”页，只列键名；“查看”单独请求、不缓存、限速并写审计（不含值）；设置、删除各是一次提交；功能里 `secret: true` 的设置写入 `feature_<功能>_<设置>`。状态文件（`--hub-status-file`）超过 3 分钟
 没更新时显示“状态不可用”。详见上面的 *Infrastructure view and editors*。
 

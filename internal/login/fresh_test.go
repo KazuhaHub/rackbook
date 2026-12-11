@@ -1,0 +1,271 @@
+package login
+
+import (
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kazuhahub/rackbook/internal/auth"
+)
+
+// loginFresh is login through /auth/oidc/start?fresh=1.
+func (b *browser) loginFresh(user, ret string) resp {
+	b.t.Helper()
+	start := "/auth/oidc/start?fresh=1"
+	if ret != "" {
+		start += "&return=" + url.QueryEscape(ret)
+	}
+	r1 := b.get(start)
+	if r1.StatusCode != 302 {
+		b.t.Fatalf("start: %d %s", r1.StatusCode, r1.Body)
+	}
+	az, _ := url.Parse(r1.Loc())
+	q := az.Query()
+	q.Set("user", user)
+	az.RawQuery = q.Encode()
+	r2 := b.get(az.String())
+	if r2.StatusCode != 302 {
+		b.t.Fatalf("authorize: %d %s", r2.StatusCode, r2.Body)
+	}
+	return b.get(r2.Loc())
+}
+
+// sessionOf opens the session cookie the browser holds.
+func (e *env) sessionOf(b *browser) session {
+	e.t.Helper()
+	c := b.cookie(SessionCookie)
+	if c == nil {
+		e.t.Fatal("no session cookie")
+	}
+	sess, err := e.svc.codec.open(c.Value)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return sess
+}
+
+// A fresh sign-in asks the provider to prompt for credentials and to time the sign-in; an ordinary one does not.
+func TestFreshStartAsksTheProviderToPrompt(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	b := e.browser()
+	b.login("admin", "")
+	q := e.idp.LastAuthorize()
+	if q == nil || q.Get("prompt") != "" || q.Get("max_age") != "" {
+		t.Fatalf("an ordinary sign-in sends neither: %v", q)
+	}
+	b.loginFresh("admin", "")
+	q = e.idp.LastAuthorize()
+	if q.Get("prompt") != "login" || q.Get("max_age") != "0" || q.Get("code_challenge") == "" || q.Get("state") == "" {
+		t.Fatalf("authorization request of a fresh sign-in: %v", q)
+	}
+	// any other value of the flag is an ordinary sign-in
+	for _, v := range []string{"0", "true", ""} {
+		if r := e.browser().get("/auth/oidc/start?fresh=" + v); r.StatusCode != 302 || strings.Contains(r.Loc(), "prompt=") || strings.Contains(r.Loc(), "max_age=") {
+			t.Fatalf("fresh=%q: %d %s", v, r.StatusCode, r.Loc())
+		}
+	}
+}
+
+func TestFreshSignInNeedsTheProvidersAuthTime(t *testing.T) {
+	t.Parallel()
+	now := func() int64 { return time.Now().Unix() }
+	cases := []struct {
+		name string
+		edit func(c map[string]any)
+		ok   bool
+	}{
+		{"missing", func(c map[string]any) {}, false},
+		{"old", func(c map[string]any) { c["auth_time"] = now() - 3600 }, false},
+		{"just before the attempt, within the skew", func(c map[string]any) { c["auth_time"] = now() - 30 }, true},
+		{"too far ahead", func(c map[string]any) { c["auth_time"] = now() + 600 }, false},
+		{"not a number", func(c map[string]any) { c["auth_time"] = "yesterday" }, false},
+		{"zero", func(c map[string]any) { c["auth_time"] = 0 }, false},
+		{"good", func(c map[string]any) { c["auth_time"] = now() }, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, options{})
+			b := e.browser()
+			if r := b.login("admin", ""); r.StatusCode != 303 {
+				t.Fatalf("first login %d", r.StatusCode)
+			}
+			before := b.cookie(SessionCookie).Value
+			e.idp.Mutate = tc.edit
+			r := b.loginFresh("admin", "/c/devices")
+			if tc.ok {
+				if r.StatusCode != 303 || r.Loc() != "/c/devices" {
+					t.Fatalf("%d %q\n%s", r.StatusCode, r.Loc(), e.logs)
+				}
+				sess := e.sessionOf(b)
+				if sess.Fresh == 0 || sess.Fresh > e.clk.Now().Unix() || e.clk.Now().Unix()-sess.Fresh > 60 {
+					t.Fatalf("fsh = %d, now %d", sess.Fresh, e.clk.Now().Unix())
+				}
+				ev := e.last()
+				if ev.Event != "login" || len(ev.Detail) != 1 || ev.Detail[0] != "fresh" {
+					t.Fatalf("%+v", ev)
+				}
+				return
+			}
+			if r.StatusCode != 303 || !strings.HasPrefix(r.Loc(), "/auth/login?") || !strings.Contains(r.Loc(), "error=not_fresh") || !strings.Contains(r.Loc(), "return=%2Fc%2Fdevices") {
+				t.Fatalf("%d %q", r.StatusCode, r.Loc())
+			}
+			if c := b.cookie(SessionCookie); c == nil || c.Value != before {
+				t.Fatal("the session they had must stay as it is")
+			}
+			if e.sessionOf(b).Fresh != 0 {
+				t.Fatal("no fresh sign-in was made")
+			}
+			evs := e.events()
+			ev := evs[len(evs)-1]
+			if ev.Event != "login_refused" || ev.Reason != "not_fresh" || ev.Identity != "kazuha@kazuha.org" || ev.Method != "oidc" {
+				t.Fatalf("%+v", ev)
+			}
+			logins := 0
+			for _, ev := range evs {
+				if ev.Event == "login" {
+					logins++
+				}
+			}
+			if logins != 1 {
+				t.Fatalf("a refused fresh sign-in must not log in: %d logins", logins)
+			}
+		})
+	}
+}
+
+// An ordinary sign-in after a fresh one issues a session without fsh, even if its token carries auth_time.
+func TestOrdinarySignInAfterAFreshOneIsNotFresh(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	e.idp.Mutate = func(c map[string]any) { c["auth_time"] = time.Now().Unix() }
+	b := e.browser()
+	b.loginFresh("admin", "")
+	sess := e.sessionOf(b)
+	if sess.Fresh == 0 {
+		t.Fatal("fresh sign-in")
+	}
+	// the identity of the session carries it, as the gate reads it
+	if id := identityOf(sess); !auth.FreshSignIn(id, e.clk.Now()) {
+		t.Fatalf("%+v", id)
+	}
+	// activity re-seals the session and keeps it
+	e.clk.Advance(2 * time.Minute)
+	if status, _ := b.meta(); status != 200 {
+		t.Fatalf("meta %d", status)
+	}
+	if got := e.sessionOf(b); got.Fresh != sess.Fresh {
+		t.Fatalf("fsh lost on activity: %d, was %d", got.Fresh, sess.Fresh)
+	}
+	b.login("admin", "")
+	if got := e.sessionOf(b); got.Fresh != 0 {
+		t.Fatalf("an ordinary sign-in must not carry fsh: %+v", got)
+	}
+	if ev := e.last(); ev.Event != "login" || len(ev.Detail) != 0 {
+		t.Fatalf("%+v", ev)
+	}
+	if id := identityOf(e.sessionOf(b)); !id.FreshAt.IsZero() {
+		t.Fatalf("%+v", id)
+	}
+}
+
+// An auth_time a little in the future (clock difference) is kept no later than the server's now.
+func TestFreshAtIsCappedAtNow(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	e.idp.Mutate = func(c map[string]any) { c["auth_time"] = time.Now().Unix() + 30 }
+	b := e.browser()
+	b.loginFresh("admin", "")
+	if sess := e.sessionOf(b); sess.Fresh == 0 || sess.Fresh > e.clk.Now().Unix() {
+		t.Fatalf("fsh %d, now %d", sess.Fresh, e.clk.Now().Unix())
+	}
+}
+
+// The edges of what auth_time may be, against the clock of this server (the attempt began at base) and the token's own issue time.
+func TestFreshSignInAuthTimeBoundaries(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		edit func(c map[string]any, base int64)
+		ok   bool
+	}{
+		{"began-60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base-60 }, true},
+		{"began-61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base-61 }, false},
+		{"now+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+60 }, true},
+		{"now+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+61 }, false},
+		{"issued-at+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-40 }, true},
+		{"issued-at+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-39 }, false},
+		{"float seconds", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)+0.5 }, true},
+		{"old float", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)-3600.5 }, false},
+		{"numeric string", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, strconv.FormatInt(base, 10) }, false},
+		{"null", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, nil }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, options{})
+			b := e.browser()
+			base := e.clk.Now().Unix()
+			e.idp.Mutate = func(c map[string]any) { tc.edit(c, base) }
+			r := b.loginFresh("admin", "")
+			if tc.ok != (r.StatusCode == 303 && r.Loc() == "/") {
+				t.Fatalf("ok=%v: %d %q", tc.ok, r.StatusCode, r.Loc())
+			}
+			if !tc.ok && (!strings.Contains(r.Loc(), "error=not_fresh") || b.cookie(SessionCookie) != nil) {
+				t.Fatalf("%q", r.Loc())
+			}
+			if tc.ok {
+				if s := e.sessionOf(b); s.Fresh == 0 || s.Fresh > base {
+					t.Fatalf("fsh %d, now %d", s.Fresh, base)
+				}
+			}
+		})
+	}
+}
+
+// When the provider answers a fresh sign-in with an error, the pending login is dropped and no session is made.
+func TestFreshSignInIdentityProviderError(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	b := e.browser()
+	r1 := b.get("/auth/oidc/start?fresh=1")
+	if r1.StatusCode != 302 {
+		t.Fatalf("start: %d", r1.StatusCode)
+	}
+	az, _ := url.Parse(r1.Loc())
+	state := az.Query().Get("state")
+	if az.Query().Get("prompt") != "login" {
+		t.Fatalf("%v", az.Query())
+	}
+	bind := b.cookie(LoginCookie).Value
+	if r := b.get("/auth/oidc/callback?error=login_required&state=" + state); r.Loc() != "/auth/login?error=idp_error" {
+		t.Fatalf("%q", r.Loc())
+	}
+	if b.cookie(SessionCookie) != nil {
+		t.Fatal("no session")
+	}
+	b.setCookie(LoginCookie, bind)
+	r2 := b.get(r1.Loc())
+	if r := b.get(r2.Loc()); r.Loc() != "/auth/login?error=expired" || b.cookie(SessionCookie) != nil {
+		t.Fatalf("the dropped login cannot be completed: %q", r.Loc())
+	}
+}
+
+// An authorization URL whose query cannot be parsed fails the start like any other start error.
+func TestFreshAuthURLNeedsAParsableQuery(t *testing.T) {
+	t.Parallel()
+	if _, err := freshAuthURL("https://idp.example/authorize?state=%zz&x=1"); err == nil {
+		t.Fatal("a broken query is refused")
+	}
+	got, err := freshAuthURL("https://idp.example/authorize?state=s&prompt=none&max_age=300")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(got)
+	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" || q.Get("state") != "s" {
+		t.Fatalf("%s", got)
+	}
+}

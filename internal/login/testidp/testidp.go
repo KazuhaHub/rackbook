@@ -48,8 +48,17 @@ type IdP struct {
 	key *rsa.PrivateKey
 	kid string
 
-	mu    sync.Mutex
-	codes map[string]code
+	mu            sync.Mutex
+	codes         map[string]code
+	lastAuthorize url.Values
+}
+
+// LastAuthorize is the query of the newest request that reached /authorize (nil before the first), for tests that check what
+// a client asked for.
+func (p *IdP) LastAuthorize() url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastAuthorize
 }
 
 type code struct {
@@ -110,6 +119,9 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (p *IdP) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	p.mu.Lock()
+	p.lastAuthorize = q
+	p.mu.Unlock()
 	redirect := q.Get("redirect_uri")
 	okRedirect := false
 	for _, u := range p.RedirectURIs {

@@ -60,6 +60,9 @@ type Identity struct {
 	OIDCClaim  string
 	OIDCTenant string
 	OIDCAt     time.Time
+	// FreshAt is when the provider says the person authenticated, for a sign-in that was forced to ask again (the
+	// auth_time of a login started with fresh=1). Zero for an ordinary sign-in. See FreshSignIn.
+	FreshAt time.Time
 
 	// InfraVia is how this person is an infra administrator (InfraVia* constants), set
 	// by the infra gates on the copy of the identity they hand to an edit, so that the
