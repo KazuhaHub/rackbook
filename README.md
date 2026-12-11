@@ -17,9 +17,20 @@ files in a Git repository. It gives you:
   can open with the keyboard, in-place editing of enum / boolean / date cells,
   schema-driven create/edit/delete forms with searchable selects, tags and
   suggestions; see [docs/design.md](docs/design.md) section 6). Every save is a Git commit with the editor's
-  identity, pushed to your repository. The server never holds state of its
-  own.
-- **`rackbook mcp`** — an MCP server so AI agents can read the ledger
+  identity, pushed to your repository. Records live only in Git; what the
+  server keeps for itself (local accounts, the audit log, preferences) is in
+  `--state-dir`.
+  - **Sign-in and roles**: single sign-on through any OIDC provider, and
+    [local accounts](#local-accounts) beside it, with roles by name, group or
+    app role ([Built-in login](#built-in-login-oidc)).
+  - **History**: a hash-chained [audit log](#audit-log), one [Activity](#activity)
+    timeline of commits and sign-ins, and field-level
+    [record history](#record-history-restore-and-deleted-records) with restore.
+  - **AI agents**: MCP at `/mcp`, with write tools for callers that may write,
+    and a built-in OAuth authorization server for MCP clients.
+  - **Infrastructure**: optional [`/infra` pages](#infrastructure-view-and-editors)
+    to view and edit an Ansible + SOPS repository.
+- **`rackbook mcp`** — a local, read-only MCP server over stdio
   (list, get, search, schema, check).
 - **`rackbook export`** — Markdown, `llms.txt` and JSON.
 - **`rackbook list/get/add/set/rm`** — scriptable edits from the terminal.
@@ -28,8 +39,9 @@ Edits touch only the lines of the record that changed: comments, blank lines
 and formatting in your YAML stay exactly as you wrote them, so diffs stay
 reviewable.
 
-The console UI is in Simplified Chinese. Field labels come from the `title`
-of each schema property, so they are whatever language your schemas use.
+The console is in Simplified Chinese, Traditional Chinese and English
+([Console language](#console-language)). Field labels come from the `title`
+of each schema property, with translations next to it if you add them.
 
 ## Quick start
 
@@ -536,8 +548,8 @@ the resources `rackbook://info`, `rackbook://collections`,
 (percent-encode the id), `rackbook://export/markdown` and `rackbook://llms.txt`,
 and the prompts `audit_record`, `prepare_change` and `explain_collection`.
 
-The v0.2 tool names still work, from v0.6.0 until v0.8.0, as deprecated aliases with their old
-arguments and result shapes, and are removed in **v0.8.0**:
+The v0.2 tool names still work, from v0.6.0 until v0.9.0, as deprecated aliases with their old
+arguments and result shapes, and are removed in **v0.9.0**:
 
 | deprecated | use |
 |---|---|
@@ -551,7 +563,7 @@ arguments and result shapes, and are removed in **v0.8.0**:
 | `record_history` | `history_list` |
 | `create_record`, `update_record`, `delete_record` | `records_create`, `records_update` (`hash` is now `expected_hash`), `records_delete` |
 
-Each alias's description starts with `Deprecated: use <new>; removed in v0.8.0`,
+Each alias's description starts with `Deprecated: use <new>; removed in v0.9.0`,
 and `ledger_info.deprecated` lists them. `tools/list` shows the write tools only
 to callers whose role and scopes allow them.
 
@@ -1364,8 +1376,10 @@ invite). There is no e-mail and no "forgot password": a lost factor is an admini
 
 **Re-authentication.** `/auth/local/reauth` is the same one-step form for a person who is signed in; three failures end every
 session of the account. A local account that did not fully authenticate within `auth.local.reauth_window` is answered `403
-reauth_required` when it creates an API token, saves roles or approves an OAuth/MCP client; the console opens the page and comes
-back. (The account administration and settings screens will be gated the same way when they exist.)
+reauth_required` when it creates an API token, saves roles or the sign-in settings, changes its own account or an account in
+**Users**, or approves an OAuth/MCP client; the console opens the page and comes back. A single sign-on session is asked the same,
+at the provider, when it creates an API token, saves roles or the sign-in settings, runs the OIDC test sign-in or changes an
+account in **Users**.
 
 **Revocation.** Disabling, removing or resetting an account (any scope), and `recover`, revoke every API token it created and
 every OAuth/MCP grant it approved. The block is the account store's own revocation list, written in the same audited change and
@@ -1421,7 +1435,7 @@ What the server does around the identity (since piece 3):
   sign-in.
 - **`local:` entries** in `auth.roles` and `auth.auditors` (see [Roles](#roles)), evaluated for a local identity on every path:
   console sessions, API tokens (`created_via: local`) and OAuth grants and access tokens. Disabling an account stops its tokens
-  at once; they come back if it is enabled again (revoking them at disable and reset is piece 7).
+  at once and revokes them, so enabling it again does not bring them back (see **Revocation** above).
 - **The role editor** offers the accounts by name, notes the entries that match nobody, and counts local admins in the
   last-admin rule (see [Editing roles in the console](#editing-roles-in-the-console)).
 - **Audit.** Events carry `target` (the account an administrator or the command line acted on): `account_invited`,
@@ -2333,7 +2347,7 @@ Every breaking release ships migration notes in its release notes.
 
 Release plan (details in `docs/design-v0.2.md`, "Versioning"):
 
-- **v0.5.0**: the modules panel. Merged to `main`, not tagged yet.
+- **v0.5.0**: the modules panel.
 - **v0.6.0**: the built-in authorization server (`docs/oauth-server.md`) and
   the MCP surface (`docs/mcp-surface.md`).
 - **v0.6.1**: record documents. It and GitHub App authentication were
@@ -2352,8 +2366,14 @@ Release plan (details in `docs/design-v0.2.md`, "Versioning"):
 - **v0.7.4**: the secrets editor (decision 25): key names, audited reveal, set and delete of the
   hosts' SOPS values and secret feature settings, with Rackbook's own age key
   (`--sops-age-key-file`); `sops` and `age` in the container image.
-- **v0.8.0**: one record per file storage; the deprecated MCP tool names are
-  removed. Both were planned for v0.7.0 and moved here (owner, 2026-11-20).
+- **v0.7.5**: re-encrypt a host's SOPS file for its `.sops.yaml` recipients with a new data key.
+- **v0.7.6**: the sidebar's collapse button in its header; read-only text of the type editor in the reader's language.
+- **v0.8.0**: tagged but never published: its release failed on macOS and Windows.
+- **v0.8.1**: the v0.8.0 release, with those fixes: the hash-chained audit log, Activity, record history
+  with restore, auditors, roles from the identity provider and the role editor, and local accounts beside
+  single sign-on ([design](docs/design-local-accounts.md)). Its release notes list the upgrade steps.
+- **v0.9.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
+  planned for v0.7.0, then v0.8.0, and moved again when v0.8.0 became the accounts release.
 
 ## Verifying releases
 
@@ -2402,14 +2422,14 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
 
 - `rackbook check`：按 JSON Schema 校验每条记录，并检查配置里声明的跨表规则
   （主键唯一、引用存在、与 inventory 分组一致等），适合放进 CI。
-- `rackbook serve`：中文网页控制台，可搜索、筛选、排序；设备详情页用标签页列出它的内网地址和
+- `rackbook serve`：网页控制台（简体中文、繁体中文、英文），可搜索、筛选、排序；设备详情页用标签页列出它的内网地址和
   服务端口等相关记录（带数量、搜索、分页，适用于所有记录的“通用”条目单独一页）；列表里的枚举、
   布尔、日期、标签单元格可直接修改；新增 / 编辑 / 删除表单按 Schema 校验（可搜索下拉、标签多选、
   已有值提示、端口列表），保存即提交到 Git（作者为编辑者）并推送。
 - `rackbook mcp`：MCP 服务，让 AI 读取台账。工具名统一为 `<族>_<动作>`（`ledger_info`、`collections_list`、
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
   `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
-  `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.8.0 移除。
+  `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.9.0 移除。
 - `rackbook export`：导出 Markdown、`llms.txt`、JSON。
 
 写入时只替换被修改的那一条记录所在的行，注释、空行和原有格式保持不变，Git diff 一目了然。
@@ -2481,3 +2501,34 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*` 变量，不许有锚点、别名、合并键；group_vars 不可编辑），写入需要最近
 `--infra-write-max-age`（默认 12 小时）内登录过。密钥（SOPS）的编辑见 v0.7.4：加上 `--sops-age-key-file`（Rackbook 自己的 age 密钥，镜像里自带固定版本的 `sops` 与 `age`）后，每台主机多一个“密钥”页，只列键名；“查看”单独请求、不缓存、限速并写审计（不含值）；设置、删除各是一次提交；功能里 `secret: true` 的设置写入 `feature_<功能>_<设置>`。状态文件（`--hub-status-file`）超过 3 分钟
 没更新时显示“状态不可用”。详见上面的 *Infrastructure view and editors*。
+
+控制台语言：支持 `zh-CN`、`zh-TW`、`en-US`，在用户菜单（或登录页的语言按钮）切换。登录后的选择按身份保存在
+`<state-dir>/preferences.json`；否则依次用本浏览器的选择、`Accept-Language`、`rackbook.yml` 的 `i18n.default`
+（默认 zh-CN）。数据里存的始终是稳定的英文代码，只有显示文字跟随语言；Schema 的 `title`、`description` 可在
+`i18n` 下附上其他语言的译文。详见上面的 *Console language*。
+
+本地账户（v0.8.1）：与单点登录**并存**，不是替代。每个账户有用户名、密码和必需的第二因子（验证器 App 的
+6 位验证码或通行密钥）。需要 `--auth login`、`--state-dir`、`--base-url` 和会话密钥，外加一个状态密钥：32 字节
+以上的随机值（`openssl rand -base64 32`），与会话密钥不同，放在 `--state-dir` **之外**（`RACKBOOK_STATE_KEY` 或
+`--state-key-file`），用来加密 `<state-dir>/accounts/accounts.enc` 和 `<state-dir>/secrets.enc`。状态目录和密钥要分开
+备份；密钥丢了只能用 `rackbook accounts discard-store` 从头开始。没有状态密钥就没有本地账户，只有单点登录。
+第一个管理员用 `rackbook accounts recover <用户名> --grant-admin` 创建，它会打印一次性设置链接。角色写作
+`auth.roles` 里的 `local:<用户名>`。没有邮件、没有“忘记密码”，丢失的因子由管理员重置。控制台里有“登录与安全”页
+（登录设置、单点登录和 CAPTCHA 的密钥）、“用户 → 本地账号”（邀请、重置、停用、删除）和“我的账户”（改密码、
+验证器应用、通行密钥、会话）。保存角色或登录设置、创建 API 令牌等敏感操作要求最近登录过（`auth.local.reauth_window`，
+默认 10 分钟），单点登录的人回到身份提供方重新登录。详见上面的 *Local accounts* 和
+[docs/design-local-accounts.md](docs/design-local-accounts.md)。
+
+审计日志与活动：给了 `--state-dir` 时，登录、拒绝、`/infra` 操作和 Rackbook 自己推送的每个提交都写进
+`<state-dir>/audit/` 下按月分的文件，每行带上一行的 SHA-256，形成哈希链；`rackbook audit verify` 和服务器启动时
+都会检查有没有被改、被删、乱序或截断。`--audit-addr full|truncate|none`（默认 `truncate`）决定记录多少 IP 地址，
+`--audit-retention-months`（默认 0，全部保留）决定保留几个月，两者都只在命令行设置，台账里改不了。主机上的
+root 能整条重建哈希链；`audit.anchor: daily` 每天往数据仓库的 `.rackbook/audit-anchors` 写一行锚点，让这种重建可以
+被发现。控制台的“活动”页（`/activity`）把台账提交、基础设施提交和审计日志合成一条时间线，可导出 JSONL；管理员可在
+横幅里确认已记录的审计链问题。详见上面的 *Audit log* 与 *Activity*。
+
+记录历史：每条记录的“最近修改”标签页按字段列出每个版本的变化，可以“恢复此版本”（走正常的写入检查，生成一个带
+`Restored-from:` 的提交）；另有“已删除的记录”页。被密钥扫描判定为敏感的值在历史里显示为“（已隐藏）”。详见上面的
+*Record history, restore and deleted records*。
+
+版本与兼容性、各版本内容和发布签名的验证方法见上面的 *Versioning and compatibility* 与 *Verifying releases*。
