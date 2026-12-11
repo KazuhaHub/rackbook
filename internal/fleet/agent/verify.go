@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -14,8 +16,8 @@ import (
 	"filippo.io/age"
 	"github.com/sigstore/sigstore-go/pkg/root"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 )
 
 // RejectError is a bundle that fails a check (signature, hash, format): the cycle result is "rejected".

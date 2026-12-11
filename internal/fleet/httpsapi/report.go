@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -9,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 // Limits of a report. The whole request body is capped at MaxBody as well.

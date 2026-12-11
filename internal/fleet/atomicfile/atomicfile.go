@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package atomicfile writes files so that readers never see a partial one.
 package atomicfile
 

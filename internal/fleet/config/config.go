@@ -1,3 +1,5 @@
+//go:build linux
+
 package config
 
 import (
@@ -15,10 +17,10 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
 )
 
 // repoName is the only repository the hub mirrors (and builds the bundle from).

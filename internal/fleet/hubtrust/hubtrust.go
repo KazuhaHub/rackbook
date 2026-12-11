@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package hubtrust is how an agent decides whether to trust a hub's TLS certificate.
 //
 // The agent is configured with the pin of the hub identity key (`sha256//<base64>`, printed by `infra-hub key init`

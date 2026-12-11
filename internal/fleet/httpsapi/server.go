@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -16,10 +18,10 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/state"
-	"github.com/KazuhaHub/infra-hub/internal/version"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 // APIVersion is carried by every document.

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command refresh downloads the public-good Sigstore trusted root through TUF (starting from the root.json that
 // sigstore-go embeds, so every file is checked against the Sigstore root of trust) and writes it where the agent
 // embeds it. It is run by hand when a release refreshes the root:

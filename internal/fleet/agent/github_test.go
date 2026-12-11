@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -8,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 // githubAgent is an agent whose hubs are all down (or the given ones) and whose GitHub repository is the world's

@@ -1,3 +1,5 @@
+//go:build linux
+
 package iplists
 
 import (
@@ -9,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // Change history of the IP lists: one JSON line per event in <iplist_dir>/history/<list>.jsonl, newest last. It records

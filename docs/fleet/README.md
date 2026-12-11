@@ -1,5 +1,9 @@
 # infra-hub
 
+> The hub and the agent now live in this repository (they came from KazuhaHub/infra-hub at v0.15.0, with
+> their history). This is their README as it was there; the plan for the move is in
+> [../design-fleet-merge.md](../design-fleet-merge.md).
+
 A small hub and agent for managing a fleet of machines without SSH: signed configuration bundles, age-encrypted
 secrets and certificates, and a plain IP-plus-HTTPS network.
 
@@ -8,10 +12,10 @@ One repository holds both programs and they are released together under one vers
 | Program | What it is | Status |
 | --- | --- | --- |
 | `cmd/infra-hub` | The server. Mirrors the configuration repository, issues certificates, collects IP lists, receives reports. | Works. Serves its agents over HTTPS only: bundle, certificates, IP lists, challenge and report. The SSH server was removed in v0.10.0. |
-| `cmd/infra-agent` | The per-machine agent. Fetches the signed config bundle, verifies it, applies it with ansible, reports back. | v1 works ([docs/agent.md](docs/agent.md)), with the install script (`GET /install`) and the kick; no self-update yet. Run it in verify mode beside infra-pull first. |
+| `cmd/infra-agent` | The per-machine agent. Fetches the signed config bundle, verifies it, applies it with ansible, reports back. | v1 works ([docs/agent.md](agent.md)), with the install script (`GET /install`) and the kick; no self-update yet. Run it in verify mode beside infra-pull first. |
 
 The design (no SSH, age keys, challenge-response, signed bundles) is written down in
-[docs/design.md](docs/design.md). Logging, CLI and JSON conventions shared with Rackbook are in [docs/conventions.md](docs/conventions.md). The hub side (phase 1, 3a) and the agent's bundle path (phase 2) are done.
+[docs/design.md](design.md). Logging, CLI and JSON conventions shared with Rackbook are in [docs/conventions.md](conventions.md). The hub side (phase 1, 3a) and the agent's bundle path (phase 2) are done.
 
 This is the code only. Your data (inventory, templates, roles, secrets) stays in your own private repository.
 
@@ -29,8 +33,8 @@ infra-agent version
 ```
 
 Configuration is one env file (`/etc/infra/agent.env`): `INFRA_AGENT_TOKEN` and `INFRA_AGENT_HOST` are required;
-`INFRA_AGENT_MODE` is `verify` (default: never runs ansible) or `apply`. Everything is in [docs/agent.md](docs/agent.md),
-with an example systemd unit in [docs/infra-agent.service](docs/infra-agent.service).
+`INFRA_AGENT_MODE` is `verify` (default: never runs ansible) or `apply`. Everything is in [docs/agent.md](agent.md),
+with an example systemd unit in [docs/infra-agent.service](infra-agent.service).
 
 ## What the hub does today
 
@@ -72,15 +76,15 @@ mirror has not fetched yet).
 
 `status` also shows the config bundle the hub serves (commit and time, or why none).
 
-`status -o json` prints the document described in [docs/conventions.md](docs/conventions.md): `"apiVersion": "v1"`,
+`status -o json` prints the document described in [docs/conventions.md](conventions.md): `"apiVersion": "v1"`,
 lower camelCase keys, RFC 3339 UTC times, durations as `...Seconds`, hosts, certificates, providers and lists as arrays
 sorted by name.
 
 - **HTTPS for agents.** `https.listen` is required (it is the hub's only listener). The hub serves `GET /v1/healthz`, `POST /v1/challenge`,
   `POST /v1/report`, `GET /v1/wait/<host>` (long poll: answers when the bundle changed), `GET /install` (the agent install script), `GET /v1/bundle/<host>` (the age-encrypted config bundle, format in
-  [docs/bundle.md](docs/bundle.md)), `GET /v1/cert/<host>/<name>` (the owner's certificate and key, age-encrypted to the
+  [docs/bundle.md](bundle.md)), `GET /v1/cert/<host>/<name>` (the owner's certificate and key, age-encrypted to the
   host) and `GET /v1/iplist/<name>` (public JSON, `ETag`/`304`; `HEAD` works) over TLS 1.3, using a self-signed certificate built from the hub identity key, which agents pin
-  (see [docs/hub-key.md](docs/hub-key.md)). A host proves it holds its age key by decrypting a single-use nonce; its
+  (see [docs/hub-key.md](hub-key.md)). A host proves it holds its age key by decrypting a single-use nonce; its
   latest report shows up in `status -o json` under `hosts[].report`, whose `receivedAt` is the time the hub last heard
   from the host. If the identity key cannot be used the hub exits with an error rather than idle.
 
@@ -208,7 +212,7 @@ testdata/            public IP-range fixtures used by the tests
   person accepts it; the last good list keeps being served meanwhile.
 - There is no SSH server: every machine holds only its age key, authenticates to the hub with an age-based
   challenge-response and receives age-encrypted, signed bundles. A future step lets a machine generate its own
-  certificate private key so the hub never holds one. See [docs/design.md](docs/design.md).
+  certificate private key so the hub never holds one. See [docs/design.md](design.md).
 
 Report vulnerabilities privately through GitHub's "Report a vulnerability" on this repository.
 
@@ -225,4 +229,4 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](../../LICENSE).

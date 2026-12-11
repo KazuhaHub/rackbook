@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package githubapp mints GitHub App installation access tokens. An RS256 app
 // JWT (valid a few minutes) is exchanged for a short-lived installation token
 // that is narrowed, per request, to one repository and contents: read. Tokens live in memory only, are refreshed shortly before they

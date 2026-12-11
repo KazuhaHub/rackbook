@@ -1,3 +1,5 @@
+//go:build linux
+
 package sigstorever
 
 import (
@@ -14,7 +16,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // Where the trusted root came from.

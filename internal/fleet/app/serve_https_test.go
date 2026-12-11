@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -14,9 +16,9 @@ import (
 	"filippo.io/age"
 	"net"
 
-	"github.com/KazuhaHub/infra-hub/internal/config"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/config"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 )
 
 // The hub is its HTTPS server. The config here is one written for v0.9.0 (SSH keys and all): the SSH keys are

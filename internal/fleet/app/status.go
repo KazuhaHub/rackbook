@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -11,12 +13,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/config"
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
-	"github.com/KazuhaHub/infra-hub/internal/report"
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/config"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/report"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 func (c *cli) newStatus() *cobra.Command {

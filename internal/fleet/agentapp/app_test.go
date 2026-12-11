@@ -1,3 +1,5 @@
+//go:build linux
+
 package agentapp
 
 import (
@@ -12,10 +14,10 @@ import (
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 
-	"github.com/KazuhaHub/infra-hub/internal/agent"
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/agent"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 )
 
 // runAgent runs the command line with an empty environment apart from env.

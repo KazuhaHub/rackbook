@@ -1,3 +1,5 @@
+//go:build linux
+
 package gitmirror_test
 
 import (
@@ -5,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 func TestMirrorCarriesOnlyMainAndAttestation(t *testing.T) {

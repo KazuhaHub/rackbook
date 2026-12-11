@@ -1,3 +1,5 @@
+//go:build linux
+
 package certs
 
 import (
@@ -15,13 +17,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
 	"github.com/go-acme/lego/v4/registration"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // LetsEncryptProduction is the default ACME directory. Tests and staging set acme_directory in the config.

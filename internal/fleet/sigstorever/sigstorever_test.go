@@ -1,3 +1,5 @@
+//go:build linux
+
 package sigstorever_test
 
 import (
@@ -5,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever/sigstoretest"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever/sigstoretest"
 )
 
 var statement = []byte("infra-bundle v1\nrepo KazuhaHub/infra\n")

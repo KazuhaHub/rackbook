@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package githubapptest is a fake GitHub for tests: a REST API that issues
 // installation tokens to a verified app JWT, and a smart-HTTP git server (git
 // http-backend) that accepts only a currently valid token for the repository
@@ -25,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 // Issued is one token the API handed out.

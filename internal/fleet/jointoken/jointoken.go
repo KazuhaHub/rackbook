@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package jointoken is the one-line token that an agent install takes: `ih1.` followed by the unpadded base64url of
 // the compact JSON {"v":1,"pins":["sha256//..."],"hubs":["https://host:port",...]}.
 //
@@ -18,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
 )
 
 const (

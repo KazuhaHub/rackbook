@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -7,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
-	"github.com/KazuhaHub/infra-hub/internal/report"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/report"
 )
 
 func (c *cli) newIPList() *cobra.Command {

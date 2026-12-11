@@ -1,29 +1,27 @@
+//go:build linux
+
 package httpsapi
 
 import (
 	"bytes"
 	"encoding/json"
-	"encoding/pem"
 	"io"
-	"math/big"
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
 
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 var t0 = time.Date(2026, 11, 19, 8, 0, 0, 0, time.UTC)
 
 // memStore is a ReportStore over a real State file.
 type memStore struct {
-	mu sync.Mutex
 	st *state.State
 }
 
@@ -42,13 +40,11 @@ func (m *memStore) Flush() error                           { return m.st.Flush()
 
 // testHub is a Server with a controllable clock and two hosts, h1 and h2, each with an age identity.
 type testHub struct {
-	s      *Server
-	ids    map[string]*age.X25519Identity
-	now    time.Time
-	store  *memStore
-	state  string
-	client *http.Client
-	base   string
+	s     *Server
+	ids   map[string]*age.X25519Identity
+	now   time.Time
+	store *memStore
+	state string
 }
 
 func newHub(t *testing.T) *testHub {
@@ -140,10 +136,4 @@ func decryptWith(id *age.X25519Identity, armored string) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(r)
-}
-
-func bigOne() *big.Int { return big.NewInt(1) }
-
-func pemCert(der []byte) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }

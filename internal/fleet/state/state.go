@@ -1,3 +1,5 @@
+//go:build linux
+
 package state
 
 import (
@@ -7,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // HostReport is the latest report an agent sent; the fields are those of the API and of `status -o json`.

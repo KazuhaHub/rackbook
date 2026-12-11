@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -5,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 // newCheckConfig loads the config the way serve does and reads the state file, and starts nothing. It does not

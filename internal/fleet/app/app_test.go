@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -11,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/config"
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/version"
 	legolog "github.com/go-acme/lego/v4/log"
+	"github.com/kazuhahub/rackbook/internal/fleet/config"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 // hubDir is a config file and the state it points at.

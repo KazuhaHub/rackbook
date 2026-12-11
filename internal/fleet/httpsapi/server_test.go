@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -8,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/state"
-	"github.com/KazuhaHub/infra-hub/internal/version"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 func TestHealthz(t *testing.T) {

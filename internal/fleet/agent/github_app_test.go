@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -7,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp/githubapptest"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp/githubapptest"
 )
 
 func TestGitHubFallbackWithApp(t *testing.T) {

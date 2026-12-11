@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -6,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
 )
 
 type fakeLists struct {
@@ -93,7 +95,7 @@ func TestIPListErrors(t *testing.T) {
 	h, f := listHub(t)
 	for _, path := range []string{"/v1/iplist/nope", "/v1/iplist/", "/v1/iplist/CDN", "/v1/iplist/cdn/x", "/v1/iplist/" + strings.Repeat("a", 65), "/v1/iplist/..%2f"} {
 		r := h.get(t, "192.0.2.1:1", "GET", path, nil)
-		if r.code != 404 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "not_found" {
+		if r.code != 404 || errCodeOf(t, bundleResp(r)) != "not_found" {
 			t.Errorf("%s: %d %s", path, r.code, r.body)
 		}
 	}
@@ -102,7 +104,7 @@ func TestIPListErrors(t *testing.T) {
 	}
 	f.err = errors.New("provider cdn: never delivered")
 	r := h.get(t, "192.0.2.1:1", "GET", "/v1/iplist/cdn", nil)
-	if r.code != 503 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "not_serving" || strings.Contains(string(r.body), "provider") {
+	if r.code != 503 || errCodeOf(t, bundleResp(r)) != "not_serving" || strings.Contains(string(r.body), "provider") {
 		t.Errorf("not serving: %d %s", r.code, r.body)
 	}
 	for _, m := range []string{"POST", "PUT", "DELETE"} {
@@ -124,7 +126,7 @@ func TestIPListRateLimit(t *testing.T) {
 		}
 	}
 	r := h.get(t, "192.0.2.9:1", "GET", "/v1/iplist/cdn", nil)
-	if r.code != 429 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "rate_limited" {
+	if r.code != 429 || errCodeOf(t, bundleResp(r)) != "rate_limited" {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if r := h.get(t, "192.0.2.10:1", "GET", "/v1/iplist/cdn", nil); r.code != 200 {

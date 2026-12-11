@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -6,9 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
 )
 
 func checkOutput(cmd *cobra.Command) (asJSON bool, err error) {

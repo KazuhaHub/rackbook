@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -10,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
 )
 
 func TestMain(m *testing.M) {

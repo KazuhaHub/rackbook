@@ -1,6 +1,8 @@
+//go:build linux
+
 package report
 
-import "github.com/KazuhaHub/infra-hub/internal/iplists"
+import "github.com/kazuhahub/rackbook/internal/fleet/iplists"
 
 // HistoryEntry is one change of a list (see iplists.HistoryEntry for the stored form).
 type HistoryEntry struct {

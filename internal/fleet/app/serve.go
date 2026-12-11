@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -14,16 +16,16 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/config"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
-	"github.com/KazuhaHub/infra-hub/internal/httpsapi"
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/state"
-	"github.com/KazuhaHub/infra-hub/internal/version"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/config"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/httpsapi"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 func (c *cli) newServe() *cobra.Command {

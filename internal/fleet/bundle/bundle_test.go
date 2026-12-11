@@ -1,3 +1,5 @@
+//go:build linux
+
 package bundle
 
 import (
@@ -12,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 const (

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package agent is the engine of infra-agent: the configuration, one cycle (fetch, verify, extract, apply, report),
 // the state kept between cycles and the lock that keeps two agents apart. The command line is in internal/agentapp.
 package agent
@@ -14,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 )
 
 // EnvPrefix is the prefix of every setting and of every flag's environment variable.

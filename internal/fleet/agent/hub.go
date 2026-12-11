@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -18,9 +20,9 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/armor"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 )
 
 // Limits of what the agent asks of a hub.

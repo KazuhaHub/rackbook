@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package logx builds the program's slog logger (stderr, text or JSON) and keeps secrets out of it.
 //
 // The rule is that code never passes a secret to the logger. logx is the second line of defence: values registered

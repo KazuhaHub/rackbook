@@ -1,3 +1,5 @@
+//go:build linux
+
 package bundle
 
 import (
@@ -13,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
 )
 
 // AttestationRef is the branch the files are read from.

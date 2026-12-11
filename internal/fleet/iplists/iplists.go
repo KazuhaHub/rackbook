@@ -1,3 +1,5 @@
+//go:build linux
+
 package iplists
 
 import (
@@ -18,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // IP lists on the hub. A provider is a named source (URL, format) that the hub downloads every few hours; a list is

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package hubkey is the hub identity key: one ECDSA P-256 key shared by every hub, whose public-key pin is all an agent
 // needs to trust a hub. The hub builds a self-signed certificate from it in memory at every start; there are no
 // certificate files and nothing to renew.
@@ -22,7 +24,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
 )
 
 // NotAfter is the end of every hub certificate: 9999-12-31T23:59:59Z, which RFC 5280 (4.1.2.5) defines as "no

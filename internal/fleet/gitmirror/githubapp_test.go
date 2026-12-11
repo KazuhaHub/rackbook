@@ -1,3 +1,5 @@
+//go:build linux
+
 package gitmirror_test
 
 import (
@@ -12,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp/githubapptest"
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp/githubapptest"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 type ghWorld struct {

@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -9,7 +11,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
 )
 
 // notFoundCert is the one answer for every request for a certificate that is not the caller's to ask for: an unknown

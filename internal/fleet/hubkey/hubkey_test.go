@@ -1,3 +1,5 @@
+//go:build linux
+
 package hubkey
 
 import (
@@ -15,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
 )
 
 func TestWriteNewRefusesToOverwriteAndReadRoundTrips(t *testing.T) {

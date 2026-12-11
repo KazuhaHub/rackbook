@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -7,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
 )
 
 func TestKeyInitAndPin(t *testing.T) {

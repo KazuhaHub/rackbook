@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -79,12 +81,12 @@ func TestInstallHoldsNoSecretAndNoHubDetails(t *testing.T) {
 
 // The unit the script writes is the documented one, apart from the path of the binary.
 func TestInstallEmbedsTheDocumentedUnit(t *testing.T) {
-	unit, err := os.ReadFile("../../docs/infra-agent.service")
+	unit, err := os.ReadFile("../../../docs/fleet/infra-agent.service")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Contains(installScript, append([]byte("<<'UNIT'\n"), unit...)) {
-		t.Error("the unit in install.sh differs from docs/infra-agent.service; copy it in again")
+		t.Error("the unit in install.sh differs from docs/fleet/infra-agent.service; copy it in again")
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build linux
+
 package githubapp_test
 
 import (
@@ -8,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp/githubapptest"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp/githubapptest"
 )
 
 func TestParseRepo(t *testing.T) {

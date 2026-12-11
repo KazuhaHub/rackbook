@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -8,7 +10,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
 )
 
 // Runner serves HTTPS with a self-signed certificate that it builds in memory from the hub identity key.

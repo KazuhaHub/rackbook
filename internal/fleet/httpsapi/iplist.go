@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -11,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
 )
 
 // IPListProvider is what GET /v1/iplist/<name> needs; *iplists.IPManager is one.

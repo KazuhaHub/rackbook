@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -19,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
 )
 
 func TestReplayOfTheAppliedBundleAfterAFailedApplyIsNotReapplied(t *testing.T) {
@@ -556,7 +558,7 @@ func TestAHubWithNothingNewDoesNotEndTheSearch(t *testing.T) {
 			rw.WriteHeader(http.StatusNotModified)
 			return
 		}
-		http.Error(rw, "no", 503)
+		http.Error(rw, "no", http.StatusServiceUnavailable)
 	})
 	first, _ := newAgentURLs(t, w, ModeVerify, []string{live.URL}, []string{live.Pin})
 	if o := cycle(t, first); o.Result != ResultVerified {

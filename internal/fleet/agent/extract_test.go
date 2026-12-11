@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -12,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 )
 
 var hex64 = regexp.MustCompile(`[0-9a-f]{64}`)

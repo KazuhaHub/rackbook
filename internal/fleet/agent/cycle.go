@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -19,9 +21,9 @@ import (
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 )
 
 // Results of a cycle (and of its report).

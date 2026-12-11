@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package agenttest is the test bench of infra-agent: a throwaway Sigstore, an infra repository whose commits are
 // turned into bundles as the CI of KazuhaHub/infra does it (git archive, a statement, a Sigstore signature), a
 // git mirror holding main-attestation, real hub servers (internal/httpsapi over TLS 1.3 with a pinned identity key),
@@ -24,14 +26,14 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/httpsapi"
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/jointoken"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever/sigstoretest"
-	"github.com/KazuhaHub/infra-hub/internal/state"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/httpsapi"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever/sigstoretest"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 // Host is the host name of the test machine.

@@ -1,3 +1,5 @@
+//go:build linux
+
 package iplists
 
 import (
@@ -20,7 +22,7 @@ import (
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "iplists", name))
+	b, err := os.ReadFile(filepath.Join("..", "testdata", "iplists", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +540,7 @@ func TestRunOnceRefreshesOnlyDueProviders(t *testing.T) {
 
 func TestRedirectToPlainHTTPIsRefused(t *testing.T) {
 	plain := newFakeProvider(t, ranges(5)...)
-	redir := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.srv.URL, 302) }))
+	redir := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, plain.srv.URL, http.StatusFound) }))
 	defer redir.Close()
 	m := &IPManager{}
 	c := m.client()
@@ -613,7 +615,7 @@ func TestGoldenReplyForTheCloudflareFixture(t *testing.T) {
 	}
 	line, _ := json.Marshal(IPListPayload{Name: "cloudflare", Version: ListVersion(cidrs), Generated: "2026-11-18T12:00:00Z", CIDRs: cidrs, Warnings: []string{}})
 	line = append(line, '\n')
-	path := filepath.Join("..", "..", "testdata", "iplists", "reply-cloudflare.json")
+	path := filepath.Join("..", "testdata", "iplists", "reply-cloudflare.json")
 	if os.Getenv("UPDATE_GOLDEN") != "" {
 		os.WriteFile(path, line, 0o644)
 	}

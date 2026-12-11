@@ -1,3 +1,5 @@
+//go:build linux
+
 package agentapp
 
 import (
@@ -8,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/KazuhaHub/infra-hub/internal/agent"
-	"github.com/KazuhaHub/infra-hub/internal/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/agent"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
 )
 
 func (c *cli) newCert() *cobra.Command {

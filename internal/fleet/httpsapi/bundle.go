@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -14,7 +16,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
 )
 
 // maxCacheBytes bounds what is kept in memory for the current tip: the plain archive plus the encrypted copies.

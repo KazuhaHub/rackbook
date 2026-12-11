@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package sigstorever verifies the keyless Sigstore signature of the bundle statement (docs/bundle.md, "bundle.sigstore.json"):
 // a Sigstore bundle made by cosign in the GitHub Actions workflow of the infra repository, checked offline against a
 // public-good trusted root that is embedded in the binary (trusted_root.json; docs/agent.md says how a release refreshes it).

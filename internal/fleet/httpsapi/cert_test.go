@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -11,7 +13,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
 )
 
 // fakeCerts is a CertSource over fixed data.
@@ -99,7 +101,7 @@ func TestCertRefusalsAreIdentical(t *testing.T) {
 		"/v1/cert/h1/a.example.org/x",        // too deep
 	} {
 		r := h.get(t, "192.0.2.1:1", "GET", path, nil)
-		if r.code != 404 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "not_found" {
+		if r.code != 404 || errCodeOf(t, bundleResp(r)) != "not_found" {
 			t.Fatalf("%s: %d %s", path, r.code, r.body)
 		}
 		if i == 0 {
@@ -114,7 +116,7 @@ func TestCertNotServing(t *testing.T) {
 	h, f := certHub(t)
 	f.err = errors.New("certificate has less than 7 days left")
 	r := h.get(t, "192.0.2.1:1", "GET", "/v1/cert/h1/a.example.org", nil)
-	if r.code != 503 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "not_serving" {
+	if r.code != 503 || errCodeOf(t, bundleResp(r)) != "not_serving" {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if strings.Contains(string(r.body), "7 days") {
@@ -143,7 +145,7 @@ func TestCertRateLimitAndMethods(t *testing.T) {
 		}
 	}
 	r := h.get(t, "192.0.2.9:1", "GET", "/v1/cert/h1/a.example.org", nil)
-	if r.code != 429 || errCodeOf(t, bundleResp{r.code, r.header, r.body}) != "rate_limited" {
+	if r.code != 429 || errCodeOf(t, bundleResp(r)) != "rate_limited" {
 		t.Fatalf("%d %s", r.code, r.body)
 	}
 	if r := h.get(t, "192.0.2.10:1", "GET", "/v1/cert/h1/a.example.org", nil); r.code != 200 {

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package testutil holds helpers shared by the tests: git repositories.
 package testutil
 
@@ -8,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
 )
 
 // NeedTool skips the test when a tool is not installed.

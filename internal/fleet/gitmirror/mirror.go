@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package gitmirror keeps the read-only bare copy of the upstream repository.
 package gitmirror
 
@@ -14,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
 )
 
 // mirrorRefspecs are the only refs the mirror carries.

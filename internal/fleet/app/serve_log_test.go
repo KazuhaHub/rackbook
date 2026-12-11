@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -27,12 +29,12 @@ import (
 	"filippo.io/age"
 	legolog "github.com/go-acme/lego/v4/log"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/config"
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/config"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 // syncBuffer is a log destination that the hub's goroutines and the test can use together.

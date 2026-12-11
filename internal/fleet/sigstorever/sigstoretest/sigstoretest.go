@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package sigstoretest makes Sigstore bundles for tests with a throwaway Sigstore (a certificate authority, a
 // transparency log and a timestamp authority that exist only in memory), the way cosign sign-blob --bundle makes them
 // with the public-good one. Its trusted material goes where the embedded trusted root would.
@@ -18,7 +20,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/tlog"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 )
 
 // Fake is one throwaway Sigstore.

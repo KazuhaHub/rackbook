@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -15,10 +17,10 @@ import (
 
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever/sigstoretest"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever/sigstoretest"
 )
 
 // sigAgent is an agent whose trusted root is the world's throwaway Sigstore.

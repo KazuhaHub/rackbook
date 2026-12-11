@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command infra-hub is the hub: it mirrors the config repository and serves the signed config bundle, certificates and
 // IP lists to its agents over HTTPS. See README.md and docs/design.md.
 //
@@ -12,7 +14,7 @@ package main
 import (
 	"os"
 
-	"github.com/KazuhaHub/infra-hub/internal/app"
+	"github.com/kazuhahub/rackbook/internal/fleet/app"
 )
 
 func main() { os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr)) }

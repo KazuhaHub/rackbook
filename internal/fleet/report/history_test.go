@@ -1,9 +1,11 @@
+//go:build linux
+
 package report
 
 import (
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
 )
 
 func TestHistoryGolden(t *testing.T) {

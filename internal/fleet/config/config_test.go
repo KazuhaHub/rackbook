@@ -1,3 +1,5 @@
+//go:build linux
+
 package config
 
 import (
@@ -10,7 +12,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
 )
 
 // sshKeyLine is a public key line as old configs carry it; it is ignored now, never parsed.

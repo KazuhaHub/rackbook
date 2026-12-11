@@ -344,7 +344,7 @@ minutes before it expires, and gives it to git through `GIT_CONFIG_*` in the env
 github.com, `http.followRedirects=false`; only https is allowed). It never appears in a command line, the URL, the
 repository config or the log, and git runs with a clean environment. The retry (delete `github.git` and fetch again) and
 every check after the fetch are the same. Without the App settings nothing changes: ssh with the deploy key. How to create
-the App: [README](../README.md#github-app-optional-githubapp).
+the App: [README](README.md#github-app-optional-githubapp).
 
 `check-config` prints the fallback settings (or `github fallback: off`) and checks that the key and the known_hosts file
 can be read (with the App: that the App key can be read and parsed).

@@ -1,3 +1,5 @@
+//go:build linux
+
 package httpsapi
 
 import (
@@ -16,9 +18,9 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 func statementFor(c string, tm int64) string {
@@ -391,8 +393,6 @@ func TestBundleBadTimeIsNoBundle(t *testing.T) {
 }
 
 const sigstoreFile = `{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","fake":true}`
-
-func withSigstore(n int) map[string]string { return goodFiles(n) }
 
 func fmtHdr(n int) map[string]string { return map[string]string{FormatHeader: fmt.Sprint(n)} }
 

@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -16,10 +18,10 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/hubkey"
-	"github.com/KazuhaHub/infra-hub/internal/hubtrust"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubkey"
+	"github.com/kazuhahub/rackbook/internal/fleet/hubtrust"
 )
 
 type clock struct{ t time.Time }
@@ -497,7 +499,7 @@ func TestReportFallsBackToAnotherHub(t *testing.T) {
 		var body bytes.Buffer
 		notMod, err := h.Bundle(r.Context(), agenttest.Host, "", 3, func(r io.Reader) error { _, err := io.Copy(&body, r); return err })
 		if err != nil || notMod {
-			http.Error(rw, "x", 502)
+			http.Error(rw, "x", http.StatusBadGateway)
 			return
 		}
 		rw.Write(body.Bytes())

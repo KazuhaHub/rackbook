@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -7,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/testutil"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/testutil"
 )
 
 // attestationMirror makes the hub's repo a bare clone whose main-attestation branch holds files.

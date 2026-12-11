@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package agentapp is the command line of cmd/infra-agent: the cobra commands around internal/agent.
 package agentapp
 
@@ -20,10 +22,10 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/KazuhaHub/infra-hub/internal/agent"
-	"github.com/KazuhaHub/infra-hub/internal/logx"
-	"github.com/KazuhaHub/infra-hub/internal/sigstorever"
-	"github.com/KazuhaHub/infra-hub/internal/version"
+	"github.com/kazuhahub/rackbook/internal/fleet/agent"
+	"github.com/kazuhahub/rackbook/internal/fleet/logx"
+	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
+	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 // Exit codes (docs/conventions.md); there are no others.

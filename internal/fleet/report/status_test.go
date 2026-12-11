@@ -1,3 +1,5 @@
+//go:build linux
+
 package report
 
 import (
@@ -10,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")

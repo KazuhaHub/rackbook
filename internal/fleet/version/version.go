@@ -1,5 +1,7 @@
+//go:build linux
+
 // Package version holds the build identity of the programs. The release workflow sets the variables with
-// -ldflags "-X github.com/KazuhaHub/infra-hub/internal/version.Version=0.2.0 ...".
+// -ldflags "-X github.com/kazuhahub/rackbook/internal/fleet/version.Version=0.2.0 ...".
 package version
 
 import "fmt"

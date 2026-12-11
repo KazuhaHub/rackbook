@@ -1,3 +1,5 @@
+//go:build linux
+
 package app
 
 import (
@@ -6,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 func TestStatusShowsTheReport(t *testing.T) {

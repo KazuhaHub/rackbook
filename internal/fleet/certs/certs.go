@@ -1,3 +1,5 @@
+//go:build linux
+
 package certs
 
 import (
@@ -17,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // Certificate lifecycle on the hub. The names come only from the config (rendered from the inventory);

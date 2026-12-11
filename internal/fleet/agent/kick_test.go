@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -9,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
 )
 
 const kickCommit = "0123456789abcdef0123456789abcdef01234567"

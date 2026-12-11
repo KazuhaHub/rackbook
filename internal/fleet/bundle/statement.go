@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package bundle is the config bundle contract (docs/bundle.md): the strict parser of the signed statement, the
 // reader that takes the three files from the mirror's main-attestation branch, and the archive the hub encrypts to
 // a host. The agent reuses ParseStatement and the member names.

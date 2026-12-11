@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -6,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/agenttest"
+	"github.com/kazuhahub/rackbook/internal/fleet/agenttest"
 )
 
 // A hub that says "changed" forever, for the commit whose apply keeps failing, must not make ansible run back to back:

@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -13,7 +15,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/KazuhaHub/infra-hub/internal/atomicfile"
+	"github.com/kazuhahub/rackbook/internal/fleet/atomicfile"
 )
 
 // Identity is the host's age identity (or identities, if the file holds several).

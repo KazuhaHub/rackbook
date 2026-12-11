@@ -1,3 +1,5 @@
+//go:build linux
+
 package agent
 
 import (
@@ -13,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/bundle"
-	"github.com/KazuhaHub/infra-hub/internal/githubapp"
-	"github.com/KazuhaHub/infra-hub/internal/gitmirror"
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
+	"github.com/kazuhahub/rackbook/internal/fleet/githubapp"
+	"github.com/kazuhahub/rackbook/internal/fleet/gitmirror"
 )
 
 // GitHubSource is the name of the GitHub fallback where a hub's URL would be (Outcome.Hub, the state's last hub).

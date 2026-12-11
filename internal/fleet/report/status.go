@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package report builds the JSON documents the hub prints: `infra-hub status -o json` and `infra-hub iplist history`.
 //
 // The documents follow docs/conventions.md: apiVersion "v1", lower camelCase names, RFC 3339 UTC times, durations
@@ -8,9 +10,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/KazuhaHub/infra-hub/internal/certs"
-	"github.com/KazuhaHub/infra-hub/internal/iplists"
-	"github.com/KazuhaHub/infra-hub/internal/state"
+	"github.com/kazuhahub/rackbook/internal/fleet/certs"
+	"github.com/kazuhahub/rackbook/internal/fleet/iplists"
+	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
 
 // APIVersion is carried by every top-level document.
