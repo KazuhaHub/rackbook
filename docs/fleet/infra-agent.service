@@ -15,9 +15,6 @@ Restart=always
 RestartSec=30
 # On stop systemd sends SIGTERM to the agent only (KillMode=mixed). The agent then sends SIGTERM to ansible's process
 # group and SIGKILL to it after 30 s; the 60 s here leave room for that, and only then does systemd kill what is left.
-# The remote console runs beside it: an upgrade or repair started from it gets SIGTERM at once, SIGKILL after 10 s, and the
-# agent waits up to 15 s more for its result line (docs/fleet/console.md); that runs at the same time as the 30 s above,
-# so the 60 s are enough for both.
 TimeoutStopSec=60
 KillMode=mixed
 
