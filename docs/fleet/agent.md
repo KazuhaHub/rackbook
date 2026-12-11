@@ -105,13 +105,15 @@ that a fleet that starts together does not call the hubs together.
    bundle and the time of the apply are written atomically. Like infra-pull, the same commit is applied again when the
    last success is more than 24 h old, which repairs drift. One run is stopped after 25 minutes, and when the agent is
    stopped: SIGTERM to the process group, SIGKILL to the whole group after 30 s (skipped when the group is already gone).
-8. **Report.** `POST /v1/challenge`, decrypt the nonce with the age key, `POST /v1/report` with `appliedCommit`,
+8. **Report.** `POST /v1/challenge` (with `"format":2`), decrypt the nonce with the age key and require that the plaintext is the text
+   `infra-hub challenge v2` and a line feed followed by exactly 32 bytes (a bare 32 byte plaintext is refused, because a
+   hostile hub could use the agent to decrypt a SOPS data key), `POST /v1/report` with `appliedCommit`,
    `result`, a short `message` (at most 500 bytes, never ansible output) and `time`. It goes to the hub that served the
    bundle, then to the others until one accepts it. When the serving hub is not the first one in the token, when no hub
    served, or when some hub served a rejected bundle, it goes to every hub, so that the first and the rejecting hub also
    learn what happened. A hub that served a rejected bundle is named in the message: `hub X served a rejected bundle:
    <reason>`, even when another hub then gave a good one. A report that cannot be delivered is logged and does not
-   change the result. The report also lists those hubs in `rejectedHubs` (at most 8 hub URLs; `infra-hub status` shows
+   change the result (an agent of v0.16.1 or newer cannot report to a hub older than v0.16.1). The report also lists those hubs in `rejectedHubs` (at most 8 hub URLs; `infra-hub status` shows
    them under the host's report). Nonces are never logged.
 
 If the agent is stopped in the middle of a cycle it logs `interrupted` and leaves `lastResult` and the other last-cycle

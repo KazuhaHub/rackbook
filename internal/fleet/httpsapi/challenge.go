@@ -14,6 +14,8 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
 )
 
 const (
@@ -124,13 +126,19 @@ func parseNonce(s string) (n [nonceBytes]byte, ok bool) {
 	return n, true
 }
 
-// encryptNonce is the age-armored ciphertext of the nonce for the host's registered key.
-func encryptNonce(to age.Recipient, nonce [nonceBytes]byte) (string, error) {
+// encryptNonce is the age-armored ciphertext of the challenge for the host's registered key. The plaintext of format 1
+// is the 32 nonce bytes; that of format 2 is bundle.ChallengePrefix followed by them.
+func encryptNonce(to age.Recipient, nonce [nonceBytes]byte, format int) (string, error) {
 	var buf bytes.Buffer
 	aw := armor.NewWriter(&buf)
 	w, err := age.Encrypt(aw, to)
 	if err != nil {
 		return "", err
+	}
+	if format == 2 {
+		if _, err := io.WriteString(w, bundle.ChallengePrefix); err != nil {
+			return "", err
+		}
 	}
 	if _, err := w.Write(nonce[:]); err != nil {
 		return "", err

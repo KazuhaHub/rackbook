@@ -85,7 +85,9 @@ sorted by name.
   `POST /v1/report`, `GET /v1/wait/<host>` (long poll: answers when the bundle changed), `GET /install` (the agent install script), `GET /v1/bundle/<host>` (the age-encrypted config bundle, format in
   [docs/bundle.md](bundle.md)), `GET /v1/cert/<host>/<name>` (the owner's certificate and key, age-encrypted to the
   host) and `GET /v1/iplist/<name>` (public JSON, `ETag`/`304`; `HEAD` works) over TLS 1.3, using a self-signed certificate built from the hub identity key, which agents pin
-  (see [docs/hub-key.md](hub-key.md)). A host proves it holds its age key by decrypting a single-use nonce; its
+  (see [docs/hub-key.md](hub-key.md)). A host proves it holds its age key by decrypting a single-use nonce (from v0.16.1 the agent asks for, and requires, a
+  plaintext that starts with `infra-hub challenge v2`, so that a hub cannot use the agent to decrypt other secrets, see
+  [design.md](design.md); the hub still sends the bare nonce to agents that do not ask for format 2); its
   latest report shows up in `status -o json` under `hosts[].report`, whose `receivedAt` is the time the hub last heard
   from the host. If the identity key cannot be used the hub exits with an error rather than idle.
 

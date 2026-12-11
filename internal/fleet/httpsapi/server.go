@@ -198,10 +198,20 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Host string `json:"host"`
+		Host   string          `json:"host"`
+		Format json.RawMessage `json:"format"`
 	}
-	if err := strictJSON(data, &req); err != nil || req.Host == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", `the body must be {"host":"<name>"}`)
+	// format is optional: absent or 1 is the challenge whose plaintext is the bare nonce, 2 is the one with the prefix.
+	// A raw value, so that a literal null is refused like any other bad value instead of reading as absent.
+	err := strictJSON(data, &req)
+	format := 1
+	if err == nil && req.Format != nil {
+		if err = json.Unmarshal(req.Format, &format); err != nil || string(req.Format) == "null" {
+			format = 0
+		}
+	}
+	if err != nil || req.Host == "" || (format != 1 && format != 2) {
+		writeError(w, http.StatusBadRequest, "bad_request", `the body must be {"host":"<name>"} or {"host":"<name>","format":2}`)
 		return
 	}
 	rcpt, known := s.Recipients[req.Host]
@@ -220,7 +230,7 @@ func (s *Server) challenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.AddRecent(nonceHex(nonce))
-	ct, err := encryptNonce(rcpt, nonce)
+	ct, err := encryptNonce(rcpt, nonce, format)
 	if err != nil {
 		slog.Error("cannot encrypt a challenge", "host", req.Host, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "cannot create a challenge")

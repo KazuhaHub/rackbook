@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -248,9 +249,30 @@ type ReportBody struct {
 	RejectedHubs []string `json:"rejectedHubs,omitempty"`
 }
 
+// challengeLimit is how much plaintext DecryptChallenge reads: the prefix and the nonce, and a little more so that a
+// plaintext that is too long is seen as such.
+const challengeLimit = len(bundle.ChallengePrefix) + 32 + 32
+
+// DecryptChallenge decrypts a format 2 challenge with the host's age key and returns the nonce in hex. The plaintext
+// must be exactly bundle.ChallengePrefix and 32 bytes; anything else is refused, in particular a bare 32 byte
+// plaintext, which is what a SOPS data key encrypted to this host looks like. There is no fallback to that form. The
+// errors never contain the plaintext.
+func DecryptChallenge(id *Identity, armored string) (nonceHex string, err error) {
+	r, err := age.Decrypt(armor.NewReader(strings.NewReader(armored)), id.ids...)
+	if err != nil {
+		return "", errors.New("challenge: cannot decrypt it with this host's age key")
+	}
+	plain, err := io.ReadAll(io.LimitReader(r, int64(challengeLimit)))
+	prefix := bundle.ChallengePrefix
+	if err != nil || len(plain) != len(prefix)+32 || subtle.ConstantTimeCompare(plain[:len(prefix)], []byte(prefix)) != 1 {
+		return "", errors.New("challenge: the plaintext is not a format 2 challenge")
+	}
+	return hex.EncodeToString(plain[len(prefix):]), nil
+}
+
 // Report asks for a challenge, answers it with the nonce decrypted by the host's age key and posts the report.
 func (h *Hub) Report(ctx context.Context, host string, id *Identity, rep ReportBody) error {
-	reqBody, _ := json.Marshal(map[string]string{"host": host})
+	reqBody, _ := json.Marshal(map[string]any{"host": host, "format": 2})
 	_, _, data, err := h.do(ctx, http.MethodPost, "/v1/challenge", jsonHdr, reqBody, maxSmall, http.StatusOK)
 	if err != nil {
 		return fmt.Errorf("challenge: %w", err)
@@ -261,15 +283,10 @@ func (h *Hub) Report(ctx context.Context, host string, id *Identity, rep ReportB
 	if err := json.Unmarshal(data, &ch); err != nil || ch.Challenge == "" {
 		return errors.New("challenge: the answer has no challenge")
 	}
-	r, err := age.Decrypt(armor.NewReader(strings.NewReader(ch.Challenge)), id.ids...)
+	nonceHex, err := DecryptChallenge(id, ch.Challenge)
 	if err != nil {
-		return errors.New("challenge: cannot decrypt it with this host's age key")
+		return err
 	}
-	nonce, err := io.ReadAll(io.LimitReader(r, 64))
-	if err != nil || len(nonce) != 32 {
-		return errors.New("challenge: the plaintext is not a 32 byte nonce")
-	}
-	nonceHex := hex.EncodeToString(nonce)
 	logx.AddRecent(nonceHex)
 	body, err := json.Marshal(map[string]any{"apiVersion": "v1", "host": host, "nonce": nonceHex, "report": rep})
 	if err != nil {
