@@ -1,0 +1,320 @@
+# The remote console (phase 1)
+
+The remote console lets an administrator run a fixed list of actions on a machine through Rackbook: show or restart a
+service, read the journal, refresh and install package upgrades, repair an interrupted package install, reboot. It is
+off everywhere until a machine is given a `console.json` and a hub is given a socket. The design and its reasons are
+in [docs/design-remote-console.md](../design-remote-console.md); this page is what the code does, and it is the
+contract between the agent and hub (this repository) and Rackbook (which implements its side separately, because
+Rackbook may not import fleet code). The Go test support in `internal/fleet/console/consoletest` plays the Rackbook
+side step by step and is the reference for that implementation.
+
+## What it is, in one picture
+
+```
+ Rackbook  --unix socket-->  hub  <--held HTTP/2 request--  agent (on the machine)
+    \                                                         /
+     \______ one TLS 1.3 session, inside the relayed bytes __/
+```
+
+- The agent only connects outward, as it always did. It holds one request open to one hub (the console hub named in its
+  `console.json`). When Rackbook asks that hub for the machine, the hub pairs the two and from then on only copies bytes.
+- Inside those bytes Rackbook and the agent run TLS 1.3. Rackbook is the TLS server; the agent checks Rackbook's key
+  against a pin from `console.json`. The hub sees the host name, the time and how many bytes moved, nothing more.
+- The machine's only key is an age key, which cannot sign, so the agent cannot present a TLS client certificate.
+  Instead Rackbook proves it can reach the agent's age key: it sends a challenge encrypted to that key, bound to this
+  TLS session, and the agent answers with the secret inside. That is how Rackbook knows it talks to the real machine.
+
+### Who is trusted with what
+
+- The agent trusts Rackbook's console key (the pin in `console.json`, which comes from the signed configuration).
+  Whoever holds that key and the hub's socket can run the fixed actions on every machine that has a `console.json`.
+- The administrator's name (`who`) and Rackbook's audit id (`ref`) arrive in `hello`. The agent cannot verify them; it
+  records them as Rackbook's statement.
+- A hub cannot read or change a session. It can refuse to relay one. It cannot make the agent decrypt anything: the
+  age plaintext the agent accepts has a fixed prefix and the exporter value of its own TLS session, so a hub challenge
+  or a SOPS data key is refused.
+- Everything that happens is written to the machine's journal and told to every hub of the machine's token (witness
+  events), so the record does not depend on Rackbook alone.
+
+## Agent side
+
+### `/etc/infra/console.json`
+
+```json
+{"apiVersion":"v1","host":"web1","hub":"https://10.0.0.1:11883",
+ "rackbookKeys":["sha256//..."],"capabilities":["actions"],
+ "sessionSeconds":1800,"idleSeconds":600}
+```
+
+| Field | Rule |
+| --- | --- |
+| `apiVersion` | `"v1"` |
+| `host` | equals `INFRA_AGENT_HOST` |
+| `hub` | exactly equals one of the hubs in the join token; this is the hub that is asked for pairings |
+| `rackbookKeys` | 1 to 4 pins in the `sha256//...` form of the hubs, no duplicates; the session is accepted if Rackbook's key matches one |
+| `capabilities` | exactly `["actions"]`. Any other value, `read` included, turns the console off, so a setting from a later phase fails safe |
+| `sessionSeconds` | optional, 60 to 1800 (default 1800); may only lower the default |
+| `idleSeconds` | optional, 60 to 600 (default 600); may only lower the default |
+
+The file must be a regular file (not a symlink), owned by root, writable by no one but its owner, at most 16 KiB, and
+strict JSON: an unknown field or data after the object makes it invalid. Any failure means the console is off.
+
+### Switching it off
+
+- `/etc/infra/console.off`, any kind of file, means off. It is checked first and a session in progress ends within
+  about 10 seconds (`switched off`).
+- Removing or breaking `console.json` also ends a session (`settings changed`).
+- The paths can be changed only by the hidden test flags `--console-file` and `--console-off-file` of `infra-agent`;
+  never by the environment or `agent.env`.
+- Without `console.json` the console does nothing: no request to any hub, nothing in the journal above debug level. The
+  agent's start log and its cycle are as they were. A missing file is logged at debug level only; any other reason
+  for "off" is logged once as a warning per change of reason.
+
+The agent reads the file every 60 seconds while the console is off, before every attach, and every 10 seconds during a
+session. `infra-agent check-config` prints one line, `console: off (<reason>)` or `console: on (hub <host:port>, N keys,
+actions)`; it never changes the exit code. The console is not started by `run --once`.
+
+### The loop
+
+1. Read the settings. If off, wait 60 seconds.
+2. If this hub answered 404 before (an older hub), leave it alone for an hour.
+3. `POST /v1/challenge` (format 2) to the console hub, then attach with that nonce.
+4. A `204` means nobody asked during the hold (4 minutes): attach again after 1 second. A `200` is a pairing: run the
+   session.
+5. An error backs off from 15 seconds, doubling to 5 minutes, with jitter.
+6. A session that failed before `ready` (pin, authentication, protocol) backs off from 30 seconds, doubling to 10
+   minutes, and tells the hubs `refused` at most once per step, so a hostile hub that pairs garbage in a loop gets a
+   slow, recorded loop.
+
+The console runs beside the apply cycle with its own HTTP client and shares only the read-only identity, the infra
+lock file and the log handler. A panic inside it is caught, logged as `console stopped by a fault`, ends the session
+and waits a minute. A restart of the agent, or SIGTERM, ends an open session.
+
+## Hub side
+
+Hub config gets an optional block:
+
+```json
+"console": {"socket": "/run/infra-hub-console/console.sock"}
+```
+
+The path must be absolute and at most 107 bytes. Without the block the hub has no console socket and answers
+`/v1/console/attach/...` with the same 404 as any unknown path. A hub of this version always accepts witness events at
+`POST /v1/console/event`, with or without a socket, so a second hub that carries no console traffic still records them.
+`infra-hub check-config` appends `, console socket <path>` to its `config ok` line when the socket is set.
+
+The socket file is created `0660`; who may connect is decided by the directory and its group. At most 8 connections
+are served at once. A socket error is logged and the console stays off; it never stops the hub.
+
+Limits: one attached request per host (a newer one replaces the older, which gets `204`), one active session per host,
+32 sessions in all, 64 MiB per direction per session, and 52 minutes for a session (30 of session, 20 for the longest
+action, 2 of grace). The hub logs `console session started` and `console session ended` with the host, session id, byte
+counts and seconds, never content.
+
+## The wire protocol
+
+### 1. Agent to hub: attach
+
+`POST /v1/console/attach/<host>` over HTTP/2 only (`400 http2_required` otherwise).
+
+- Header `X-Infra-Nonce: <64 hex>`: a nonce from `POST /v1/challenge`, consumed as `/v1/report` consumes it. A bad
+  nonce or an unknown host is the same `401 bad_nonce`, with no reason.
+- `Content-Type: application/octet-stream`. The request body is a stream that stays empty until the session is paired.
+- Rate limit per address: 12 a minute, burst 10.
+- No pairing before the hold ends: `204 No Content`, empty body.
+- Paired: `200` with header `X-Infra-Console-Session: <32 hex>` (the hub's session id), flushed at once. From then on
+  the request body carries agent-to-Rackbook bytes and the response body Rackbook-to-agent bytes, flushed after every write.
+- A hub without the console answers `404` with code `not_found` (or none): the agent leaves it alone for an hour.
+
+### 2. Agent to every hub: witness event
+
+`POST /v1/console/event`, JSON, at most 4 KiB, strict (no other fields):
+
+```json
+{"apiVersion":"v1","host":"web1","nonce":"<64 hex>",
+ "event":{"kind":"start","session":"<32 hex or empty>","who":"alice@example.org","ref":"a1b2",
+          "time":"2026-12-11T10:00:00Z","reason":"","actions":["unit.restart"]}}
+```
+
+- `kind` is `start`, `end` or `refused`; `time` is RFC 3339 (required); `who` at most 256 bytes; `ref` matches
+  `^[A-Za-z0-9._-]{0,64}$`; `reason` at most 200 bytes; `actions` at most 64 names, each matching
+  `^[a-z][a-z0-9_.-]{0,63}$`. Text is valid UTF-8 without control characters.
+- Answers: `200 {"apiVersion":"v1","status":"ok"}`, `401 bad_nonce`, `400 bad_event`, `413 too_large`,
+  `429 rate_limited` (30 a minute, burst 10).
+- The agent sends each event from its own goroutine: one challenge, one event, 30 seconds, one retry after 30 seconds,
+  failures logged as warnings. `start` and `refused` do not make the session wait. The `end` before a reboot is the
+  one send the agent waits for (up to 5 seconds). An older hub's 404 is logged at debug level and dropped.
+- The hub keeps the newest 20 events per host and shows them as `hosts[].console` in `infra-hub status -o json` and as
+  one `console:` line per host in the text status. Hosts without events look as before.
+
+### 3. Rackbook to hub: the unix socket
+
+A plain line protocol, not HTTP. The client writes one JSON line of at most 1 KiB within 5 seconds:
+
+```
+{"apiVersion":"v1","op":"connect","host":"web1"}
+{"apiVersion":"v1","op":"hosts"}
+```
+
+The hub answers one JSON line:
+
+```
+{"apiVersion":"v1","ok":true,"session":"<32 hex>"}              after this the connection is the raw byte stream
+{"apiVersion":"v1","ok":true,"listening":["web1"]}               then the hub closes
+{"apiVersion":"v1","ok":false,"error":{"code":"not_listening"}}  then the hub closes
+```
+
+Error codes: `not_listening`, `busy` (the host has an active session), `unknown_host`, `bad_request`, `too_many`.
+`connect` waits up to 10 seconds for a listener, to cover the gap between two holds. The hub answers `ok:true` only after
+it has told the agent (`200`, flushed). Read the answer line one byte at a time: the agent's TLS bytes may follow it
+at once.
+
+### 4. The TLS session
+
+- Rackbook is the TLS server: TLS 1.3 only, a self-signed Ed25519 certificate made from its console key, ALPN
+  `infra-console/1`. The agent sends server name `rackbook-console` (a label only), requires TLS 1.3 and that ALPN, and
+  accepts the certificate only if its SPKI hash is one of `rackbookKeys` (the same `sha256//` pin form as the hubs).
+- The agent pings the hub connection every 45 seconds (15 seconds to answer) to keep NAT entries alive.
+
+### 5. Authentication of the agent
+
+Within 20 seconds of the handshake Rackbook sends:
+
+```
+{"type":"auth","challenge":"<armored age file>"}
+```
+
+The challenge is age-encrypted (armored) to the host's age public key. Its plaintext is exactly 86 bytes:
+
+| Bytes | Content |
+| --- | --- |
+| 0 to 21 | the ASCII text `infra-console auth v1` followed by a line feed (22 bytes) |
+| 22 to 53 | `ekm`, 32 bytes: `ExportKeyingMaterial("EXPORTER-infra-console-auth-v1", nil, 32)` of this TLS session |
+| 54 to 85 | a random nonce, 32 bytes |
+
+The agent decrypts with a cap of 87 bytes and requires exactly 86 bytes, the prefix, and `ekm` equal (constant time) to
+its own exporter value. Only then does it answer:
+
+```
+{"type":"auth","host":"web1","nonce":"<64 hex of the nonce>"}
+```
+
+Rackbook must check that the host and the nonce are the ones it sent. Anything else (a bare 32 byte plaintext, a hub
+challenge, another session's `ekm`, a different length) is refused and nothing is answered.
+
+### 6. Messages
+
+Each message is one JSON object on one line, at most 64 KiB. Every message has `type`. Messages are decoded strictly
+(unknown fields refused). An unknown type, an invalid or oversize line ends the session with reason `protocol`. Each
+side serializes its writes.
+
+| Step | From | Message |
+| --- | --- | --- |
+| 1 | Rackbook | `{"type":"auth","challenge":"..."}` |
+| 2 | agent | `{"type":"auth","host":"web1","nonce":"<64 hex>"}` |
+| 3 | Rackbook | `{"type":"hello","who":"alice@example.org","ref":"a1b2"}`, within 20 seconds of step 2 |
+| 4 | agent | `{"type":"ready","host":"web1","session":"<hub sid>","capabilities":["actions"],"actions":[...],"limits":{"sessionSeconds":1800,"idleSeconds":600},"expiresAt":"<RFC 3339>"}` |
+| 5 | Rackbook | `{"type":"run","id":N,"action":"unit.restart","args":{...}}`: `id` strictly increasing, 1 to 2147483647; one action at a time (a `run` during another is answered `busy`) |
+| 5a | agent | `{"type":"started","id":N}` |
+| 5b | agent | `{"type":"output","id":N,"data":"..."}`: chunks of at most 16 KiB, sent at least every 250 ms; invalid UTF-8 is replaced by U+FFFD |
+| 5c | agent | `{"type":"done","id":N,"ok":true,"exit":0,"tookMs":120,"truncated":false,"result":{...},"error":{"code":"...","message":"..."}}`; `result` and `error` are optional |
+| 6 | Rackbook | `{"type":"cancel","id":N}`: answered with `{"type":"error","id":N,"code":"not_cancellable"\|"not_found","message":"..."}` when it cannot be done |
+| 7 | either | `{"type":"end","reason":"..."}`, then the TLS close |
+
+- `who` is 1 to 256 bytes of valid UTF-8, no control characters, no leading or trailing space. `ref` is Rackbook's audit
+  id and matches `^[A-Za-z0-9._-]{0,64}$`. Anything else ends the session (`refused`, reason `protocol`).
+- Error codes: `bad_request`, `refused`, `denied`, `busy`, `timeout`, `failed`, `not_cancellable`, `not_found`,
+  `internal`.
+- Timers, on the agent: the absolute limit is `sessionSeconds`; the idle limit is `idleSeconds` since the last action
+  ended (the clock is paused while an action runs). When a limit arrives during an action that cannot be cancelled
+  (`apt.upgrade`, `packages.repair`, `system.reboot`), the session ends as soon as that action finishes; the action's own
+  timeout bounds the wait. An action that can be cancelled is cancelled.
+
+## The actions
+
+All run with an absolute path, no shell, in their own process group, stdin from `/dev/null`, stdout and stderr merged,
+and a clean environment: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `LANG=C.UTF-8`, `HOME=/root`, `SYSTEMD_COLORS=0`,
+`SYSTEMD_PAGER=`. On timeout or cancel the group gets SIGTERM, then SIGKILL after 10 seconds. Output beyond the cap is
+dropped (the program keeps running) and `truncated` is true. Arguments are decoded strictly per action; an unknown one
+is `bad_request`. No option ever comes from the caller.
+
+| Action | Arguments | argv | Timeout | Output cap | Infra lock |
+| --- | --- | --- | --- | --- | --- |
+| `system.reboot` | none | `systemctl reboot` | 30 s | 16 KiB | yes, never released |
+| `unit.status` | `unit` | `systemctl status --no-pager --full --lines=20 -- UNIT` | 30 s | 256 KiB | no |
+| `unit.restart` | `unit` (a service, not `infra-agent.service`) | `systemctl restart -- UNIT` | 120 s | 64 KiB | yes |
+| `journal.tail` | `lines` 1 to 1000 (default 200); optional `unit`; optional `priority` | `journalctl --no-pager --output=short-iso --lines=N [--unit=UNIT] [--priority=P]` | 30 s | 1 MiB | no |
+| `apt.update` | none | `apt-get --quiet -o DPkg::Lock::Timeout=120 update` | 10 min | 1 MiB | yes |
+| `apt.upgradable` | none | `apt-get --simulate --quiet --with-new-pkgs upgrade` | 2 min | 1 MiB | no |
+| `apt.upgrade` | none | `apt-get --quiet --yes --with-new-pkgs -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade` | 20 min | 1 MiB | yes |
+| `packages.repair` | none | `dpkg --configure -a --force-confdef --force-confold` | 20 min | 1 MiB | yes |
+
+Argument forms:
+
+- `unit` for `unit.status` and `journal.tail`: `^[A-Za-z0-9][A-Za-z0-9@_.:-]{0,199}\.(service|socket|timer|mount|target|path)$`.
+  For `unit.restart` it must end in `.service`. A backslash or a leading `-` is refused.
+- `priority`: `emerg`, `alert`, `crit`, `err`, `warning`, `notice`, `info`, `debug` or `0` to `7`.
+
+Details:
+
+- **The infra lock.** The actions marked "yes" take `/var/lib/infra/lock`, the lock the apply cycle and infra-pull take
+  around ansible, without waiting. If a configuration run holds it, the answer is `refused` ("a configuration run is in
+  progress"); there is no override. While the console holds it, a cycle waits (up to 30 minutes) and then applies. Upgrade and
+  repair time out at 20 minutes, below that wait. Read-only actions take no lock.
+- **`system.reboot`** takes the lock, writes the audit line, sends `done` with `{"note":"rebooting"}`, tells every hub
+  `end` (waiting at most 5 seconds), then runs `systemctl reboot` with the lock still held. If it fails the lock is
+  released and the error reported.
+- **`unit.status`** treats exit codes 0 to 3 as success; exit 4 is `not_found`.
+- **`unit.restart`**: if the timeout passes, systemd's job carries on and the answer says so.
+- **`apt.upgradable`** returns `result.packages`, a list of `{"name","current","candidate","origin"}`. A package that
+  is new has `current` empty.
+- **`apt.upgrade`** cannot be cancelled. It upgrades everything and installs new dependencies but never removes
+  packages. The environment adds `DEBIAN_FRONTEND=noninteractive`, `APT_LISTCHANGES_FRONTEND=none`,
+  `UCF_FORCE_CONFFOLD=1` and `NEEDRESTART_MODE=l` (needrestart only lists services and never restarts `infra-agent` in
+  the middle of an upgrade). A configuration file changed on the machine keeps the local version; an unchanged one takes
+  the maintainer's. The configuration repository puts back the files it manages anyway.
+- **`packages.repair`** (`dpkg --configure -a`) is the remedy for an interrupted package install, which is what a
+  stopped agent can leave behind (see the limits below). It cannot be cancelled and uses the same environment.
+
+## Audit
+
+### The journal on the machine
+
+A separate logger with the agent's log format and its level fixed at info, so that `INFRA_AGENT_LOG_LEVEL=warn` cannot
+drop audit lines. Every line has message `console` and the keys `event`, `session`, `who`, `ref` and `hub`:
+
+| `event` | Extra keys |
+| --- | --- |
+| `start` | `capabilities` |
+| `action` | `id`, `action`, `args` (the compact JSON of the validated arguments) |
+| `result` | `id`, `action`, `ok`, `exit`, `took`, `truncated`, `error` |
+| `end` | `reason`, `actions`, `seconds` |
+| `refused` | `reason`: `pin`, `auth`, `protocol` or `timeout` |
+
+```
+level=INFO msg=console event=action session=3f... who=alice@example.org ref=a1b2 action=unit.restart args={"unit":"nginx.service"} hub=https://10.0.0.1:11883
+```
+
+Find them with `journalctl -t infra-agent --grep 'msg=console'`. A request that is refused before it runs (a bad
+argument, a denied unit) has a `result` line and no `action` line.
+
+### The hubs
+
+Every hub of the token gets `start`, `end` and `refused` events (above) and shows them in its status.
+
+## Rolling it out
+
+1. Upgrade every hub first. An older hub refuses a hub config with a `console` key (strict decoding), so do not add the key
+   to a hub before it runs this release; an older hub also has no console endpoints, which an agent treats as "leave it
+   alone for an hour".
+2. Upgrade the agents, one machine at a time. Nothing changes on a machine without `console.json`.
+3. Add the `console` block to the hub that sits beside Rackbook, with a socket directory that Rackbook can reach.
+4. Give machines a `console.json`, the development machines first; the machine that runs Rackbook and the main hub last.
+
+## Known limits
+
+- A session ends when the agent restarts or stops. Stopping the agent while `apt.upgrade` runs interrupts dpkg
+  (systemd's `KillMode=mixed` ends apt after `TimeoutStopSec`); `packages.repair` fixes that.
+- `who` and `ref` are Rackbook's statement; the agent cannot check them.
+- The 30 minute limit can be exceeded by one action that cannot be cancelled, up to its own timeout (20 minutes).
+- No terminal, no file access and no package install or removal in phase 1.

@@ -2381,6 +2381,9 @@ Release plan (details in `docs/design-v0.2.md`, "Versioning"):
 - **v0.16.1**: a security fix in the hub and the agent: the agent no longer decrypts a bare 32 byte challenge, which a
   hostile hub could have used to read a SOPS data key ([changelog](docs/fleet/CHANGELOG.md)). Upgrade the hubs first.
   Nothing changes in Rackbook itself.
+- **v0.16.2**: the remote console, phase 1, in the hub and the agent: a fixed list of actions that an administrator can run
+  on a machine through Rackbook ([docs/fleet/console.md](docs/fleet/console.md)). Off until a machine has a `console.json`
+  and a hub has a socket; upgrade the hubs first. Nothing changes in Rackbook itself yet.
 - **v0.17.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
   planned for v0.7.0, then v0.8.0, then v0.9.0, and moved again when v0.16.0 became the hub and agent release.
 

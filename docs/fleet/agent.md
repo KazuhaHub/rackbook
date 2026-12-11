@@ -403,6 +403,32 @@ file, which the service removes when it starts. A request that is still there wh
 for). A request that cannot be removed is ignored with an error in the journal, so the agent does not exit after
 every cycle.
 
+## Remote console
+
+With a `/etc/infra/console.json` the agent can also hold a request open to one hub so that Rackbook can run a fixed list
+of actions on this machine (show or restart a service, read the journal, refresh and install package upgrades, repair an
+interrupted install, reboot). Without the file it does nothing and logs nothing new. The full protocol, the actions and
+the audit lines are in [console.md](console.md).
+
+```json
+{"apiVersion":"v1","host":"web1","hub":"https://10.0.0.1:11883",
+ "rackbookKeys":["sha256//..."],"capabilities":["actions"],"sessionSeconds":1800,"idleSeconds":600}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `host` | this host (`INFRA_AGENT_HOST`) |
+| `hub` | one of the hubs of the token: the hub that is asked for sessions |
+| `rackbookKeys` | 1 to 4 `sha256//` pins of Rackbook's console key |
+| `capabilities` | exactly `["actions"]` in this release; anything else switches the console off |
+| `sessionSeconds`, `idleSeconds` | optional, lower than the defaults of 1800 and 600 seconds |
+
+The file must be owned by root, not writable by others, and not a symlink. `/etc/infra/console.off` (any file) switches the
+console off and ends a session within about 10 seconds. `infra-agent check-config` prints `console: off (<reason>)` or
+`console: on (hub <host:port>, N keys, actions)` after the GitHub fallback line; it does not change the exit code. Every
+action and its result is written to the journal as a `console` line (`journalctl -t infra-agent --grep 'msg=console'`)
+and told to every hub of the token. `run --once` never starts the console.
+
 ## State
 
 ```

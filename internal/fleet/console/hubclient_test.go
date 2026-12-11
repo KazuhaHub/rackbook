@@ -42,9 +42,7 @@ func TestChallengeAsksForFormatTwoAndReturnsTheNonce(t *testing.T) {
 	if len(n1) != 64 || n1 == n2 {
 		t.Errorf("nonces %q %q", n1, n2)
 	}
-	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	if !hub.nonces[n1] {
+	if !hub.issued(n1) {
 		t.Error("the nonce is not one the hub issued")
 	}
 }
@@ -52,7 +50,7 @@ func TestChallengeAsksForFormatTwoAndReturnsTheNonce(t *testing.T) {
 func TestChallengeRefusesWhatIsNotFormatTwo(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.plain = func(nonce []byte) []byte { return nonce } // a bare 32 byte plaintext: the old, unsafe form
+	hub.setPlain(func(nonce []byte) []byte { return nonce }) // a bare 32 byte plaintext: the old, unsafe form
 	h := newTestHubClient(t, hub, id)
 	if n, err := h.challenge(ctxT(t, 10*time.Second)); err == nil {
 		t.Fatalf("accepted a bare challenge: %q", n)
@@ -72,12 +70,11 @@ func TestAttachNoContent(t *testing.T) {
 	if err != nil || res.Paired {
 		t.Fatalf("%+v %v", res, err)
 	}
-	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	if len(hub.attaches) != 1 {
-		t.Fatalf("%d attaches", len(hub.attaches))
+	attaches := hub.attachList()
+	if len(attaches) != 1 {
+		t.Fatalf("%d attaches", len(attaches))
 	}
-	a := hub.attaches[0]
+	a := attaches[0]
 	if a.Proto != 2 || a.Nonce != nonce || a.ContentType != "application/octet-stream" || a.Path != "/v1/console/attach/"+testHost || a.UserAgent != "infra-agent" {
 		t.Errorf("%+v", a)
 	}
@@ -168,8 +165,8 @@ func TestAttachAnswers(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			hub := newFakeHub(t, rec)
-			hub.attachFn = c.fn
-			hub.noConsole = c.noCons
+			hub.setAttachFn(c.fn)
+			hub.setNoConsole(c.noCons)
 			h := newTestHubClient(t, hub, id)
 			ctx := ctxT(t, 20*time.Second)
 			nonce, _ := h.challenge(ctx)
@@ -193,7 +190,7 @@ func TestAttachWithABadNonceIsRefused(t *testing.T) {
 func TestAttachWatchdogEndsAHoldThatNeverAnswers(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.attachFn = func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	h := newTestHubClient(t, hub, id)
 	h.watchdog = 300 * time.Millisecond
 	ctx := ctxT(t, 20*time.Second)
@@ -211,7 +208,7 @@ func TestAttachWatchdogEndsAHoldThatNeverAnswers(t *testing.T) {
 func TestAttachEndsWithItsContext(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.attachFn = func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	h := newTestHubClient(t, hub, id)
 	ctx, cancel := context.WithCancel(context.Background())
 	nonce, _ := h.challenge(ctxT(t, 10*time.Second))
@@ -257,12 +254,12 @@ func TestEventSendsTheEventWithANonce(t *testing.T) {
 func TestEventToAnOldHub(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.eventStatus = http.StatusNotFound
+	hub.setEventStatus(http.StatusNotFound)
 	h := newTestHubClient(t, hub, id)
 	if err := h.event(ctxT(t, 10*time.Second), wireEvent{Kind: "start", Time: "2026-12-11T10:00:00Z"}); !errors.Is(err, errNoConsole) {
 		t.Errorf("%v", err)
 	}
-	hub.eventStatus = http.StatusTooManyRequests
+	hub.setEventStatus(http.StatusTooManyRequests)
 	err := h.event(ctxT(t, 10*time.Second), wireEvent{Kind: "start", Time: "2026-12-11T10:00:00Z"})
 	var he *agent.HubError
 	if !errors.As(err, &he) || he.Status != 429 {

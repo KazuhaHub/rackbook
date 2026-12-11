@@ -64,42 +64,36 @@ func TestWitnessWaitIsBounded(t *testing.T) {
 func TestWitnessRetriesOnce(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.eventStatus = http.StatusInternalServerError
+	hub.setEventStatus(http.StatusInternalServerError)
 	logs := logCapture(t, slog.LevelWarn)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
 	w.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "two events attempts", func() bool { return hub.challenges >= 2 })
+	waitFor(t, 10*time.Second, "two events attempts", func() bool { return hub.challengeCount() >= 2 })
 	time.Sleep(400 * time.Millisecond)
-	hub.mu.Lock()
-	n := hub.challenges
-	hub.mu.Unlock()
+	n := hub.challengeCount()
 	if n != 2 {
 		t.Errorf("%d attempts, want 2", n)
 	}
 	waitFor(t, 5*time.Second, "the warning", func() bool { return strings.Contains(logs.text(), "console event not sent") })
 	// A second try that works is delivered.
 	hub2 := newFakeHub(t, rec)
-	hub2.eventStatus = http.StatusInternalServerError
+	hub2.setEventStatus(http.StatusInternalServerError)
 	w2 := newTestWitness(t, newTestHubClient(t, hub2, id))
 	w2.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "the first attempt", func() bool { hub2.mu.Lock(); defer hub2.mu.Unlock(); return hub2.challenges >= 1 })
-	hub2.mu.Lock()
-	hub2.eventStatus = 0
-	hub2.mu.Unlock()
+	waitFor(t, 10*time.Second, "the first attempt", func() bool { return hub2.challengeCount() >= 1 })
+	hub2.setEventStatus(0)
 	hub2.waitEvents(1)
 }
 
 func TestWitnessDropsAnEventForAnOldHub(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.noConsole = true
+	hub.setNoConsole(true)
 	logs := logCapture(t, slog.LevelInfo)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
 	w.send(wireEvent{Kind: "start"}, 2*time.Second)
 	time.Sleep(300 * time.Millisecond)
-	hub.mu.Lock()
-	n := hub.challenges
-	hub.mu.Unlock()
+	n := hub.challengeCount()
 	if n != 1 {
 		t.Errorf("%d attempts for an old hub, want 1", n)
 	}
@@ -111,13 +105,13 @@ func TestWitnessDropsAnEventForAnOldHub(t *testing.T) {
 func TestWitnessStopsRetryingWhenTheAgentStops(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.eventStatus = http.StatusInternalServerError
+	hub.setEventStatus(http.StatusInternalServerError)
 	logCapture(t, slog.LevelError)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
 	stop, cancel := context.WithCancel(context.Background())
 	w.stop, w.retry = stop, time.Hour
 	w.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "the first attempt", func() bool { hub.mu.Lock(); defer hub.mu.Unlock(); return hub.challenges >= 1 })
+	waitFor(t, 10*time.Second, "the first attempt", func() bool { return hub.challengeCount() >= 1 })
 	cancel()
 	if !w.g.wait(5 * time.Second) {
 		t.Error("the sender is still waiting to retry")

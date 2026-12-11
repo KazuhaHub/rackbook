@@ -15,6 +15,7 @@ applies and reports the config bundle, see [agent.md](agent.md)); this document 
 | 3 | Self-update, the CSR model for certificates, the IP list fetcher in the agent | open |
 | 4a | SSH removed from the hub: `internal/sshserver`, the git upload-pack serving, `listen`, `hostKey`, `clients.*.sshKey` and `ipLists.*.hosts` are gone from the code and still accepted (ignored, one warning) in the config | done (v0.10.0) |
 | 4 | Hub key rotation across agents: tokens list several pins, `docs/hub-key.md` is the runbook, `TestHubKeyRotation` covers it | done |
+| 5 | Remote console, phase 1: fixed actions through Rackbook, relayed by a hub ([console.md](console.md)) | done (v0.16.2) |
 
 ## Goals
 
@@ -189,6 +190,17 @@ version and falls back to it if the new one cannot report within N minutes.
 | `/etc/infra/age.key` | the machine's age private key |
 | `infra-agent.service` | the one systemd unit |
 | `/var/lib/infra-agent/` | state directory |
+| `/etc/infra/console.json` | remote console settings (optional; root-owned) |
+| `/etc/infra/console.off` | if it exists, the remote console is off |
+
+## Remote console
+
+An administrator can run a fixed list of actions on a machine through Rackbook. The agent holds a request open to one
+hub; the hub pairs it with Rackbook's connection on a local socket and relays bytes. Rackbook and the agent run TLS 1.3
+inside that relay, the agent pins Rackbook's console key, and Rackbook proves it reaches the machine's age key with a
+challenge bound to the TLS session. The wire protocol, the actions, the audit lines and the rollout order are in
+[console.md](console.md); the reasons are in [docs/design-remote-console.md](../design-remote-console.md). Nothing
+changes on a machine without `/etc/infra/console.json`.
 
 ## Threat notes
 
@@ -202,5 +214,7 @@ version and falls back to it if the new one cannot report within N minutes.
 - `/v1/challenge` needs no credential (the nonce is useless without the host's age key), so someone who knows a host
   name and can send requests from many addresses can still crowd that host's real challenges out of the hub's limits
   and delay its reports; the per-address and per-host limits make this expensive, not impossible.
+- A compromised hub that relays a console session sees the host, the time and the number of bytes, and can refuse to relay;
+  it cannot read or change a session, and the agent does not decrypt anything a hub chooses (see [console.md](console.md)).
 - A compromised machine can read only what is encrypted to its own age key.
 - The kick port carries no authority, so exposing it to the private network does not widen what an attacker can do.

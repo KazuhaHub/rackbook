@@ -164,6 +164,28 @@ parts are wanted: (a) first, and (b) planned as phase 5.
 8. **Which machines first.** Recommended: `development` only until phase 1
    has run for a while; the machine that runs Rackbook and the main hub last.
 
+## Decisions taken while building phase 1
+
+The wire protocol and the rest are in [fleet/console.md](fleet/console.md). These are the places where building it
+settled something the design left open.
+
+1. **The agent is authenticated by an age-encrypted value bound to the encrypted session.** An age key cannot sign, so
+   the agent cannot present a TLS client certificate. Rackbook encrypts a fixed prefix, the TLS exporter value of the
+   session and a nonce to the host's age key; the agent answers with the nonce only if the prefix and the exporter
+   are right. A hub challenge or a SOPS data key cannot pass, and a captured challenge is useless in another session.
+   No new dependency is needed.
+2. **An upgrade cannot be cancelled and may outlast the 30 minutes.** Cancelling `apt-get` half way leaves dpkg in a
+   broken state. A limit that arrives during `apt.upgrade`, `packages.repair` or `system.reboot` ends the session after
+   that action, which has its own timeout of 20 minutes; the hub allows 52 minutes in all.
+3. **A `packages.repair` action** (`dpkg --configure -a`) was added to the list: it is the only way to repair an
+   interrupted package install without SSH.
+4. **The console hub is named in the host's setting** (`hub` in `console.json`). "Tell both hubs" means every hub of the
+   token gets the witness events, but only the named hub carries console traffic.
+5. **The 15-minute sign-in window needs forced re-authentication.** Today a repeated sign-in can complete silently when the
+   identity provider still has a session, so it proves nothing. Making the window real needs a sign-in that asks the
+   provider to authenticate again and checks when it happened. That belongs to the Rackbook side and is done there; it is
+   not part of the hub and agent release.
+
 ## Open risks
 
 - The page is served by Rackbook, so a compromised Rackbook acts inside open

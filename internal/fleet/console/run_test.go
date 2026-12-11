@@ -100,9 +100,7 @@ func (e *runEnv) stop() {
 }
 
 func (e *runEnv) attachCount() int {
-	e.hub.mu.Lock()
-	defer e.hub.mu.Unlock()
-	return len(e.hub.attaches)
+	return len(e.hub.attachList())
 }
 
 // nextSession waits for the hub to pair and does the TLS handshake as Rackbook.
@@ -127,8 +125,8 @@ func TestRunWithoutConsoleJSONNeverCallsAHub(t *testing.T) {
 	e.start()
 	time.Sleep(700 * time.Millisecond)
 	e.stop()
-	if n := len(e.hub.requests); n != 0 {
-		t.Errorf("%d requests: %v", n, e.hub.requests)
+	if rs := e.hub.requestList(); len(rs) != 0 {
+		t.Errorf("%d requests: %v", len(rs), rs)
 	}
 	// The journal of such a host stays as it is: only debug lines, and each reason once.
 	var lines []string
@@ -173,8 +171,8 @@ func TestRunInvalidSettingsAreLoggedOncePerReason(t *testing.T) {
 	if n := strings.Count(logs.text(), "console is off"); n != 2 {
 		t.Errorf("%d warnings: %s", n, logs.text())
 	}
-	if !strings.Contains(logs.text(), "level=WARN") || len(e.hub.requests) != 0 {
-		t.Errorf("%s / %v", logs.text(), e.hub.requests)
+	if !strings.Contains(logs.text(), "level=WARN") || len(e.hub.requestList()) != 0 {
+		t.Errorf("%s / %v", logs.text(), e.hub.requestList())
 	}
 }
 
@@ -204,9 +202,7 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	if evs := e.hub.waitEvents(2); len(evs) != 2 {
 		t.Errorf("events %v", evs)
 	}
-	e.hub.mu.Lock()
-	a := e.hub.attaches[0]
-	e.hub.mu.Unlock()
+	a := e.hub.attachList()[0]
 	if a.Proto != 2 || len(a.Nonce) != 64 {
 		t.Errorf("attach %+v", a)
 	}
@@ -226,8 +222,8 @@ func TestRunAttachesAgainAfterANoContent(t *testing.T) {
 	e.start()
 	waitFor(t, 10*time.Second, "three attaches", func() bool { return e.attachCount() >= 3 })
 	e.stop()
-	if e.hub.challenges < e.attachCount() {
-		t.Errorf("%d challenges for %d attaches: a nonce is used once", e.hub.challenges, e.attachCount())
+	if c := e.hub.challengeCount(); c < e.attachCount() {
+		t.Errorf("%d challenges for %d attaches: a nonce is used once", c, e.attachCount())
 	}
 }
 
@@ -241,14 +237,12 @@ func gaps(ts []attachInfo) []time.Duration {
 
 func TestRunBacksOffAfterErrors(t *testing.T) {
 	e := newRunEnv(t, true)
-	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) { errJSON(w, http.StatusInternalServerError, "internal") }
+	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { errJSON(w, http.StatusInternalServerError, "internal") })
 	logCapture(t, slog.LevelError)
 	e.start()
 	waitFor(t, 15*time.Second, "five attaches", func() bool { return e.attachCount() >= 5 })
 	e.stop()
-	e.hub.mu.Lock()
-	gs := gaps(e.hub.attaches)
-	e.hub.mu.Unlock()
+	gs := gaps(e.hub.attachList())
 	if gs[1] <= gs[0] {
 		t.Errorf("the second wait (%v) is not longer than the first (%v)", gs[1], gs[0])
 	}
@@ -264,7 +258,7 @@ func TestRunBacksOffAfterErrors(t *testing.T) {
 
 func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
 	e := newRunEnv(t, true)
-	e.hub.noConsole = true
+	e.hub.setNoConsole(true)
 	logs := logCapture(t, slog.LevelInfo)
 	e.start()
 	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
@@ -281,7 +275,7 @@ func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
 func TestRunSuspensionEnds(t *testing.T) {
 	e := newRunEnv(t, true)
 	e.tune.timing.noConsoleFor = 400 * time.Millisecond
-	e.hub.noConsole = true
+	e.hub.setNoConsole(true)
 	e.start()
 	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
 	waitFor(t, 10*time.Second, "the second attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 2 })
@@ -309,9 +303,7 @@ func TestRunFailedSessionsBackOff(t *testing.T) {
 	}()
 	waitFor(t, 20*time.Second, "four pairings", func() bool { return e.attachCount() >= 4 })
 	e.stop()
-	e.hub.mu.Lock()
-	gs := gaps(e.hub.attaches)
-	e.hub.mu.Unlock()
+	gs := gaps(e.hub.attachList())
 	if gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
 		t.Errorf("the waits do not grow: %v", gs)
 	}
@@ -413,7 +405,7 @@ func TestRunReadsTheSettingsAgainBeforeEveryAttach(t *testing.T) {
 
 func TestRunStopsWhileHoldingARequest(t *testing.T) {
 	e := newRunEnv(t, true)
-	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	e.start()
 	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
 	start := time.Now()
@@ -449,11 +441,11 @@ func TestRunSettingsChangedWhileTheHubHeldTheRequest(t *testing.T) {
 	e := newRunEnv(t, true)
 	released := make(chan struct{})
 	streams := e.hub.pairWith(strings.Repeat("bb", 16))
-	pair := e.hub.attachFn
-	e.hub.attachFn = func(w http.ResponseWriter, r *http.Request) {
+	pair := e.hub.getAttachFn()
+	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) {
 		<-released
 		pair(w, r)
-	}
+	})
 	e.start()
 	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
 	os.WriteFile(e.se.off, nil, 0o644) // switched off while the hub holds the request

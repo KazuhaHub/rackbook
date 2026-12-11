@@ -286,8 +286,27 @@ func (c *cli) newRun() *cobra.Command {
 			versionInfo := version.Version
 			a.Out = c.stderr
 			startupLog(cfg, versionInfo)
+			// The console runs beside the cycle and shares only the read-only identity, the infra lock file and the log
+			// handler. Without console.json it does nothing and logs nothing above debug level.
+			consolePath, _ := cmd.Flags().GetString("console-file")
+			consoleOff, _ := cmd.Flags().GetString("console-off-file")
+			audit, err := logx.New(c.stderr, c.logFormat, "info") // fixed at info: audit lines survive a warn or error log level
+			if err != nil {
+				return &exitError{code: ExitUsage, err: err}
+			}
+			cctx, ccancel := context.WithCancel(ctx)
+			consoleDone := console.Start(cctx, console.Options{
+				Host: cfg.Host, Hubs: cfg.Token.Hubs, Pins: cfg.Token.Pins, ID: id,
+				InfraLock: a.InfraLock, SettingsPath: consolePath, OffPath: consoleOff, Audit: audit,
+			})
 			// Loop also returns on a restart request: exit 0, and systemd (Restart=always) starts the agent again.
 			a.Loop(ctx)
+			ccancel()
+			select {
+			case <-consoleDone:
+			case <-time.After(10 * time.Second):
+				slog.Warn("the console did not stop within 10 seconds")
+			}
 			return nil
 		},
 	}
@@ -440,6 +459,9 @@ func (c *cli) newCheckConfig() *cobra.Command {
 					fmt.Fprintf(w, "github fallback: on (repo %s, key %s, known_hosts %s)\n", cfg.GitHubRepo, cfg.GitHubKey, cfg.GitHubKnownHosts)
 				}
 			}
+			consolePath, _ := cmd.Flags().GetString("console-file")
+			consoleOff, _ := cmd.Flags().GetString("console-off-file")
+			fmt.Fprintln(w, consoleLine(consolePath, consoleOff, cfg))
 			healthy := 0
 			for _, u := range cfg.Token.Hubs {
 				h, err := agent.NewHub(u, cfg.Token.Pins)

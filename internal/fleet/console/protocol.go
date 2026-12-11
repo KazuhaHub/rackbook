@@ -245,26 +245,3 @@ func validWho(s string) bool {
 	}
 	return !strings.ContainsFunc(s, unicode.IsControl)
 }
-
-// plainText reports whether s is valid UTF-8 without control characters.
-func plainText(s string) bool {
-	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
-}
-
-// shortText cuts s to at most n bytes at a rune boundary and replaces what is not plain text.
-func shortText(s string, n int) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, strings.ToValidUTF8(s, "�"))
-	if len(s) <= n {
-		return s
-	}
-	s = s[:n]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
-}

@@ -173,14 +173,6 @@ func (s *rbSide) writeAsync(b []byte) {
 	}()
 }
 
-// trySend is send that reports an error instead of failing the test.
-func (s *rbSide) trySend(v any) error {
-	b, _ := json.Marshal(v)
-	s.tc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_, err := s.tc.Write(append(b, '\n'))
-	return err
-}
-
 // recvLine reads one line within d.
 func (s *rbSide) recvLine(d time.Duration) ([]byte, error) {
 	s.tc.SetReadDeadline(time.Now().Add(d))

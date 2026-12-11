@@ -175,6 +175,62 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The fields above are written by the server's goroutines under mu, so a test reads and changes them only through
+// these methods.
+func (h *fakeHub) challengeCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.challenges
+}
+
+func (h *fakeHub) requestList() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.requests...)
+}
+
+func (h *fakeHub) attachList() []attachInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]attachInfo(nil), h.attaches...)
+}
+
+func (h *fakeHub) issued(nonce string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.nonces[nonce]
+}
+
+func (h *fakeHub) setAttachFn(fn func(w http.ResponseWriter, r *http.Request)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.attachFn = fn
+}
+
+func (h *fakeHub) getAttachFn() func(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.attachFn
+}
+
+func (h *fakeHub) setEventStatus(status int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.eventStatus = status
+}
+
+func (h *fakeHub) setNoConsole(v bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.noConsole = v
+}
+
+func (h *fakeHub) setPlain(fn func(nonce []byte) []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.plain = fn
+}
+
 func (h *fakeHub) countRequests(prefix string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
