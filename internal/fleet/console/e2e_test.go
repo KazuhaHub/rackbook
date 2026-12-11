@@ -393,8 +393,12 @@ func runCycle(t *testing.T, mode string, withConsole bool) (agent.Outcome, int, 
 		if evs := e.hubs[0].ConsoleEvents(t); len(evs) != 0 {
 			t.Errorf("events without a console: %v", evs)
 		}
-		if strings.Contains(strings.ToLower(logs.text()), "console") {
-			t.Errorf("the log mentions the console:\n%s", logs.text())
+		// The capture also holds the hub's log, and this hub says once that its socket listens: every other line counts.
+		for _, l := range strings.Split(logs.text(), "\n") {
+			if strings.Contains(strings.ToLower(l), "console") && !strings.Contains(l, `msg="console socket listening"`) {
+				t.Errorf("the log mentions the console:\n%s", logs.text())
+				break
+			}
 		}
 	}
 	return o, len(e.w.StubRuns()), eventKinds(e.hubs[0].ConsoleEvents(t))
