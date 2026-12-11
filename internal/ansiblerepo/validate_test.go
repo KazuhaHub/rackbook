@@ -179,6 +179,15 @@ func TestValidateTable(t *testing.T) {
 		{"ansible_ssh_common_args", func(m memTree) { m["inventory/host_vars/b.yaml"] = "ansible_ssh_common_args: -o ProxyCommand=x\n" }, []string{"vars.ansible_key"}, ""},
 		{"ansible_python_interpreter", func(m memTree) { m["inventory/host_vars/b.yaml"] = "ansible_python_interpreter: /tmp/x\n" }, []string{"vars.ansible_key"}, ""},
 		{"ansible_become upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "ANSIBLE_become: true\n" }, []string{"vars.ansible_key"}, ""},
+		{"infra_agent_mode", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_agent_mode: verify\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_agent_ upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "INFRA_AGENT_token: x\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_console", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console: {}\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_console_hub", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console_hub: x\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_agent_ nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  infra_agent_mode: 1\n" }, nil, ""},
+		{"infra_hub_release is not an agent or console variable", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_hub_release: v1\n" }, nil, ""},
+		{"infra_agent_ and infra_console in group_vars", func(m memTree) {
+			m["inventory/group_vars/all.yml"] = "infra_agent_mode: verify\ninfra_console_hub: x\ninfra_console: {}\n"
+		}, nil, ""},
 		{"ansible_ nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  ansible_foo: 1\n" }, nil, ""},
 		{"group_vars may template (not edited here)", func(m memTree) { m["inventory/group_vars/all.yml"] = "x: '{{ y }}'\nansible_connection: local\n" }, nil, ""},
 		// anchors, aliases, merge keys and tags hide values from the other checks
@@ -255,6 +264,24 @@ func TestOldProblemsDoNotBlockAnEdit(t *testing.T) {
 	iss = newIssues(Validate(before, DefaultRules(), nil), Validate(after, DefaultRules(), nil))
 	if len(blocking(iss, false)) == 0 {
 		t.Fatal("a new problem blocks")
+	}
+}
+
+// A key that was already committed outside Rackbook is a warning, not a block, like an ansible_* one.
+func TestInfraKeyAlreadyCommittedIsAWarning(t *testing.T) {
+	t.Parallel()
+	before := goodTree()
+	before["inventory/host_vars/b.yaml"] = "infra_agent_mode: verify\n"
+	after := goodTree()
+	after["inventory/host_vars/b.yaml"] = "infra_agent_mode: verify\nip: 9.9.9.9\n"
+	iss := newIssues(Validate(before, DefaultRules(), nil), Validate(after, DefaultRules(), nil))
+	if len(blocking(iss, false)) != 0 || len(iss) != 1 || iss[0].Code != "vars.infra_key" || iss[0].Severity != SevWarning {
+		t.Fatalf("%+v", iss)
+	}
+	after["inventory/host_vars/b.yaml"] = "infra_agent_mode: verify\ninfra_console: {}\n"
+	iss = newIssues(Validate(before, DefaultRules(), nil), Validate(after, DefaultRules(), nil))
+	if len(blocking(iss, false)) != 1 {
+		t.Fatalf("a new key blocks: %+v", iss)
 	}
 }
 

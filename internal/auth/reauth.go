@@ -91,3 +91,45 @@ func (a *Authenticator) require(w http.ResponseWriter, r *http.Request, sso bool
 	_, _ = w.Write(append(b, '\n'))
 	return true
 }
+
+// FreshSignInWindow is how recent a forced sign-in must be for FreshSignIn (the remote console, docs/design-remote-console.md).
+const FreshSignInWindow = 15 * time.Minute
+
+// FreshSignInPath is where a person is sent to sign in again at the provider and be asked for their credentials: it adds
+// prompt=login and max_age=0 and the callback checks the provider's auth_time. The console builds the return path itself, because
+// the browser sends no Referer.
+const FreshSignInPath = OIDCReauthPath + "?fresh=1&return=/"
+
+// FreshSignIn says id is a single sign-on session whose last forced sign-in, as the provider timed it (auth_time), was less than
+// FreshSignInWindow ago (a minute of clock difference in the future is let through).
+func FreshSignIn(id *Identity, now time.Time) bool {
+	if id == nil || id.Method != MethodOIDC || id.FreshAt.IsZero() {
+		return false
+	}
+	age := now.Sub(id.FreshAt)
+	return age >= -time.Minute && age < FreshSignInWindow
+}
+
+// RequireFreshSignIn answers 403 fresh_signin_required, with where to sign in again, and returns false when id has no fresh
+// sign-in. It is not reauth_required, so the console does not send the browser away by itself.
+func RequireFreshSignIn(w http.ResponseWriter, r *http.Request, id *Identity, now time.Time) bool {
+	if FreshSignIn(id, now) {
+		return true
+	}
+	body := map[string]any{
+		"error":         "fresh_signin_required",
+		"message":       "sign in again at your organisation's provider, then try again",
+		"signin":        FreshSignInPath,
+		"maxAgeSeconds": int(FreshSignInWindow.Seconds()),
+	}
+	if id != nil && !id.FreshAt.IsZero() {
+		body["signedInAt"] = id.FreshAt.UTC().Format(time.RFC3339)
+	}
+	b, _ := json.Marshal(body)
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(append(b, '\n'))
+	return false
+}

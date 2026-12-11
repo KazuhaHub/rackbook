@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	authoidc "github.com/KazuhaHub/authcore/oidc"
@@ -48,15 +49,64 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 		s.loginFail(w, r, "idp_unavailable", ret)
 		return
 	}
+	fresh := r.URL.Query().Get("fresh") == "1"
+	authURL := az.URL
+	if fresh {
+		// The provider is asked to sign the person in again (prompt=login) and to say when it did (max_age=0 makes auth_time
+		// part of the ID token, OIDC Core 3.1.2.1); the callback checks that it did.
+		authURL, err = freshAuthURL(az.URL)
+		if err != nil {
+			s.log.Error("OIDC begin failed", "err", err)
+			s.loginFail(w, r, "idp_unavailable", ret)
+			return
+		}
+	}
 	id, err := s.pending.put(az.State, ret)
 	if err != nil {
 		s.log.Error("could not store the login state", "err", err)
 		s.loginFail(w, r, "idp_unavailable", ret)
 		return
 	}
+	if fresh {
+		s.pending.markFresh(id, s.now())
+	}
 	setCookie(w, LoginCookie, id, int(pendingTTL.Seconds()))
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, az.URL, http.StatusFound)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// freshAuthURL adds prompt=login and max_age=0 to an authorization URL, replacing any value already there.
+func freshAuthURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("prompt", "login")
+	q.Set("max_age", "0")
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// freshSkew is how far the provider's auth_time may differ from this server's clock, either way.
+const freshSkew = 60 * time.Second
+
+// authTime reads the auth_time claim of a verified ID token: a JSON number of seconds. ok is false when it is missing or not a
+// number.
+func authTime(a *authoidc.Assertion) (int64, bool) {
+	var claims map[string]json.RawMessage
+	if err := a.Claims(&claims); err != nil {
+		return 0, false
+	}
+	raw, present := claims["auth_time"]
+	if !present {
+		return 0, false
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil || f <= 0 || f > 1<<40 {
+		return 0, false
+	}
+	return int64(f), true
 }
 
 // oneParam returns the single value of a query parameter; ok is false when
@@ -196,6 +246,19 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		s.loginFail(w, r, "no_role", "")
 		return
 	}
+	if entry.fresh {
+		// The person was sent to sign in again: the provider's own auth_time must say it happened since this attempt began.
+		// A token without it, or with an old one, is a silent re-sign-in and is refused; the session they have stays as it is.
+		now := s.now().Unix()
+		at, ok := authTime(assertion)
+		if !ok || at < entry.began.Unix()-int64(freshSkew.Seconds()) || at > now+int64(freshSkew.Seconds()) {
+			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "authTime", at, "found", ok)
+			s.record(r, audit.Event{Event: "login_refused", Reason: "not_fresh", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
+			s.loginFail(w, r, "not_fresh", entry.ret)
+			return
+		}
+		id.FreshAt = time.Unix(min(at, now), 0)
+	}
 	sess, cut, err := s.issueUnder(w, id, auth.MethodOIDC, "", &st.OIDC)
 	if err != nil {
 		// even without its groups and roles the session does not fit a cookie: say so, never loop
@@ -208,6 +271,9 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	ov.groups, ov.appRoles = ov.groups || cut.groups, ov.appRoles || cut.appRoles
 	s.log.Info("login", "identity", id.ID, "method", auth.MethodOIDC, "remote", r.RemoteAddr)
 	e := audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC, Role: role.String(), Groups: overageNote(ov.groups), AppRoles: overageNote(ov.appRoles)}
+	if entry.fresh {
+		e.Detail = []string{"fresh"}
+	}
 	if s.o.Infra != nil {
 		// how the person is an infra administrator or auditor, from the claims the session kept
 		now := s.now()

@@ -183,6 +183,10 @@ const messages = {
           title: '無法開始工作階段',
           body: '你的帳號資訊太長，放不進登入 Cookie，所以 Rackbook 無法讓你登入。請聯絡管理員檢查帳號的名稱和身分宣告。',
         },
+        not_fresh: {
+          title: '沒有確認重新登入',
+          body: '這需要重新登入，但身分提供者沒有確認你已重新登入。請重試；如果持續發生，請聯絡管理員檢查提供者是否回傳 auth_time。',
+        },
         claims: {
           title: '無法確認你的身分',
           body: '身分提供者回傳的資訊中沒有可用的帳號識別。請聯絡管理員檢查 auth.oidc.identity_claim 和應用程式註冊的權杖宣告。',
@@ -1704,6 +1708,7 @@ const messages = {
           'yaml.tag': (p: Record<string, string>) => `這裡編輯的檔案不允許 YAML 標籤 ${p.name}。`,
           'vars.template': () => '這裡編輯的主機變數不允許範本語法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 變數（連線、提權、直譯器）不在這裡編輯。`,
+          'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_* 和 infra_console* 變數（代理與遠端主控台）在 group_vars 裡設定，不在這裡編輯。`,
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': () => '清單必須是 all.children.<群組>.hosts.<主機> 的形狀。',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} 在 ${p.group} 裡，但不在 ${p.managed} 裡。`,

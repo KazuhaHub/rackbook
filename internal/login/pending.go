@@ -23,7 +23,10 @@ type pendingEntry struct {
 	state authoidc.State
 	ret   string
 	// test is the id of the test sign-in this login belongs to ("" for a real one): it ends in a result, not a session
-	test    string
+	test string
+	// fresh says the sign-in was started with fresh=1: the callback needs an auth_time no older than began (see markFresh)
+	fresh   bool
+	began   time.Time
 	expires time.Time
 	elem    *list.Element
 }
@@ -81,6 +84,15 @@ func (p *pendingStore) tag(id, test string) {
 	defer p.mu.Unlock()
 	if e := p.items[id]; e != nil {
 		e.test = test
+	}
+}
+
+// markFresh marks the pending login id as one that must prove the provider asked the person again, and remembers when it began.
+func (p *pendingStore) markFresh(id string, began time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e := p.items[id]; e != nil {
+		e.fresh, e.began = true, began
 	}
 }
 

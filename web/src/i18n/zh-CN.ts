@@ -183,6 +183,10 @@ const messages = {
           title: '无法开始会话',
           body: '你的账号信息太长，放不进登录 Cookie，所以 Rackbook 无法让你登录。请联系管理员检查账号的名称和身份声明。',
         },
+        not_fresh: {
+          title: '没有确认重新登录',
+          body: '这需要重新登录，但身份提供方没有确认你已重新登录。请重试；如果持续出现，请联系管理员检查提供方是否返回 auth_time。',
+        },
         claims: {
           title: '无法确认你的身份',
           body: '身份提供方返回的信息里没有可用的账号标识。请联系管理员检查 auth.oidc.identity_claim 和应用注册的令牌声明。',
@@ -1706,6 +1710,7 @@ const messages = {
           'yaml.tag': (p: Record<string, string>) => `这里编辑的文件不允许 YAML 标签 ${p.name}。`,
           'vars.template': () => '这里编辑的主机变量不允许模板语法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 变量（连接、提权、解释器）不在这里编辑。`,
+          'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_* 和 infra_console* 变量（代理与远程控制台）在 group_vars 里设置，不在这里编辑。`,
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': () => '清单必须是 all.children.<分组>.hosts.<主机> 的形状。',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} 在 ${p.group} 里，但不在 ${p.managed} 里。`,

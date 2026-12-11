@@ -53,3 +53,62 @@ func TestRecentSignInAlsoAsksSingleSignOnPeople(t *testing.T) {
 		}
 	}
 }
+
+// A fresh sign-in is an OIDC session whose forced sign-in, as the provider timed it, is under 15 minutes old.
+func TestFreshSignIn(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		id   *Identity
+		want bool
+	}{
+		{"nil", nil, false},
+		{"ordinary sign-in", &Identity{Method: MethodOIDC}, false},
+		{"just now", &Identity{Method: MethodOIDC, FreshAt: now}, true},
+		{"14 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-14 * time.Minute)}, true},
+		{"exactly 15 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-FreshSignInWindow)}, false},
+		{"16 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"30 seconds ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(30 * time.Second)}, true},
+		{"2 minutes ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(2 * time.Minute)}, false},
+		{"not OIDC", &Identity{Method: MethodLocal, FreshAt: now}, false},
+		{"a token", &Identity{Method: MethodToken, FreshAt: now}, false},
+	} {
+		if got := FreshSignIn(c.id, now); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRequireFreshSignIn(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	do := func(id *Identity) (bool, *httptest.ResponseRecorder) {
+		r := httptest.NewRequest("POST", "/api/x", nil)
+		w := httptest.NewRecorder()
+		return RequireFreshSignIn(w, r, id, now), w
+	}
+	if ok, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}); !ok || w.Body.Len() != 0 || w.Code != 200 {
+		t.Fatalf("a fresh sign-in passes without writing: %v %d %s", ok, w.Code, w.Body)
+	}
+	for name, id := range map[string]*Identity{
+		"ordinary": {Method: MethodOIDC},
+		"old":      {Method: MethodOIDC, FreshAt: now.Add(-time.Hour)},
+		"local":    {Method: MethodLocal, FreshAt: now},
+	} {
+		ok, w := do(id)
+		body := w.Body.String()
+		if ok || w.Code != 403 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "reauth_required") ||
+			!strings.Contains(body, `"error":"fresh_signin_required"`) || !strings.Contains(body, `"signin":"/auth/oidc/start?fresh=1`+"\\u0026"+`return=/"`) ||
+			!strings.Contains(body, `"maxAgeSeconds":900`) {
+			t.Errorf("%s: %v %d %s", name, ok, w.Code, body)
+		}
+		if strings.Contains(body, "signedInAt") != !id.FreshAt.IsZero() {
+			t.Errorf("%s: signedInAt in %s", name, body)
+		}
+	}
+	if _, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); !strings.Contains(w.Body.String(), `"signedInAt":"2026-12-01T09:00:00Z"`) {
+		t.Errorf("signedInAt: %s", w.Body)
+	}
+	if ok, w := do(nil); ok || w.Code != 403 {
+		t.Errorf("no identity: %v %d", ok, w.Code)
+	}
+}

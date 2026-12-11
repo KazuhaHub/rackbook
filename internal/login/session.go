@@ -68,6 +68,7 @@ type session struct {
 	Issued int64    `json:"iat"`
 	Seen   int64    `json:"seen"`
 	OIDCAt int64    `json:"oidc,omitempty"` // when the user last logged in with OIDC (passkey enrolment)
+	Fresh  int64    `json:"fsh,omitempty"`  // oidc sessions: the provider's auth_time of a sign-in that was forced to ask again; absent for an ordinary one
 	Iss    string   `json:"iss,omitempty"`  // oidc sessions: the issuer that authenticated the login; a session from another issuer is refused
 	Clm    string   `json:"clm,omitempty"`  // oidc sessions: the claim the identity came from ("sub" for a subject identity); checked by /infra
 	Tid    string   `json:"tid,omitempty"`  // oidc sessions: the ID token's tenant (tid), lower case; checked by /infra

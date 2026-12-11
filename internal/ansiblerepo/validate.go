@@ -509,12 +509,17 @@ func hasTemplate(s string) bool {
 // hostVarsIssues applies what only a host's own variables must satisfy: no
 // templating anywhere (a key or a value, any depth, block scalars included: the
 // target runs Ansible as root and would evaluate it) and no ansible_* connection,
-// privilege or interpreter variables at the top level.
+// privilege or interpreter variables, and no infra_agent_* or infra_console* variables, at the top level.
 func hostVarsIssues(file string, root *yaml.Node) []Issue {
 	var out []Issue
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		if k := root.Content[i].Value; strings.HasPrefix(strings.ToLower(k), "ansible_") {
+		k := root.Content[i].Value
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "ansible_") {
 			out = append(out, newIssue("vars.ansible_key", SevError, file, k, "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
+		}
+		if strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_console") {
+			out = append(out, newIssue("vars.infra_key", SevError, file, k, "infra_agent_* and infra_console* variables (the agent and the remote console) are set in group_vars, not edited here", "name", k))
 		}
 	}
 	var walk func(n *yaml.Node, at string)

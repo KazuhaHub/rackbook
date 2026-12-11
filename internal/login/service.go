@@ -398,6 +398,9 @@ func identityOf(sess session) *auth.Identity {
 		if sess.OIDCAt > 0 {
 			id.OIDCAt = time.Unix(sess.OIDCAt, 0)
 		}
+		if sess.Fresh > 0 {
+			id.FreshAt = time.Unix(sess.Fresh, 0)
+		}
 	}
 	return id
 }
@@ -457,6 +460,9 @@ func (s *Service) issueUnder(w http.ResponseWriter, id *auth.Identity, method, c
 	sess := session{ID: id.ID, Name: id.Name, Method: method, Issued: now, Seen: now, Cred: cred}
 	if method == auth.MethodOIDC {
 		sess.OIDCAt = now
+		if !id.FreshAt.IsZero() {
+			sess.Fresh = id.FreshAt.Unix()
+		}
 		oc := s.oidcSettings()
 		if under != nil {
 			oc = *under
@@ -591,7 +597,7 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 var loginErrors = map[string]int{
 	"no_role": http.StatusForbidden, "tenant": http.StatusForbidden,
 	"idp_error": http.StatusOK, "idp_unavailable": http.StatusOK, "expired": http.StatusOK,
-	"bad_callback": http.StatusOK, "claims": http.StatusOK, "session_too_large": http.StatusOK, "logged_out": http.StatusOK, "passkey": http.StatusOK,
+	"bad_callback": http.StatusOK, "claims": http.StatusOK, "not_fresh": http.StatusOK, "session_too_large": http.StatusOK, "logged_out": http.StatusOK, "passkey": http.StatusOK,
 }
 
 // signIn is the sign-in settings of the current rackbook.yml (the defaults when there is no config function).
