@@ -87,7 +87,11 @@ jobs:
           else got=$(shasum -a 256 "release-dist/$name" | cut -d' ' -f1); fi
           test "$got" = "$want" || { echo "checksum mismatch for $name"; exit 1; }
           mkdir x
-          if [ "$EXT" = zip ]; then unzip -q "release-dist/$name" -d x; else tar -xzf "release-dist/$name" -C x; fi
+          # The Windows runner images dropped unzip from Git Bash (December 2026); PowerShell is on every one.
+          if [ "$EXT" = zip ]; then
+            if command -v unzip >/dev/null; then unzip -q "release-dist/$name" -d x
+            else pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath 'release-dist/$name' -DestinationPath x"; fi
+          else tar -xzf "release-dist/$name" -C x; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "$name: checksum ok, unpacked"
       - name: Binaries report the release version
