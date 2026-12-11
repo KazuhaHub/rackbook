@@ -12,7 +12,8 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  # Nothing is published unless the whole native matrix passes.
+  # Nothing is published unless the native tests pass; a release that changed only
+  # the hub, the agent and the documents runs them on Linux alone (see plan below).
   # Only tags on commits that are already on main may publish (and move `latest`).
   tag-on-main:
     runs-on: ubuntu-latest
@@ -26,14 +27,51 @@ jobs:
       - name: Tag commit must be reachable from origin/main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
-  verify:
+  # Decide before the tests which platforms they need. A release that changed only
+  # the hub, the agent, the documents and Markdown files (the hub and the agent are
+  # Linux-only) tests on Linux; anything else, or any doubt, tests on every platform.
+  # The archives for every platform are built and smoke-tested either way.
+  plan:
     needs: tag-on-main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # also lets the API call below read the releases
+    outputs:
+      linux_only: ${{ steps.plan.outputs.linux_only }}
+      note: ${{ steps.plan.outputs.note }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Which platforms need the tests
+        id: plan
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Compare with the last PUBLISHED release ("latest" skips drafts and prereleases),
+          # not the nearest tag: a tag whose release failed never passed the full matrix.
+          # If the lookup fails the base is empty and the script runs every platform.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          # The script prints the full matrix for any error; if it cannot run at all, so do we.
+          out=$(bash scripts/release-plan.sh "$TAG" "$base" || true)
+          if ! printf '%s\n' "$out" | grep -qE '^(linux_only=(true|false))$' || ! printf '%s\n' "$out" | grep -q '^note='; then
+            out=$(printf '%s\n' 'linux_only=false' 'note=**Tested natively on:** Linux, macOS and Windows (amd64 and arm64): the release plan could not be made.')
+          fi
+          printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
+
+  verify:
+    needs: [tag-on-main, plan]
     permissions:
       contents: read
     uses: ./.github/workflows/verify.yml
+    with:
+      linux-only: ${{ needs.plan.outputs.linux_only == 'true' }}
 
   binaries:
-    needs: verify
+    needs: [plan, verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload the archives
@@ -66,6 +104,7 @@ jobs:
       - name: Did the hub or the agent change
         env:
           TAG: ${{ github.ref_name }}
+          TESTED_NOTE: ${{ needs.plan.outputs.note }}
         run: |
           # What the two binaries are built from: their code, the modules and Go version, the build flags.
           prev=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
@@ -77,7 +116,15 @@ jobs:
             note="**Hub and agent:** changed since $prev (their code, the modules, the Go version or the build)."
           fi
           echo "$note"
-          echo "FLEET_NOTE=$note" >> "$GITHUB_ENV"
+          echo "$TESTED_NOTE"
+          # Two paragraphs: what changed, then where it was tested.
+          {
+            echo "FLEET_NOTE<<RELEASE_NOTE_EOF"
+            echo "$note"
+            echo
+            echo "$TESTED_NOTE"
+            echo "RELEASE_NOTE_EOF"
+          } >> "$GITHUB_ENV"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
