@@ -268,8 +268,11 @@ A host that is already on the tailnet is installed with one command (the pin and
 token is the `ih1.` line of `infra-hub token`):
 
 ```
-curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> [--hub] [--force]
+curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z [--hub] [--force]
 ```
+
+`--release` is required: the tag the infra repository pins (`infra_hub_release`), so the new host starts on the
+version the others run. The script does not follow the newest release.
 
 The hub serves a POSIX `sh` script (`text/plain`, built into the binary, no secret in it; the pin is what makes it
 authentic, `-k` only drops the chain check that a self-signed certificate cannot pass). The script, as root, on Debian or
@@ -280,8 +283,8 @@ Ubuntu (apt) with x86_64 or aarch64:
    keep it in step with infra's `sops_version`), checked against the `sops-v3.13.3.checksums.txt` of that release;
 2. creates `/etc/infra` (0700) and, if missing, `/etc/infra/age.key` (`age-keygen`), and prints the age **public** key;
 3. writes `/etc/infra/agent.env` (0600) with the token, the host name and `INFRA_AGENT_MODE=apply`;
-4. resolves the latest `infra-hub` release (the redirect of `releases/latest`, the tag must be `vX.Y.Z`), downloads
-   `infra-agent-linux-<arch>`, checks it against the release's `SHA256SUMS`, runs `version` on it, installs it as
+4. downloads `infra-agent-linux-<arch>` of the release named by `--release` (a Rackbook release, v0.16.0 or later),
+   checks it against the release's `SHA256SUMS`, runs `version` on it, installs it as
    `/usr/local/lib/infra-agent/<tag>/infra-agent` and moves the stable symlink `/usr/local/lib/infra-agent/infra-agent`;
 5. writes `/etc/systemd/system/infra-agent.service` (the text of [infra-agent.service](infra-agent.service), with
    `ExecStart` at the stable symlink) and does **not** start it;

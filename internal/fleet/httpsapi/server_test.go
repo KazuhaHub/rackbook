@@ -12,13 +12,12 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 	"github.com/kazuhahub/rackbook/internal/fleet/state"
-	"github.com/kazuhahub/rackbook/internal/fleet/version"
 )
 
 func TestHealthz(t *testing.T) {
 	h := newHub(t)
 	code, doc := h.do(t, "GET", "/v1/healthz", "")
-	if code != 200 || doc["apiVersion"] != "v1" || doc["status"] != "ok" || doc["version"] != version.Version || len(doc) != 3 {
+	if code != 200 || doc["apiVersion"] != "v1" || doc["status"] != "ok" || len(doc) != 2 {
 		t.Fatalf("%d %v", code, doc)
 	}
 	if code, doc := h.do(t, "POST", "/v1/healthz", ""); code != 405 || errCode(doc) != "method_not_allowed" {

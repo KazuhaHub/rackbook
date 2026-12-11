@@ -56,6 +56,28 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      # The hub and the agent: four Linux binaries and their SHA256SUMS in dist-fleet/.
+      - name: Hub and agent binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: make fleet-dist VERSION="$TAG"
+      # A machine moves to a new hub or agent only when its pin is raised, so the
+      # notes say whether this release changed them.
+      - name: Did the hub or the agent change
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # What the two binaries are built from: their code, the modules and Go version, the build flags.
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
+          if [ -z "$prev" ] || ! git cat-file -e "$prev:cmd/infra-agent" 2>/dev/null; then
+            note="**Hub and agent:** the first release that carries them. They are infra-hub v0.15.0 with the changes listed in docs/fleet/CHANGELOG.md."
+          elif git diff --quiet "$prev" "$TAG" -- cmd/infra-hub cmd/infra-agent internal/fleet go.mod go.sum Makefile; then
+            note="**Hub and agent:** built from the same source, modules and Go version as $prev."
+          else
+            note="**Hub and agent:** changed since $prev (their code, the modules, the Go version or the build)."
+          fi
+          echo "$note"
+          echo "FLEET_NOTE=$note" >> "$GITHUB_ENV"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "~> v2"
@@ -68,6 +90,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/checksums.txt
+            dist-fleet/*
       # The exact archives, for the native test below (not published from here).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -77,6 +100,12 @@ jobs:
             dist/*.zip
             dist/checksums.txt
             dist/metadata.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fleet
+          path: dist-fleet/
           if-no-files-found: error
           retention-days: 7
 
@@ -89,6 +118,7 @@ jobs:
     uses: ./.github/workflows/archive-smoke.yml
     with:
       artifact: release-archives
+      fleet-artifact: release-fleet
 
   # Publish the draft only after the archives are built and tested natively and
   # the image is built, attested and signed. With immutable releases nothing can

@@ -2,7 +2,8 @@
 
 > The hub and the agent now live in this repository (they came from KazuhaHub/infra-hub at v0.15.0, with
 > their history). This is their README as it was there; the plan for the move is in
-> [../design-fleet-merge.md](../design-fleet-merge.md).
+> [../design-fleet-merge.md](../design-fleet-merge.md). From v0.16.0 they are released with Rackbook, under its
+> version: four Linux binaries and a `SHA256SUMS` in each Rackbook release.
 
 A small hub and agent for managing a fleet of machines without SSH: signed configuration bundles, age-encrypted
 secrets and certificates, and a plain IP-plus-HTTPS network.
@@ -113,7 +114,7 @@ warning that names `https.key`.
 
 ### Config of the removed SSH server
 
-Hubs follow the latest release, so a release accepts the config written for the one before it. The keys of the SSH
+A hub is moved from one release to the next, so a release accepts the config written for the one before it. The keys of the SSH
 server removed in v0.10.0 (`listen`, `hostKey` / `host_key`, `clients.*.sshKey` or a client written as an SSH key string,
 `ipLists.*.hosts`) are still accepted: they are ignored and the hub logs one warning that names them. Delete them when
 convenient. A config without `https.listen` is refused: there is no other listener.
@@ -218,14 +219,19 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" on th
 
 ## Releases and verification
 
-Pushing a `v*` tag builds static binaries (`CGO_ENABLED=0`) for linux/amd64 and linux/arm64 for every program under
-`cmd/`, writes `SHA256SUMS`, records a GitHub build provenance attestation for every file, and publishes them as a
-release. To verify a download:
+From v0.16.0 the two programs are files of the Rackbook release with the same tag: static binaries (`CGO_ENABLED=0`)
+for linux/amd64 and linux/arm64, `infra-hub-linux-<arch>` and `infra-agent-linux-<arch>`, and their `SHA256SUMS`, each
+with a GitHub build provenance attestation. Before the release is published both programs are run on both
+architectures. v0.15.0 and earlier are releases of KazuhaHub/infra-hub. To verify a download:
 
 ```
-gh attestation verify infra-hub-linux-amd64 --repo KazuhaHub/infra-hub
+gh attestation verify infra-hub-linux-amd64 --repo KazuhaHub/rackbook \
+  --signer-workflow KazuhaHub/rackbook/.github/workflows/release.yml
 sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+Machines do not follow the newest release: the infra repository pins a tag (`infra_hub_release`) and it is raised on
+purpose, because most Rackbook releases do not change these two programs. The release notes say whether they changed.
 
 ## License
 

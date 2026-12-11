@@ -548,8 +548,8 @@ the resources `rackbook://info`, `rackbook://collections`,
 (percent-encode the id), `rackbook://export/markdown` and `rackbook://llms.txt`,
 and the prompts `audit_record`, `prepare_change` and `explain_collection`.
 
-The v0.2 tool names still work, from v0.6.0 until v0.9.0, as deprecated aliases with their old
-arguments and result shapes, and are removed in **v0.9.0**:
+The v0.2 tool names still work, from v0.6.0 until v0.17.0, as deprecated aliases with their old
+arguments and result shapes, and are removed in **v0.17.0**:
 
 | deprecated | use |
 |---|---|
@@ -563,7 +563,7 @@ arguments and result shapes, and are removed in **v0.9.0**:
 | `record_history` | `history_list` |
 | `create_record`, `update_record`, `delete_record` | `records_create`, `records_update` (`hash` is now `expected_hash`), `records_delete` |
 
-Each alias's description starts with `Deprecated: use <new>; removed in v0.9.0`,
+Each alias's description starts with `Deprecated: use <new>; removed in v0.17.0`,
 and `ledger_info.deprecated` lists them. `tools/list` shows the write tools only
 to callers whose role and scopes allow them.
 
@@ -2374,12 +2374,17 @@ Release plan (details in `docs/design-v0.2.md`, "Versioning"):
   single sign-on ([design](docs/design-local-accounts.md)). Its release notes list the upgrade steps.
 - **v0.8.2**: tagged but never published: the Windows archive check found no `unzip` on the runner.
 - **v0.8.3**: Go 1.27.5 for two `net/http` security fixes; the deprecated MCP tool names say v0.9.0.
-- **v0.9.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
-  planned for v0.7.0, then v0.8.0, and moved again when v0.8.0 became the accounts release.
+- **v0.16.0**: the hub and the agent that apply the configuration on the machines are built and released
+  here ([docs/fleet](docs/fleet/README.md), from KazuhaHub/infra-hub v0.15.0). The number jumps so that their
+  tags never repeat one that infra-hub used ([design](docs/design-fleet-merge.md)); there is no v0.9.0 to
+  v0.15.0 of Rackbook. Nothing changes in Rackbook itself, except that the deprecated MCP tool names say v0.17.0.
+- **v0.17.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
+  planned for v0.7.0, then v0.8.0, then v0.9.0, and moved again when v0.16.0 became the hub and agent release.
 
 ## Verifying releases
 
-Every release archive, `checksums.txt` and the container image carries a
+Every release archive, `checksums.txt`, the hub and agent binaries with their
+`SHA256SUMS`, and the container image carry a
 signed build provenance attestation (GitHub Artifact Attestations), and the
 image is also signed with cosign (keyless, by digest). Both are tied to this
 repository's release workflow.
@@ -2389,6 +2394,11 @@ repository's release workflow.
 gh attestation verify rackbook_0.2.3_linux_amd64.tar.gz --repo KazuhaHub/rackbook \
   --signer-workflow KazuhaHub/rackbook/.github/workflows/release.yml
 sha256sum --check --ignore-missing checksums.txt
+
+# The hub and the agent (Linux only; from v0.16.0)
+gh attestation verify infra-agent-linux-amd64 --repo KazuhaHub/rackbook \
+  --signer-workflow KazuhaHub/rackbook/.github/workflows/release.yml
+sha256sum --check --ignore-missing SHA256SUMS
 
 # Container image: provenance attestation
 gh attestation verify oci://ghcr.io/kazuhahub/rackbook:0.2.3 --repo KazuhaHub/rackbook \
@@ -2403,10 +2413,11 @@ cosign verify ghcr.io/kazuhahub/rackbook:0.2.3 \
 
 Verify by digest (`ghcr.io/kazuhahub/rackbook@sha256:...`) when you pin the
 image. A release is published only after the test suite passed natively on
-Linux, macOS and Windows (amd64 and arm64 each).
+Linux, macOS and Windows (amd64 and arm64 each). The hub and the agent are
+Linux programs: their tests run on Linux only, on both architectures.
 
 Releases are immutable. GoReleaser creates a **draft** release with every
-archive. The image is pushed only after that, and a final job publishes the
+archive and the hub and agent binaries. The image is pushed only after that, and a final job publishes the
 draft once the archives and the image are attested and signed. If any step
 fails, the release stays a draft (not visible as a release) and can be
 re-run. A published release's assets can never change.
@@ -2431,7 +2442,7 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
 - `rackbook mcp`：MCP 服务，让 AI 读取台账。工具名统一为 `<族>_<动作>`（`ledger_info`、`collections_list`、
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
   `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
-  `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.9.0 移除。
+  `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.17.0 移除。
 - `rackbook export`：导出 Markdown、`llms.txt`、JSON。
 
 写入时只替换被修改的那一条记录所在的行，注释、空行和原有格式保持不变，Git diff 一目了然。

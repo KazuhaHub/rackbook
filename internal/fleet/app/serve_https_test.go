@@ -66,7 +66,7 @@ func TestServeStartsWithHTTPSOnly(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	if code, body := get("/v1/healthz"); code != 200 || !strings.Contains(body, `"version"`) {
+	if code, body := get("/v1/healthz"); code != 200 || !strings.Contains(body, `"status":"ok"`) || strings.Contains(body, "version") {
 		t.Errorf("healthz: %d %s", code, body)
 	}
 	if code, body := get("/v1/iplist/edge"); code != 200 || !strings.Contains(body, `"11.9.0.0/24"`) {

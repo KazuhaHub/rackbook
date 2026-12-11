@@ -1,5 +1,18 @@
 # Changelog
 
+From v0.16.0 the hub and the agent are released with Rackbook and carry its version; v0.15.0 and earlier are
+releases of KazuhaHub/infra-hub.
+
+## v0.16.0
+
+### Changed
+
+- Released from KazuhaHub/rackbook: `infra-hub-linux-<arch>`, `infra-agent-linux-<arch>` and `SHA256SUMS` are files of
+  the Rackbook release with the same tag. Built with Rackbook's Go version.
+- `GET /v1/healthz` no longer reports `version`: the answer needs no sign-in. `infra-agent check-config` never read it.
+- `install.sh` needs `--release=vX.Y.Z` and installs that release from KazuhaHub/rackbook; it no longer follows the
+  newest release.
+
 ## v0.15.0
 
 ### Changed
