@@ -371,26 +371,65 @@ func TestRecorderSeesTheSuitesPushes(t *testing.T) {
 
 // Static checks --------------------------------------------------------------
 
-// nonTestSources lists the Go files under cmd and internal that are not tests.
-func nonTestSources(t *testing.T) []string {
+// fleetDirs are the hub and the agent (docs/fleet): other programs, which keep
+// read-only mirrors of a repository with their own git calls and never push.
+// modules.TestFleetBoundary keeps their code out of the console and the modules.
+var fleetDirs = []string{filepath.Join("cmd", "infra-hub"), filepath.Join("cmd", "infra-agent"), filepath.Join("internal", "fleet")}
+
+// sources lists the Go files under cmd and internal that are not tests, split
+// into Rackbook's own and the hub's and agent's.
+func sources(t *testing.T) (own, fleet []string) {
 	t.Helper()
 	root := testutil.RepoRoot(t)
-	var files []string
 	for _, dir := range []string{"cmd", "internal"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go") {
-				files = append(files, p)
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return err
 			}
-			return err
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			for _, fd := range fleetDirs {
+				if strings.HasPrefix(rel, fd+string(filepath.Separator)) {
+					fleet = append(fleet, p)
+					return nil
+				}
+			}
+			own = append(own, p)
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(files) < 20 {
-		t.Fatalf("found only %d sources", len(files))
+	if len(own) < 20 || len(fleet) < 20 {
+		t.Fatalf("found only %d sources of Rackbook and %d of the hub and agent", len(own), len(fleet))
 	}
-	return files
+	return own, fleet
+}
+
+// nonTestSources lists Rackbook's own Go files under cmd and internal that are
+// not tests: everything but the hub and the agent.
+func nonTestSources(t *testing.T) []string {
+	t.Helper()
+	own, _ := sources(t)
+	return own
+}
+
+// The hub and the agent only read repositories: no source of theirs names the
+// push subcommand.
+func TestStaticTheHubAndAgentNeverPush(t *testing.T) {
+	t.Parallel()
+	_, fleet := sources(t)
+	for _, f := range fleet {
+		b, _ := os.ReadFile(f)
+		for i, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, `"push"`) || strings.Contains(line, "send-pack") {
+				t.Errorf("%s:%d: the hub and the agent must not push", f, i+1)
+			}
+		}
+	}
 }
 
 func TestStaticNoForcePushAnywhereButSafegit(t *testing.T) {
