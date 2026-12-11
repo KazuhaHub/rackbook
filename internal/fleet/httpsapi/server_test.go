@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kazuhahub/rackbook/internal/fleet/bundle"
 	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 	"github.com/kazuhahub/rackbook/internal/fleet/state"
 )
@@ -105,6 +106,52 @@ func TestNonceRefusals(t *testing.T) {
 	}
 	if h.s.nonces.size() != 0 {
 		t.Errorf("%d nonces left", h.s.nonces.size())
+	}
+}
+
+// challengePlain asks for a challenge with the given request body and returns the decrypted plaintext.
+func challengePlain(t *testing.T, h *testHub, body string) []byte {
+	t.Helper()
+	code, doc := h.do(t, "POST", "/v1/challenge", body)
+	if code != 200 {
+		t.Fatalf("challenge %s: %d %v", body, code, doc)
+	}
+	plain, err := decryptWith(h.ids["h1"], doc["challenge"].(string))
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	return plain
+}
+
+func TestChallengeFormat(t *testing.T) {
+	h := newHub(t)
+	for _, body := range []string{`{"host":"h1"}`, `{"host":"h1","format":1}`} {
+		if plain := challengePlain(t, h, body); len(plain) != 32 {
+			t.Errorf("%s: the plaintext is %d bytes, want the 32 nonce bytes", body, len(plain))
+		}
+	}
+	plain := challengePlain(t, h, `{"host":"h1","format":2}`)
+	if len(plain) != len(bundle.ChallengePrefix)+32 || !bytes.HasPrefix(plain, []byte(bundle.ChallengePrefix)) {
+		t.Fatalf("format 2: the plaintext is %d bytes, or has the wrong prefix", len(plain))
+	}
+	// The nonce of a format 2 challenge is the one /v1/report accepts.
+	nonce := nonceHex([32]byte(plain[len(bundle.ChallengePrefix):]))
+	if code, doc := h.do(t, "POST", "/v1/report", reportBodyFor("h1", nonce, goodReport)); code != 200 {
+		t.Errorf("report with the nonce of a format 2 challenge: %d %v", code, doc)
+	}
+}
+
+// A format that is not 1 or 2 is refused, null included (it is not the same as absent). Its own hub keeps the requests
+// of both tests under the limiter burst.
+func TestChallengeFormatRefusals(t *testing.T) {
+	h := newHub(t)
+	for _, body := range []string{
+		`{"host":"h1","format":3}`, `{"host":"h1","format":0}`, `{"host":"h1","format":-1}`, `{"host":"h1","format":"2"}`,
+		`{"host":"h1","format":null}`, `{"host":"h1","format":2.5}`, `{"host":"h1","format":true}`,
+	} {
+		if code, doc := h.do(t, "POST", "/v1/challenge", body); code != 400 || errCode(doc) != "bad_request" {
+			t.Errorf("%s: %d %v", body, code, doc)
+		}
 	}
 }
 

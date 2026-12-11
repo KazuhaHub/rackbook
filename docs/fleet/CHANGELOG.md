@@ -3,6 +3,24 @@
 From v0.16.0 the hub and the agent are released with Rackbook and carry its version; v0.15.0 and earlier are
 releases of KazuhaHub/infra-hub.
 
+## v0.16.1
+
+### Security
+
+- A hostile hub could use an agent to decrypt a secret. The agent decrypted whatever the hub sent as a challenge and
+  returned the plaintext if it was 32 bytes, and a SOPS data key that is encrypted to the host's age key is also 32
+  bytes. The hub could not forge a bundle, but it could learn such a key. This affects every release up to v0.16.0,
+  including infra-hub v0.15.0 and older.
+- Challenge format 2. The agent asks with `"format":2` and accepts only a plaintext that is `infra-hub challenge v2`, a
+  line feed and the 32 nonce bytes; it never falls back to the bare 32 byte form. The hub answers format 2 that way, and
+  still answers a request without `format` (or with `"format":1`) with the bare nonce, for older agents. Any other value
+  is a 400 `bad_request`. `POST /v1/report` is unchanged.
+- Upgrade the hubs first, then the agents. An agent of v0.16.1 cannot report to a hub older than v0.16.1 until that hub is
+  upgraded (a hub older than v0.16.1 refuses the request with a 400); the agent still fetches, verifies and
+  applies the configuration, and logs `report not delivered`. Until its hubs are upgraded, the host's last-report time
+  shown by `infra-hub status` and Rackbook stops moving; configuration is still applied. A v0.16.1 hub still serves
+  agents of older versions.
+
 ## v0.16.0
 
 ### Changed

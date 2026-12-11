@@ -2378,6 +2378,9 @@ Release plan (details in `docs/design-v0.2.md`, "Versioning"):
   here ([docs/fleet](docs/fleet/README.md), from KazuhaHub/infra-hub v0.15.0). The number jumps so that their
   tags never repeat one that infra-hub used ([design](docs/design-fleet-merge.md)); there is no v0.9.0 to
   v0.15.0 of Rackbook. Nothing changes in Rackbook itself, except that the deprecated MCP tool names say v0.17.0.
+- **v0.16.1**: a security fix in the hub and the agent: the agent no longer decrypts a bare 32 byte challenge, which a
+  hostile hub could have used to read a SOPS data key ([changelog](docs/fleet/CHANGELOG.md)). Upgrade the hubs first.
+  Nothing changes in Rackbook itself.
 - **v0.17.0** (planned): one record per file storage; the deprecated MCP tool names are removed. Both were
   planned for v0.7.0, then v0.8.0, then v0.9.0, and moved again when v0.16.0 became the hub and agent release.
 

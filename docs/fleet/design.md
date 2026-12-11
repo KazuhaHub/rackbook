@@ -100,7 +100,8 @@ no CA of our own either. It works like an SSH host key:
 Why this is acceptable: the config bundle is signed by infra's CI and age-encrypted to each host, so hub TLS is a second
 layer on top of end-to-end protection, not the only one. A stolen hub key lets someone impersonate a hub (to read what
 agents send it, or to withhold and delay updates) but not inject configuration: a bundle they forge fails the
-signature check, and they cannot read secrets that are not encrypted to them.
+signature check, and (from v0.16.1) they cannot read secrets that are not encrypted to them: before that, a hostile hub could
+have an agent decrypt a secret that was encrypted to the host's key (see "machine to infra").
 
 Certificates that the hub obtains **for the machines' own services** (DERP and so on) still come from Let's Encrypt,
 because those are used by the public.
@@ -135,11 +136,19 @@ Reports go over HTTPS, authenticated by **challenge-response with the machine's 
 The nonce is single-use with a short TTL, so a captured report cannot be replayed. Only the holder of the age private
 key can read the nonce, so no password or token is stored on the machine.
 
+The agent decrypts whatever the hub sends and gives the plaintext back, so the plaintext must be something that is
+recognisably a challenge. A 32 byte nonce is not: a SOPS data key encrypted to the host's age key is also 32 bytes, so a
+hostile hub could send one as a "challenge" and read the data key from the answer. From v0.16.1 the request carries
+`"format":2` and the plaintext is the text `infra-hub challenge v2` and a line feed, followed by the 32 nonce bytes. The
+agent accepts only exactly that, and never a bare 32 byte plaintext, whatever the hub says. A request without `format`
+(or with `"format":1`) still gets the bare nonce, for agents of v0.16.0 and older; any other value is a `400 bad_request`.
+`/v1/report` is unchanged: it still takes the 32 nonce bytes in hex.
+
 Only age X25519 recipients (`age1...`) are supported as a host's `agePublicKey`; plugin and post-quantum recipient
 types are rejected when the config is read.
 
-Implemented in phase 1: `POST /v1/challenge` (body `{"host":"<name>"}`) returns the age-armored ciphertext of a random
-32-byte nonce, encrypted to the host's `agePublicKey` from the hub config. `POST /v1/report` carries
+Implemented in phase 1: `POST /v1/challenge` (body `{"host":"<name>","format":2}`, `format` optional) returns the
+age-armored ciphertext of a random 32-byte nonce (with the format 2 prefix), encrypted to the host's `agePublicKey` from the hub config. `POST /v1/report` carries
 `{"apiVersion":"v1","host":...,"nonce":"<hex of the decrypted nonce>","report":{...}}`. A nonce is single use, valid
 5 minutes, held in memory (bounded). Challenges are rate limited per host and per peer address. The report is
 validated (`appliedCommit` or empty, `result` one of ok, failed, verified, rejected, unreachable, unchanged, `message`, `time`, `features[]`; at most 64 KiB), the latest one per
@@ -184,7 +193,8 @@ version and falls back to it if the new one cannot report within N minutes.
 ## Threat notes
 
 - A compromised hub can withhold or delay updates and can see report contents it is sent, but it cannot forge a config
-  bundle (signature) or read secrets not encrypted to it, and it never holds machine certificate keys.
+  bundle (signature) or, from v0.16.1, read secrets not encrypted to it (an agent of v0.16.0 or older decrypts any 32 byte
+  secret a hub sends as a challenge, see "machine to infra"), and it never holds machine certificate keys.
 - A compromised network path sees only TLS traffic to a hub that holds the pinned key; replay of reports fails on the
   nonce.
 - The hub identity key is shared by all hubs, so a leak of it from one hub is a leak for all: rotate it (agents first).
