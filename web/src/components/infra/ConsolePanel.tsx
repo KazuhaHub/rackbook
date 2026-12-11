@@ -104,7 +104,6 @@ function PackageTable({ result }: { result: Record<string, unknown> | undefined 
   if (!list) return null
   return (
     <div className="mb-3">
-      <h4 className="mb-1 text-sm font-medium">{c.title}</h4>
       {list.rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{c.none}</p>
       ) : (

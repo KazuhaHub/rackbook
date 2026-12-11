@@ -1674,7 +1674,6 @@ const messages = {
         rebooting: '正在重启。机器恢复前不会监听。',
       },
       packages: {
-        title: '可升级的软件包',
         none: '没有可升级的软件包。',
         name: '软件包',
         current: '已安装',

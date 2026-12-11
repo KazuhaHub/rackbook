@@ -1672,7 +1672,6 @@ const messages = {
         rebooting: '正在重新啟動。機器恢復前不會監聽。',
       },
       packages: {
-        title: '可升級的套件',
         none: '沒有可升級的套件。',
         name: '套件',
         current: '已安裝',

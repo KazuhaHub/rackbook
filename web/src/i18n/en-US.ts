@@ -1678,7 +1678,6 @@ const messages = {
         rebooting: 'Rebooting. The machine will not listen until it is back.',
       },
       packages: {
-        title: 'Packages that can be upgraded',
         none: 'Nothing to upgrade.',
         name: 'Package',
         current: 'Installed',
