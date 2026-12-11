@@ -14,6 +14,9 @@ function infraNotes(it: ActivityItem): string[] {
   ].filter(Boolean)
 }
 
+/** The name of a console action as the panel words it; an action this version does not know is shown as sent. */
+const consoleAction = (action?: string) => t.infra.console.actions[action ?? ''] ?? action ?? ''
+
 /** A sentence for an infra event, with how the person was an administrator when that was not by name. */
 function withInfra(s: string, it: ActivityItem): string {
   const via = it.infra_via && it.infra_via !== 'identity' ? t.activity.events.infra.admin[it.infra_via] : ''
@@ -51,6 +54,20 @@ function baseSentence(it: ActivityItem): string {
       return withInfra(e.secretRevealed(it.host ?? ''), it)
     case 'secret_reveal_refused':
       return withInfra(e.secretRevealRefused(it.host ?? ''), it)
+    case 'console_started': {
+      const args = detailValue(it, 'args:') ?? ''
+      return withInfra(e.consoleStarted(consoleAction(it.action), it.host ?? '', args === '{}' || args === 'null' ? '' : args), it)
+    }
+    case 'console_finished': {
+      const outcome = it.outcome ?? ''
+      return e.consoleFinished(consoleAction(it.action), it.host ?? '', e.consoleOutcomes[outcome] ?? outcome, it.code ? (e.consoleReasons[it.code] ?? it.code) : '')
+    }
+    case 'console_refused': {
+      // "agent_refused:no_answer": the code, then the reason the machine gave
+      const [code = '', reason = ''] = (it.code ?? '').split(':', 2)
+      const why = e.consoleCodes[code] ?? code
+      return withInfra(e.consoleRefused(consoleAction(it.action), it.host ?? '', reason ? `${why}${t.common.paren(reason)}` : why), it)
+    }
     case 'reencrypted':
       return withInfra(e.reencrypted(it.host ?? ''), it)
     case 'accept_remote':
