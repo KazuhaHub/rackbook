@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -648,8 +647,29 @@ func shortDir(t *testing.T) string {
 	return dir
 }
 
+// leftovers lists the entries of dir other than the ones named in keep.
+func leftovers(t *testing.T, dir string, keep ...string) []string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range ents {
+		skip := false
+		for _, k := range keep {
+			skip = skip || e.Name() == k
+		}
+		if !skip {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 func TestConsoleSocketModeAndStaleFile(t *testing.T) {
-	sock := filepath.Join(shortDir(t), "s")
+	dir := shortDir(t)
+	sock := filepath.Join(dir, "s")
 	// A socket left behind by a hub that died.
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -660,36 +680,54 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 	if fi, err := os.Lstat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 {
 		t.Fatalf("no stale socket: %v", err)
 	}
-	// A permissive umask must not show in the socket, and the umask is put back afterwards.
-	oldMask := syscall.Umask(0)
-	defer syscall.Umask(oldMask)
+	// The stale socket is given mode 0666 so that the new one (0660) can be told apart from it.
+	if err := os.Chmod(sock, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// From the moment the new socket is at the path, nothing but mode 0660 may be seen there.
+	watchStop := make(chan struct{})
+	watchDone := make(chan []string)
+	go func() {
+		var bad []string
+		for {
+			select {
+			case <-watchStop:
+				watchDone <- bad
+				return
+			default:
+			}
+			if fi, err := os.Lstat(sock); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				if p := fi.Mode().Perm(); p != 0o666 && p != 0o660 {
+					bad = append(bad, p.String())
+				}
+			}
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); NewConsole(nil).ServeSocket(ctx, sock) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if c, err := net.Dial("unix", sock); err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stale socket was not replaced")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// The socket accepts connections a moment before it is widened to 0660: wait for the mode.
 	for {
 		fi, err := os.Lstat(sock)
 		if err == nil && fi.Mode().Perm() == 0o660 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("socket mode %v, error %v", fi, err)
+			t.Fatalf("the stale socket was not replaced: %v %v", fi, err)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
-	if got := syscall.Umask(0); got != 0 {
-		t.Errorf("the umask was left at %04o", got)
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("the new socket does not accept: %v", err)
+	}
+	c.Close()
+	close(watchStop)
+	if bad := <-watchDone; len(bad) > 0 {
+		t.Errorf("the socket was seen with mode %v", bad)
+	}
+	if left := leftovers(t, dir, "s"); len(left) > 0 {
+		t.Errorf("temporary entries left behind: %v", left)
 	}
 	cancel()
 	select {
@@ -697,10 +735,17 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeSocket did not return")
 	}
+	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
+		t.Errorf("the socket was not removed on shutdown: %v", err)
+	}
+	if left := leftovers(t, dir); len(left) > 0 {
+		t.Errorf("entries left behind after shutdown: %v", left)
+	}
 }
 
 func TestConsoleSocketPathThatIsNotASocketIsLeftAlone(t *testing.T) {
-	path := filepath.Join(shortDir(t), "s")
+	dir := shortDir(t)
+	path := filepath.Join(dir, "s")
 	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -713,6 +758,24 @@ func TestConsoleSocketPathThatIsNotASocketIsLeftAlone(t *testing.T) {
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != "keep me" {
 		t.Errorf("the file was touched: %q %v", b, err)
+	}
+	if left := leftovers(t, dir, "s"); len(left) > 0 {
+		t.Errorf("temporary entries left behind: %v", left)
+	}
+}
+
+func TestConsoleSocketPathThatIsTooLongTurnsTheConsoleOff(t *testing.T) {
+	dir := shortDir(t)
+	path := filepath.Join(dir, strings.Repeat("x", sunPathMax))
+	done := make(chan struct{})
+	go func() { defer close(done); NewConsole(nil).ServeSocket(context.Background(), path) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeSocket did not give up")
+	}
+	if left := leftovers(t, dir); len(left) > 0 {
+		t.Errorf("temporary entries left behind: %v", left)
 	}
 }
 

@@ -49,15 +49,20 @@ func DefaultPaths() Paths {
 
 // Times of the actions that tests look at.
 const (
-	// UpgradeTimeout bounds apt.upgrade and packages.repair. It is below agent.DefaultLockTimeout (what a configuration
-	// run waits for the infra lock) and below infra-pull's LOCK_MAX, so that a waiting run never fails with "another
-	// run holds" because of the console.
+	// UpgradeTimeout bounds apt.upgrade and packages.repair. Like every action timeout it stays below the 30 minutes
+	// that a configuration run waits for the infra lock (agent.DefaultLockTimeout), so that a waiting run never gives up
+	// because of the console.
 	UpgradeTimeout = 20 * time.Minute
 
 	killGrace = 10 * time.Second
 	// pumpGrace is how long the output is read after the process is gone (a child that escaped its group may still hold
 	// the pipe).
 	pumpGrace = 2 * time.Second
+
+	// StopWait is how long the agent waits for the console after it asked it to stop: an action that cannot be
+	// cancelled gets SIGTERM, then SIGKILL after killGrace, its output is read for pumpGrace more, and its result line is
+	// written; the rest is a margin.
+	StopWait = killGrace + pumpGrace + 3*time.Second
 )
 
 var (

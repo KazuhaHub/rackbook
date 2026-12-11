@@ -83,8 +83,10 @@ type ConsoleConfig struct {
 	Socket string `json:"socket"`
 }
 
-// MaxSocketPath is the longest socket path the kernel accepts (sun_path is 108 bytes with its NUL).
-const MaxSocketPath = 107
+// MaxSocketPath is the longest socket path the hub accepts. A unix socket address holds 107 bytes (sun_path is 108 with
+// its NUL), and the hub first makes the socket in a temporary directory next to its final name ("/.c-" and up to 10
+// digits, then "/s": 16 bytes more than the directory), so the final path is kept 14 bytes under that.
+const MaxSocketPath = 93
 
 // GitHubApp is the GitHub App the hub authenticates as.
 type GitHubApp struct {

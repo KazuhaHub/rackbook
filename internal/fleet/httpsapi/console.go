@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -449,35 +450,13 @@ func readLine(conn net.Conn) ([]byte, error) {
 // ServeSocket listens on the unix socket at path for Rackbook until ctx ends. Every failure is logged and leaves the
 // console off; it never stops the hub.
 func (c *Console) ServeSocket(ctx context.Context, path string) {
-	if fi, err := os.Lstat(path); err == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			slog.Error("console is off: the socket path exists and is not a socket", "path", path)
-			return
-		}
-		if err := os.Remove(path); err != nil {
-			slog.Error("console is off: cannot remove the old socket", "path", path, "err", err)
-			return
-		}
-	} else if !os.IsNotExist(err) {
-		slog.Error("console is off: cannot look at the socket path", "path", path, "err", err)
-		return
-	}
 	ln, err := listenUnix(path)
 	if err != nil {
 		slog.Error("console is off: cannot listen", "path", path, "err", err)
 		return
 	}
+	defer os.Remove(path)
 	defer ln.Close()
-	// The socket was made for its owner alone. It is widened to its group only if the path is still the socket just
-	// made (a link put there since would be followed by chmod).
-	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSocket == 0 {
-		slog.Error("console is off: the socket path was replaced", "path", path)
-		return
-	}
-	if err := os.Chmod(path, 0o660); err != nil {
-		slog.Error("console is off: cannot set the socket mode", "path", path, "err", err)
-		return
-	}
 	slog.Info("console socket listening", "path", path)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -526,18 +505,62 @@ func (c *Console) ServeSocket(ctx context.Context, path string) {
 	}
 }
 
-// umaskMu serializes the change of the process's umask around the creation of the socket.
-var umaskMu sync.Mutex
+// sunPathMax is the longest path a unix socket can be bound to on Linux (108 bytes with the closing zero).
+const sunPathMax = 107
 
-// listenUnix listens on a unix socket that is created with mode 0600 whatever the umask is, so that it is never
-// reachable by others, not even for a moment. The umask of the process is put back at once. (A file that another
-// goroutine of the hub creates in that moment gets the stricter mode, which is harmless.)
+// listenUnix listens on a unix socket at path that is never reachable by anyone but its owner and group, not even for a
+// moment, and without touching the umask (which belongs to the whole process). The socket is made inside a fresh
+// directory that only this user can enter, next to path so that the move stays on one file system; it is given mode
+// 0660 there and then moved to its name, over a socket left behind by a hub that died. A path that exists and is not a
+// socket is never touched. The caller removes the socket when it is done.
 func listenUnix(path string) (net.Listener, error) {
-	umaskMu.Lock()
-	defer umaskMu.Unlock()
-	old := syscall.Umask(0o177)
-	defer syscall.Umask(old)
-	return net.Listen("unix", path)
+	if err := checkSocketPath(path); err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(path), ".c-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		return nil, err
+	}
+	bound := filepath.Join(tmp, "s")
+	if len(bound) > sunPathMax || len(path) > sunPathMax {
+		return nil, errors.New("the socket path is too long for a unix socket: use a shorter one")
+	}
+	ln, err := net.Listen("unix", bound)
+	if err != nil {
+		return nil, err
+	}
+	// The listener must not unlink the name it was bound to: that name is gone after the move.
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := os.Chmod(bound, 0o660); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	// Looked at again just before the move, so that something put there in the meantime is not replaced.
+	if err := checkSocketPath(path); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	if err := os.Rename(bound, path); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// checkSocketPath accepts a path that does not exist or is a socket.
+func checkSocketPath(path string) error {
+	fi, err := os.Lstat(path)
+	switch {
+	case err == nil && fi.Mode()&os.ModeSocket == 0:
+		return errors.New("the socket path exists and is not a socket")
+	case err != nil && !os.IsNotExist(err):
+		return err
+	}
+	return nil
 }
 
 // peerUID is the uid of the process on the other end of conn, for the log; -1 when unknown.

@@ -556,3 +556,71 @@ func TestOptionsDefaults(t *testing.T) {
 		t.Errorf("%+v", DefaultPaths())
 	}
 }
+
+// The peer is lost while an upgrade runs: the agent stays in that session until the program has finished, does not
+// listen meanwhile, holds the lock until then and writes the result; only then does it listen again.
+func TestRunLostPeerDuringAnUpgradeKeepsTheSessionUntilItIsDone(t *testing.T) {
+	e := newRunEnv(t, true)
+	dir := t.TempDir()
+	gate := filepath.Join(dir, "gate")
+	e.st.ctrl("apt-get", "while [ ! -e '"+gate+"' ]; do sleep 0.05; done")
+	streams := e.hub.pairWith(strings.Repeat("ab", 16))
+	e.start()
+	s, ps := e.nextSession(streams)
+	s.open(testHost, "alice@example.org", "r")
+	s.run(1, ActionAptUpgrade, nil)
+	if m := s.recvMap(); m["type"] != "started" {
+		t.Fatalf("%v", m)
+	}
+	waitFor(t, 20*time.Second, "the apt-get stub", func() bool {
+		for _, c := range e.st.calls() {
+			if c.Prog == "apt-get" {
+				return true
+			}
+		}
+		return false
+	})
+	ps.close() // the peer is gone
+	time.Sleep(300 * time.Millisecond)
+	n := e.attachCount()
+	time.Sleep(500 * time.Millisecond)
+	if m := e.attachCount(); m != n {
+		t.Errorf("the agent listened again while the upgrade runs: %d -> %d", n, m)
+	}
+	if l, err := agent.LockFile(context.Background(), e.opts.InfraLock, 0); err == nil {
+		l.Close()
+		t.Error("the lock was let go while the upgrade runs")
+	}
+	if n := len(e.audit.events(t, "result")); n != 0 {
+		t.Errorf("%d result lines before the upgrade ended", n)
+	}
+	if n := len(e.audit.events(t, "end")); n != 0 {
+		t.Errorf("%d end lines before the upgrade ended", n)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 20*time.Second, "the result line", func() bool { return len(e.audit.events(t, "result")) == 1 })
+	if r := e.audit.events(t, "result")[0]; r["ok"] != true || r["action"] != ActionAptUpgrade || r["exit"] != 0.0 {
+		t.Errorf("result line %v", r)
+	}
+	waitFor(t, 20*time.Second, "the end line", func() bool { return len(e.audit.events(t, "end")) == 1 })
+	if r := e.audit.events(t, "end")[0]["reason"]; r != "connection closed" {
+		t.Errorf("end reason %v", r)
+	}
+	waitFor(t, 20*time.Second, "the agent to listen again", func() bool { return e.attachCount() > n })
+	l, err := agent.LockFile(context.Background(), e.opts.InfraLock, 0)
+	if err != nil {
+		t.Fatalf("the lock is still held: %v", err)
+	}
+	l.Close()
+}
+
+func TestStopWaitCoversTheKillAndTheOutput(t *testing.T) {
+	if StopWait < killGrace+pumpGrace+time.Second {
+		t.Errorf("StopWait %v leaves no margin after %v + %v", StopWait, killGrace, pumpGrace)
+	}
+	if StopWait > 20*time.Second {
+		t.Errorf("StopWait %v does not fit the agent's stop time", StopWait)
+	}
+}

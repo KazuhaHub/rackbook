@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -804,7 +805,7 @@ func TestSessionWatchesTheSettings(t *testing.T) {
 func TestSessionRebootOrder(t *testing.T) {
 	e := newSessEnv(t)
 	stamp := filepath.Join(t.TempDir(), "stamp")
-	e.st.ctrl("systemctl", "date +%s%N > "+stamp)
+	e.st.ctrl("systemctl", "echo printed by the command; date +%s%N > "+stamp)
 	s := e.open()
 	s.run(1, ActionReboot, nil)
 	r := s.collect(1)
@@ -812,6 +813,11 @@ func TestSessionRebootOrder(t *testing.T) {
 		t.Fatalf("%+v", r.Done)
 	}
 	msgs := s.drain()
+	for _, m := range msgs {
+		if m["type"] == "output" {
+			t.Errorf("an output message after done of the reboot: %v", m)
+		}
+	}
 	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "reboot" {
 		t.Errorf("%v", msgs)
 	}
@@ -894,13 +900,20 @@ func TestSessionRebootRefusedWhileAConfigurationRunHoldsTheLock(t *testing.T) {
 
 func TestSessionRebootThatFailsReleasesTheLock(t *testing.T) {
 	e := newSessEnv(t)
-	e.st.ctrl("systemctl", "exit 1")
+	e.st.ctrl("systemctl", "echo the command said no; exit 1")
 	s := e.open()
 	s.run(1, ActionReboot, nil)
-	s.collect(1) // done was sent before the command ran
+	if r := s.collect(1); r.Done["ok"] != true || r.Output != "" { // done was sent before the command ran
+		t.Errorf("%+v", r)
+	}
 	msgs := s.drain()
 	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "reboot failed" {
 		t.Errorf("%v", msgs)
+	}
+	for _, m := range msgs {
+		if m["type"] == "output" || m["type"] == "done" {
+			t.Errorf("a message for the reboot after its done: %v", m)
+		}
 	}
 	res := e.result()
 	if res.Reboot || res.Reason != "reboot failed" {
@@ -912,8 +925,23 @@ func TestSessionRebootThatFailsReleasesTheLock(t *testing.T) {
 	}
 	l.Close()
 	rs := e.audit.events(t, "result")
-	if len(rs) != 2 || rs[1]["ok"] != false {
+	if len(rs) != 2 || rs[0]["ok"] != true || rs[1]["ok"] != false || rs[0]["id"] != rs[1]["id"] ||
+		rs[1]["error"] == "" || !strings.Contains(fmt.Sprint(rs[1]["output"]), "the command said no") {
 		t.Errorf("results %v", rs)
+	}
+	if ends := e.audit.events(t, "end"); len(ends) != 1 || ends[0]["reason"] != "reboot failed" {
+		t.Errorf("end lines %v", ends)
+	}
+	// The hubs were told "reboot" before the command and "reboot failed" after it.
+	var reasons []string
+	for _, ev := range e.hub.waitEvents(3) {
+		if ev["kind"] == "end" {
+			reasons = append(reasons, fmt.Sprint(ev["reason"]))
+		}
+	}
+	sort.Strings(reasons)
+	if strings.Join(reasons, ",") != "reboot,reboot failed" {
+		t.Errorf("end events with reasons %v", reasons)
 	}
 }
 
@@ -933,6 +961,44 @@ func TestSessionPanicInAnActionEndsTheSession(t *testing.T) {
 	}
 	if !e.g.faulted.Load() {
 		t.Error("the guard does not know about the fault")
+	}
+	// The action still has exactly one result line, and it no longer counts as running.
+	rs := e.audit.events(t, "result")
+	if len(rs) != 1 || rs[0]["ok"] != false || rs[0]["error"] != "internal" || rs[0]["action"] != ActionUnitStatus {
+		t.Errorf("result lines %v", rs)
+	}
+	if id := e.s.active.Load(); id != 0 {
+		t.Errorf("the action %d is still active", id)
+	}
+}
+
+// A reboot that panics after it took the lock and before its hold is armed lets the lock go and fires the signal that
+// the console waits for, so that Run never waits for a reboot that is not happening.
+func TestSessionRebootPanicBeforeTheHoldReleasesTheLock(t *testing.T) {
+	e := newSessEnv(t)
+	e.s.testAfterLock = func() { panic("forced") }
+	s := e.open()
+	s.run(1, ActionReboot, nil)
+	s.drain()
+	res := e.result()
+	if res.Reason != "fault" || !res.Reboot || res.RebootEnd == nil {
+		t.Fatalf("%+v", res)
+	}
+	select {
+	case <-res.RebootEnd:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end of the reboot was never signalled")
+	}
+	waitFor(t, 10*time.Second, "the lock to be let go", func() bool { return !e.lockHeld() })
+	if len(e.st.calls()) != 0 {
+		t.Errorf("systemctl ran: %+v", e.st.calls())
+	}
+	rs := e.audit.events(t, "result")
+	if len(rs) != 1 || rs[0]["ok"] != false || rs[0]["error"] != "internal" {
+		t.Errorf("result lines %v", rs)
+	}
+	if id := e.s.active.Load(); id != 0 {
+		t.Errorf("the action %d is still active", id)
 	}
 }
 
@@ -1071,9 +1137,11 @@ func TestSessionRebootHoldEnds(t *testing.T) {
 	}
 }
 
-// An upgrade is not killed because its session ended: it runs to its end, holds the lock until then and its result is
-// audited. A session that starts meanwhile cannot take the lock.
-func TestSessionUpgradeOutlivesItsSession(t *testing.T) {
+// An upgrade is not killed because the session's context ended (as it does in a fault elsewhere in the console): it
+// runs to its end, holds the lock until then and its result is audited. A session that starts meanwhile cannot take
+// the lock. (A peer that is lost is another case: the session then waits for the action; see
+// TestRunLostPeerDuringAnUpgradeKeepsTheSessionUntilItIsDone.)
+func TestSessionUpgradeOutlivesTheSessionContext(t *testing.T) {
 	e := newSessEnv(t)
 	gate, marker := holdUpgrade(e)
 	s := e.open()

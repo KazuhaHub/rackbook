@@ -70,6 +70,12 @@ type session struct {
 	ref     string
 
 	endWitnessed atomic.Bool
+	// lastResult is the id of the action whose result line was written last by complete (0: none yet), so that an
+	// action that panics still gets exactly one.
+	lastResult atomic.Int64
+
+	// testAfterLock, when set, is called by a reboot right after it took the infra lock (tests inject a panic there).
+	testAfterLock func()
 }
 
 // sessionResult is how a session ended.
@@ -645,17 +651,47 @@ func (s *session) finish(reason string, started time.Time, sayEnd bool) {
 
 // execute runs one action in its own goroutine, and writes its audit line and its answer: the audit line does not
 // depend on the answer being delivered, and the session loop is not needed for either.
+//
+// A panic in the action still gets exactly one audit result line (error code internal) and the action no longer counts
+// as running; the panic then goes on to the guard, which ends the session as a fault. For a reboot the signal that the
+// host's hold is over is fired too, unless the hold was armed (then the timer fires it): the console never waits for a
+// reboot that is not going to happen.
 func (s *session) execute(ctx context.Context, cancel context.CancelFunc, id int64, p *plan, rb *signal) actionResult {
 	defer cancel()
+	armed := false
+	defer func() {
+		v := recover()
+		if rb != nil && !armed {
+			rb.fire()
+		}
+		if v == nil {
+			return
+		}
+		s.actionPanicked(id, p.name)
+		panic(v)
+	}()
 	s.rmu.Lock() // the answer of the action before this one is written first
 	_ = s.send(startedMsg{Type: typeStarted, ID: id})
 	s.rmu.Unlock()
 	if p.reboot {
-		return s.reboot(ctx, id, p, rb)
+		return s.reboot(ctx, id, p, rb, &armed)
 	}
 	out := s.runner.run(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, s.deadCh)
 	s.complete(id, p.name, out, true)
 	return actionResult{id: id, p: p, out: out}
+}
+
+// actionPanicked is called when an action panicked: it writes the result line if the action had not written one (and
+// tells the peer), and clears the active state. It never panics itself.
+func (s *session) actionPanicked(id int64, name string) {
+	defer func() { _ = recover() }()
+	if s.lastResult.Load() != id {
+		s.complete(id, name, outcome{exit: -1, err: werr(codeInternal, "the action failed inside the agent")}, true)
+		return
+	}
+	s.rmu.Lock()
+	s.active.CompareAndSwap(id, 0)
+	s.rmu.Unlock()
 }
 
 // complete writes the audit line of an action and sends its answer. With clear the action no longer counts as running
@@ -668,30 +704,71 @@ func (s *session) complete(id int64, name string, out outcome, clear bool) {
 		s.active.CompareAndSwap(id, 0)
 	}
 	s.auditResult(id, name, out)
+	s.lastResult.Store(id)
 	s.sendDone(id, out)
+}
+
+// textTail keeps the first n bytes it is given; it is safe to write from another goroutine.
+type textTail struct {
+	mu  sync.Mutex
+	n   int
+	buf []byte
+}
+
+func (t *textTail) add(chunk string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if room := t.n - len(t.buf); room > 0 {
+		t.buf = append(t.buf, chunk[:min(room, len(chunk))]...)
+	}
+}
+
+func (t *textTail) text() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.ToValidUTF8(string(t.buf), "?")
 }
 
 // reboot is the one action with its own order: the lock first, then the audit line, the answer and the witness events,
 // and only then the command, with the lock still held (a configuration run must not start while the host goes down).
 // Nothing in it waits for the peer: a write that does not go through is dropped after the write time.
 //
-// When the command succeeds the lock is kept for the hold time, so that no configuration run starts while the host goes
-// down. If the host is still up then, the lock is let go, an error is logged and the console listens again.
-func (s *session) reboot(ctx context.Context, id int64, p *plan, rb *signal) actionResult {
+// Once done has been sent nothing more is sent to the peer for this id: the text the command prints goes to the agent's
+// log and, if the command fails, to the second result line. When the command succeeds the lock is kept for the hold
+// time, so that no configuration run starts while the host goes down. If the host is still up then, the lock is let go,
+// an error is logged and the console listens again.
+//
+// When the command fails the peer has already been told "rebooting". The failure is then written as a second result
+// line for the same id (ok false), a second end event is sent to the hubs (reason "reboot failed"), the lock is let go
+// and the session ends with the reason "reboot failed".
+//
+// If anything returns or panics before the hold is armed (*armed), the lock is let go (and execute fires the signal).
+func (s *session) reboot(ctx context.Context, id int64, p *plan, rb *signal, armed *bool) actionResult {
 	release, e := s.runner.lock(ctx)
 	if e != nil {
 		out := outcome{exit: -1, err: e}
 		s.complete(id, p.name, out, true)
-		rb.fire()
 		return actionResult{id: id, p: p, out: out}
+	}
+	defer func() {
+		if !*armed {
+			release()
+		}
+	}()
+	if s.testAfterLock != nil {
+		s.testAfterLock()
 	}
 	out := outcome{ok: true, result: map[string]any{"note": "rebooting"}}
 	s.complete(id, p.name, out, false) // the session ends with this action: nothing more is accepted
 	s.endWitnessed.Store(true)
 	s.wit.send(s.endEvent("reboot"), 5*time.Second)
-	eout := s.runner.exec(ctx, p, func(chunk string) { s.sendOutput(id, chunk) }, nil, s.deadCh)
+	text := &textTail{n: 1024}
+	eout := s.runner.exec(ctx, p, text.add, nil, s.deadCh)
 	if eout.ok {
 		hold := s.runner.rebootWait()
+		if t := text.text(); t != "" {
+			slog.Info("systemctl reboot printed", "session", s.hubSession, "text", t)
+		}
 		// The timer refers to release, which keeps the lock's file descriptor open.
 		time.AfterFunc(hold, func() {
 			slog.Error("the host is still up after systemctl reboot; the infra lock is let go and the console listens again",
@@ -699,15 +776,17 @@ func (s *session) reboot(ctx context.Context, id int64, p *plan, rb *signal) act
 			release()
 			rb.fire()
 		})
+		*armed = true
 		return actionResult{id: id, p: p, out: out, endAfter: "reboot", reboot: true}
 	}
 	release()
-	rb.fire()
 	msg := "systemctl reboot failed"
 	if eout.err != nil {
 		msg = eout.err.Error()
 	}
+	slog.Error("systemctl reboot failed", "session", s.hubSession, "error", msg, "text", text.text())
 	s.audit.line(evResult, s.hubSession, s.who, s.ref, "id", id, "action", p.name, "ok", false, "exit", eout.exit,
-		"took", eout.took.Round(time.Millisecond).String(), "truncated", eout.truncated, "error", msg)
+		"took", eout.took.Round(time.Millisecond).String(), "truncated", eout.truncated, "error", msg, "output", text.text())
+	s.wit.send(s.endEvent("reboot failed"), 0)
 	return actionResult{id: id, p: p, out: out, endAfter: "reboot failed"}
 }

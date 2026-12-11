@@ -19,7 +19,7 @@ type Options struct {
 	Hubs []string
 	Pins []string
 	ID   *agent.Identity
-	// InfraLock is infra-pull's lock file (agent.DefaultInfraLock).
+	// InfraLock is the infra lock file (agent.DefaultInfraLock), the one the configuration cycle takes.
 	InfraLock string
 	// SettingsPath and OffPath are console.json and console.off (the defaults when empty).
 	SettingsPath, OffPath string

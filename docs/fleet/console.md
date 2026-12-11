@@ -61,9 +61,11 @@ strict JSON: an unknown field or data after the object makes it invalid. Any fai
 
 ### Switching it off
 
-- `/etc/infra/console.off`, any kind of file, means off. It is checked first and a session in progress ends within
-  about 10 seconds (`switched off`).
-- Removing or breaking `console.json` also ends a session (`settings changed`).
+- `/etc/infra/console.off`, any kind of file, means off. It is checked first and a session in progress is asked to end
+  within about 10 seconds (`switched off`). It ends then, unless an action that cannot be cancelled (`apt.upgrade`,
+  `packages.repair`, `system.reboot`) is running: the session ends when that action has finished, which can take up to 20
+  minutes (see "When the session ends during an action").
+- Removing or breaking `console.json` also ends a session (`settings changed`), in the same way.
 - The paths can be changed only by the hidden test flags `--console-file` and `--console-off-file` of `infra-agent`;
   never by the environment or `agent.env`.
 - Without `console.json` the console does nothing: no request to any hub, nothing in the journal above debug level. The
@@ -101,13 +103,17 @@ Hub config gets an optional block:
 "console": {"socket": "/run/infra-hub-console/console.sock"}
 ```
 
-The path must be absolute and at most 107 bytes. Without the block the hub has no console socket and answers
+The path must be absolute and at most 93 bytes (a unix socket address holds 107; the hub makes the socket in a temporary
+directory next to its name first, which needs the rest). Without the block the hub has no console socket and answers
 `/v1/console/attach/...` with the same 404 as any unknown path. A hub of this version always accepts witness events at
 `POST /v1/console/event`, with or without a socket, so a second hub that carries no console traffic still records them.
 `infra-hub check-config` appends `, console socket <path>` to its `config ok` line when the socket is set.
 
-The socket file is created for its owner alone (`0600`, whatever the umask is) and then set to `0660`; who may connect is
-decided by the directory and its group. At most 8 connections that are not yet a session are served at once; a connection
+The socket is made inside a fresh temporary directory (mode `0700`, next to the final name, removed again at once), set to
+`0660` there and only then moved to its name, so it is never visible with another mode and the process's umask is not
+touched. A socket left behind by a hub that died is replaced by the move. If the path exists and is not a socket, the
+hub logs an error, leaves the console off and does not touch the file. The socket is removed when the hub stops. Who may
+connect is decided by the directory and its group. At most 8 connections that are not yet a session are served at once; a connection
 that is handed to a session stops counting, so the sessions are limited by the 32 below and nothing else. A socket error is
 logged and the console stays off; it never stops the hub.
 
@@ -245,18 +251,30 @@ its own), so a peer that stops reading cannot hold the agent. The agent ends a s
 
 ### When the session ends during an action
 
-An action that cannot be cancelled does not end with its session:
+An action that can be cancelled (everything but `apt.upgrade`, `packages.repair` and `system.reboot`) ends with its
+session: it gets SIGTERM and then SIGKILL after 10 seconds, as for a timeout.
 
-- If only the session ends (the peer is gone, a limit, the settings changed, a fault elsewhere in the console), the
-  program runs to its end, holds the infra lock until then, and its `result` line is written. Its output and its `done`
-  are sent if the connection is still there and dropped if it is not. A session that starts meanwhile cannot start an
-  action that needs the lock: it is answered `refused` ("another console action is still running").
-- If the agent itself stops (SIGTERM, a restart), the program's process group gets SIGTERM, and SIGKILL after 10 seconds
-  if it is still there. The agent waits at most 10 seconds for the console before it exits; systemd then ends what is left
-  of the unit (`KillMode=mixed`, `TimeoutStopSec=60`). A package install that is cut off this way can leave dpkg half
-  way: `packages.repair` is the remedy.
+An action that cannot be cancelled never ends with its session, and what happens depends on why the session is ending:
 
-An action that can be cancelled ends with its session, with SIGTERM and then SIGKILL as for a timeout.
+- **The peer disconnects, a limit passes, the settings change, console.off appears, or the peer sends `end`.** The agent
+  stays in that session until the action has finished, up to 20 minutes (its own timeout). It does not listen
+  meanwhile: the hub has no request of this agent to pair, so it answers a `connect` for the host with `not_listening`.
+  The program runs to its end, holds the infra lock until then, and its `result` line is written to the journal. Its
+  output and its `done` are sent only while the connection is there and dropped if it is not. Only after the action
+  has finished does the agent send `end` (to nobody, if the peer has gone), write the `end` audit line and the hub event,
+  and listen again. A `run` in the meantime is answered `busy` (the action is still running).
+- **A fault elsewhere in the console.** The session ends at once and the program carries on alone, with the lock held.
+  The console may then listen again after its one minute of back-off; a session that starts meanwhile can look
+  (`unit.status`, `journal.tail`, `apt.upgradable`) but is answered `refused` ("another console action is still running")
+  for any action that needs the lock. The result line of the first program is still written when it ends.
+- **The agent itself stops (SIGTERM, a restart).** The program's process group gets SIGTERM, and SIGKILL after 10
+  seconds if it is still there; its output is read for 2 more seconds, and then its `result` line is written (an interrupted
+  upgrade has `ok=false`, error `failed`). The agent waits for the console for up to 15 seconds (10 + 2 + a margin)
+  before it exits. This runs at the same time as the agent's own wait for ansible (30 seconds), and the example unit has
+  `TimeoutStopSec=60` (with `KillMode=mixed`), which leaves room for both; systemd ends what is left after that. A package
+  install that is cut off this way can leave dpkg half way: `packages.repair` is the remedy.
+
+A `system.reboot` that went through ends its session with the reason `reboot` and keeps the lock (see below).
 
 ## The actions
 
@@ -285,23 +303,28 @@ Argument forms:
 
 Details:
 
-- **The infra lock.** The actions marked "yes" take `/var/lib/infra/lock`, the lock the apply cycle and infra-pull take
+- **The infra lock.** The actions marked "yes" take `/var/lib/infra/lock`, the lock the configuration cycle takes
   around ansible, without waiting. If a configuration run holds it, the answer is `refused` ("a configuration run is in
-  progress"); there is no override. While the console holds it, a cycle waits (up to 30 minutes) and then applies. Upgrade and
-  repair time out at 20 minutes, below that wait. The lock is let go as soon as the program has ended, before its last
+  progress"); there is no override. While the console holds it, a cycle waits (up to 30 minutes) and then applies. Every action timeout is below
+  that wait (the longest are 20 minutes, for upgrade and repair). The lock is let go as soon as the program has ended, before its last
   output is delivered. For 2 seconds after the console let go of it, an action that needs it is refused (`refused`, "the
   infra lock was let go a moment ago; a configuration run may be waiting for it, try again in a few seconds"): a waiting
   run looks for the lock a few times a second, and two console actions in a row would keep it out. Read-only actions take
   no lock.
 - **`system.reboot`** takes the lock, writes the audit line, sends `done` with `{"note":"rebooting"}`, tells every hub
-  `end` (waiting at most 5 seconds), then runs `systemctl reboot` with the lock still held. None of this depends on the
-  peer: the audit line is written, and the command runs, whether or not `done` could be delivered. If the command fails the
-  lock is released and the error reported. If it succeeds the lock stays held and the agent does not listen, so that no
+  `end` (waiting at most 5 seconds), then runs `systemctl reboot` with the lock still held. Nothing is sent to the peer for
+  that id after `done`: the text the command prints goes to the agent's log, not to an `output` message. None of this
+  depends on the peer: the audit line is written, and the command runs, whether or not `done` could be delivered. If the
+  command fails, the peer has already been told `done` with `ok: true` and `rebooting`, so the failure is recorded
+  afterwards: the lock is let go, a second `result` line for the same id is written (`ok=false`, the error, and the
+  first 1 KiB of the command's text in `output`), every hub is sent a second `end` event with the reason `reboot failed`
+  (the first one said `reboot`), the agent logs an error, and the session ends with `end` reason `reboot failed` (the
+  `end` message and the `end` audit line). The agent listens again after that. If it succeeds the lock stays held and the agent does not listen, so that no
   configuration run starts while the host goes down; if the host is still up 10 minutes later, the agent logs an error,
   lets the lock go and listens again.
 - **`unit.status`** treats exit codes 0 to 3 as success; exit 4 is `not_found`.
 - **`unit.restart`**: the unit is first looked up with `systemctl show`, and a unit whose canonical name (the `Id`, which
-  an alias resolves to) is `infra-agent.service` is refused (`denied`), as is a unit that cannot be looked up. The lock is taken first and the lookup runs with it held (it is
+  an alias resolves to) is `infra-agent.service` is refused (`denied`), as is a lookup that fails (`systemctl show` cannot run, times out or prints nothing). A unit that does not exist passes the lookup (systemd answers with the name it was asked for), and the restart then fails: the answer is `failed`, not `denied`. The lock is taken first and the lookup runs with it held (it is
   let go when the lookup refuses), so nothing at all runs while a configuration run holds the lock. If the restart's timeout
   passes, systemd's job carries on and the answer says so.
 - **`apt.upgradable`** returns `result.packages`, a list of `{"name","current","candidate","origin"}`, `result.total`, the
@@ -327,7 +350,7 @@ drop audit lines. Every line has message `console` and the keys `event`, `sessio
 | --- | --- |
 | `start` | `capabilities` |
 | `action` | `id`, `action`, `args` (the compact JSON of the validated arguments) |
-| `result` | `id`, `action`, `ok`, `exit`, `took`, `truncated`, `error` |
+| `result` | `id`, `action`, `ok`, `exit`, `took`, `truncated`, `error` (the second line of a failed reboot also has `output`) |
 | `end` | `reason`, `actions`, `seconds` |
 | `refused` | `reason`: `pin`, `auth`, `protocol` or `timeout` |
 
@@ -337,10 +360,20 @@ level=INFO msg=console event=action session=3f... who=alice@example.org ref=a1b2
 
 Find them with `journalctl -t infra-agent --grep 'msg=console'`.
 
-- Every `run` message that is well formed gets a `result` line, whatever the answer: a bad argument, an unknown action,
-  `denied`, `busy` (another action is running), `refused` (the lock), a failure, a success. A run that was refused
-  before it started has a `result` line and no `action` line. The `result` line is written by the agent when the
-  program has ended, whether or not the answer could be delivered.
+- Every `run` message that is well formed gets exactly one `result` line, whatever the answer: a bad argument, an
+  unknown action, `denied`, `busy` (another action is running), `refused`, a failure, a success. The `result` line is
+  written by the agent when the program has ended, whether or not the answer could be delivered. Which refusals have
+  which other lines:
+  - No `action` line and no `started` message, only the `result` line and `done`: a run in order that is answered
+    `busy` (another action is running) or `refused` ("the session is ending"); a bad argument or an unknown action
+    (`bad_request`); and `unit.restart` of the agent's own name (`denied`, from the name in the request).
+  - An `action` line, a `started` message, the `result` line and `done`: every refusal that is found after the action was
+    accepted. That is a run refused because the infra lock is held by a configuration run or by another console
+    action (`refused`), or because it was let go less than 2 seconds ago (`refused`, the cool-down), and `unit.restart`
+    of a unit whose canonical name is the agent's (`denied`, from the lookup).
+  - The exception to "exactly one": a `system.reboot` whose command fails has a second `result` line for the same id
+    (see `system.reboot`). An action that panics inside the agent still gets its one line (`ok=false`, error `internal`;
+    none is added if the action had written its line already) and the session ends as a fault.
 - Not audited one by one: `cancel` messages and their `error` answers, and a message that breaks the protocol (the `end`
   line carries the reason `protocol`; the detail is in the agent's log). A session that was refused before `ready` has a
   `refused` line.

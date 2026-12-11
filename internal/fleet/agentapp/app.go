@@ -304,8 +304,8 @@ func (c *cli) newRun() *cobra.Command {
 			ccancel()
 			select {
 			case <-consoleDone:
-			case <-time.After(10 * time.Second):
-				slog.Warn("the console did not stop within 10 seconds")
+			case <-time.After(console.StopWait):
+				slog.Warn("the console did not stop in time", "waited", console.StopWait.String())
 			}
 			return nil
 		},
