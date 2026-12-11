@@ -95,7 +95,28 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The probe above held a slot until the hub saw it close; a test that counts slots starts from none.
+	ch.waitSocketConns(t, 0)
 	return ch
+}
+
+// waitSocketConns waits until the hub counts exactly n socket connections that are not yet a session.
+func (ch *consoleHub) waitSocketConns(t *testing.T, n int) {
+	t.Helper()
+	c := ch.s.Console
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.mu.Lock()
+		got := c.conns
+		c.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the hub counts %d socket connections, want %d", got, n)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // agentSide is an agent whose attach request was answered.
@@ -831,8 +852,8 @@ func TestConsoleSocketServesFewConnections(t *testing.T) {
 	for i := 0; i < maxSocketConns; i++ {
 		conns = append(conns, ch.dial(t)) // each holds a slot without sending its line
 	}
-	// Let the hub accept them all, then the next is told it is too many.
-	time.Sleep(100 * time.Millisecond)
+	// Once the hub counts them all, the next is told it is too many.
+	ch.waitSocketConns(t, maxSocketConns)
 	c := ch.dial(t)
 	if doc := readReply(t, c); replyCode(doc) != "too_many" {
 		t.Errorf("the ninth connection: %v", doc)
