@@ -87,6 +87,7 @@ func collectStatus(ctx context.Context, cfg config.Config, noRefs bool, now time
 		in.Hosts = append(in.Hosts, name)
 	}
 	in.Reports = st.Reports()
+	in.Console = st.ConsoleEvents()
 	if !noRefs {
 		in.Bundle = bundleStatus(ctx, cfg, in)
 	}
@@ -160,6 +161,10 @@ func writeStatusTable(w io.Writer, s report.Status) error {
 			}
 		}
 		fmt.Fprintf(tw, "%s\t%s\n", h.Name, rep)
+		if n := len(h.Console); n > 0 {
+			last := h.Console[n-1]
+			fmt.Fprintf(tw, "  console: %s\n", strings.TrimSpace(last.Kind+" "+last.Time+" "+last.Who))
+		}
 	}
 	if len(s.Certs) > 0 {
 		fmt.Fprintln(tw, "\nCERT\tOWNER\tNOT AFTER\tRESULT\tFAILING")

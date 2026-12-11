@@ -5,9 +5,11 @@ package agentapp
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -387,5 +389,123 @@ func TestRunOnceInterruptedBySignalExitsThree(t *testing.T) {
 	code, _, errs := runAgent(t, nil, withLegacy(w, "run", "--once", "--env-file", envFile, "--ansible", slow)...)
 	if code != 3 || !strings.Contains(errs, "interrupted") {
 		t.Fatalf("exit %d: %s", code, errs)
+	}
+}
+
+// lockedBuffer is a log destination that a test may read while the agent still writes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// TestRunWithoutConsoleFilesLogsAsBefore: a host without console.json starts exactly as it did before the console
+// existed: the start line, nothing about the console, and a clean stop.
+func TestRunWithoutConsoleFilesLogsAsBefore(t *testing.T) {
+	w := agenttest.NewWorld(t)
+	hub := w.StartHub()
+	w.Publish(agenttest.Options{})
+	envFile := writeEnvFile(t, w, "verify", []string{hub.URL}, []string{hub.Pin})
+	missing := filepath.Join(w.Dir, "no-console.json")
+	var errb lockedBuffer
+	c := &cli{stdout: io.Discard, stderr: &errb, environ: func(string) (string, bool) { return "", false }}
+	done := make(chan int, 1)
+	go func() {
+		done <- runCLI(c, withLegacy(w, "run", "--env-file", envFile, "--console-file", missing, "--console-off-file", filepath.Join(w.Dir, "no-console.off")))
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(errb.String(), "infra-agent started") { // the signal handler is installed before this line
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent did not start:\n%s", errb.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d:\n%s", code, errb.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the agent did not stop")
+	}
+	for _, l := range strings.Split(errb.String(), "\n") {
+		if strings.Contains(strings.ToLower(l), "console") && !strings.Contains(l, "test-only flag is set") {
+			t.Errorf("the log mentions the console: %s", l)
+		}
+	}
+}
+
+func TestCheckConfigConsoleLine(t *testing.T) {
+	w := agenttest.NewWorld(t)
+	hub := w.StartHub()
+	envFile := writeEnvFile(t, w, "verify", []string{hub.URL}, []string{hub.Pin})
+	dir := t.TempDir()
+	file, off := filepath.Join(dir, "console.json"), filepath.Join(dir, "console.off")
+	run := func() (int, string) {
+		code, out, errs := runAgent(t, nil, "check-config", "--env-file", envFile, "--console-file", file, "--console-off-file", off)
+		if code != 0 {
+			t.Fatalf("exit %d: %s %s", code, out, errs)
+		}
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "console:") {
+				return code, l
+			}
+		}
+		t.Fatalf("no console line:\n%s", out)
+		return 0, ""
+	}
+	if _, l := run(); l != "console: off (console.json is missing)" {
+		t.Errorf("%q", l)
+	}
+	doc := `{"apiVersion":"v1","host":"` + agenttest.Host + `","hub":"` + hub.URL + `","rackbookKeys":["sha256//` + strings.Repeat("A", 43) + `="],"capabilities":["actions"]}`
+	os.WriteFile(file, []byte(doc), 0o644)
+	os.Chmod(file, 0o644)
+	if os.Geteuid() == 0 {
+		if _, l := run(); !strings.HasPrefix(l, "console: on (hub ") || !strings.HasSuffix(l, ", 1 keys, actions)") {
+			t.Errorf("%q", l)
+		}
+	} else if _, l := run(); !strings.HasPrefix(l, "console: off (") || !strings.Contains(l, "not owned") {
+		t.Errorf("%q", l) // the file belongs to this user, and the console wants root
+	}
+	os.WriteFile(off, nil, 0o644)
+	if _, l := run(); l != "console: off (switched off by console.off)" {
+		t.Errorf("%q", l)
+	}
+	// The exit code does not depend on the console.
+	os.WriteFile(file, []byte("not json"), 0o644)
+	os.Remove(off)
+	if _, l := run(); !strings.HasPrefix(l, "console: off (") {
+		t.Errorf("%q", l)
+	}
+}
+
+func TestConsoleFlagsAreTestOnly(t *testing.T) {
+	w := agenttest.NewWorld(t)
+	hub := w.StartHub()
+	envFile := writeEnvFile(t, w, "verify", []string{hub.URL}, []string{hub.Pin})
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "console.json")
+	os.WriteFile(bad, []byte("{}"), 0o644)
+	// The environment cannot point the agent at another console file.
+	env := map[string]string{"INFRA_AGENT_CONSOLE_FILE": bad, "INFRA_AGENT_CONSOLE_OFF_FILE": filepath.Join(dir, "x")}
+	_, out, _ := runAgent(t, env, "check-config", "--env-file", envFile)
+	if !strings.Contains(out, "console: ") {
+		t.Errorf("%s", out)
+	}
+	if strings.Contains(out, "host is not this host") {
+		t.Errorf("the environment redirected the console file:\n%s", out)
 	}
 }

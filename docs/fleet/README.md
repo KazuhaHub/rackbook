@@ -45,6 +45,11 @@ with an example systemd unit in [docs/infra-agent.service](infra-agent.service).
 - **Certificates.** Obtains and renews certificates through ACME (DNS-01 with Cloudflare, via
   [lego](https://github.com/go-acme/lego)) for the names in its config, and serves each one to the single host that owns
   it.
+- **Remote console broker (optional).** With `"console":{"socket":"/run/infra-hub-console/console.sock"}` in the config
+  the hub also serves `POST /v1/console/attach/<host>` (a request an agent holds open) and a unix socket where Rackbook asks for a
+  host; the hub pairs the two and relays the bytes without reading them. The protocol is in [console.md](console.md).
+  Without the key the hub has neither. Events that agents report about console sessions show as `hosts[].console` in
+  `status -o json`. `check-config` appends `, console socket <path>` to its `config ok` line when the socket is set.
 - **IP lists.** Downloads published IP ranges (Cloudflare, Fastly, AWS CloudFront, GitHub, Google, ...), validates them,
   holds suspicious changes until a person accepts them, and serves the named lists (public data) over HTTPS.
 
@@ -82,7 +87,7 @@ lower camelCase keys, RFC 3339 UTC times, durations as `...Seconds`, hosts, cert
 sorted by name.
 
 - **HTTPS for agents.** `https.listen` is required (it is the hub's only listener). The hub serves `GET /v1/healthz`, `POST /v1/challenge`,
-  `POST /v1/report`, `GET /v1/wait/<host>` (long poll: answers when the bundle changed), `GET /install` (the agent install script), `GET /v1/bundle/<host>` (the age-encrypted config bundle, format in
+  `POST /v1/report`, `POST /v1/console/event` (witness events of console sessions), `GET /v1/wait/<host>` (long poll: answers when the bundle changed), `GET /install` (the agent install script), `GET /v1/bundle/<host>` (the age-encrypted config bundle, format in
   [docs/bundle.md](bundle.md)), `GET /v1/cert/<host>/<name>` (the owner's certificate and key, age-encrypted to the
   host) and `GET /v1/iplist/<name>` (public JSON, `ETag`/`304`; `HEAD` works) over TLS 1.3, using a self-signed certificate built from the hub identity key, which agents pin
   (see [docs/hub-key.md](hub-key.md)). A host proves it holds its age key by decrypting a single-use nonce (from v0.16.1 the agent asks for, and requires, a

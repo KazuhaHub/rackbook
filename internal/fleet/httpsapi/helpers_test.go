@@ -38,6 +38,8 @@ func newStore(t *testing.T) (*memStore, string) {
 func (m *memStore) SetReport(h string, r state.HostReport) { m.st.SetReport(h, r) }
 func (m *memStore) Flush() error                           { return m.st.Flush() }
 
+func (m *memStore) AddConsoleEvent(h string, e state.ConsoleEvent) { m.st.AddConsoleEvent(h, e) }
+
 // testHub is a Server with a controllable clock and two hosts, h1 and h2, each with an age identity.
 type testHub struct {
 	s     *Server
@@ -61,6 +63,7 @@ func newHub(t *testing.T) *testHub {
 	}
 	h.store, h.state = newStore(t)
 	h.s = NewServer(rcpts, h.store)
+	h.s.Events = h.store
 	h.s.Now = func() time.Time { return h.now }
 	return h
 }

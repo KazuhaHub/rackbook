@@ -32,7 +32,7 @@ type ReportStore interface {
 	Flush() error
 }
 
-// Server answers /v1/healthz, /v1/challenge, /v1/report, /v1/bundle, /v1/wait, /v1/cert, /v1/iplist and /install.
+// Server answers /v1/healthz, /v1/challenge, /v1/report, /v1/bundle, /v1/wait, /v1/cert, /v1/iplist, /v1/console and /install.
 type Server struct {
 	// Recipients maps a host name to its registered age public key; only these hosts get a challenge.
 	Recipients map[string]age.Recipient
@@ -48,10 +48,15 @@ type Server struct {
 	// WaitTimeout is how long GET /v1/wait/<host> holds a request (default DefaultWaitTimeout); WaitRecheck is how often
 	// a held request looks at the bundle by itself (default DefaultWaitRecheck).
 	WaitTimeout, WaitRecheck time.Duration
+	// Console serves /v1/console/attach/<host>; nil means the hub has no console, and that path is answered like any
+	// other unknown one.
+	Console *Console
+	// Events records the console events agents report to /v1/console/event; nil means that path does not exist.
+	Events EventStore
 
-	nonces                                                                         *nonceStore
-	challengeHost, challengeIP, repIP, bundleIP, certIP, listIP, waitIP, installIP *limiter
-	waits                                                                          waiters
+	nonces                                                                                             *nonceStore
+	challengeHost, challengeIP, repIP, bundleIP, certIP, listIP, waitIP, installIP, consoleIP, eventIP *limiter
+	waits                                                                                              waiters
 }
 
 // NewServer returns a server with the default rate limits: a challenge is limited per host (60 a minute, burst 20) and
@@ -61,7 +66,8 @@ func NewServer(recipients map[string]age.Recipient, reports ReportStore) *Server
 	return &Server{Recipients: recipients, Reports: reports, Now: time.Now, Rand: rand.Reader, nonces: newNonceStore(),
 		challengeHost: newLimiter(60, 20, 4096), challengeIP: newLimiter(12, 10, 16384), repIP: newLimiter(60, 20, 16384),
 		bundleIP: newLimiter(30, 20, 16384), certIP: newLimiter(30, 10, 16384), listIP: newLimiter(60, 20, 16384),
-		waitIP: newLimiter(12, 10, 16384), installIP: newLimiter(30, 10, 16384)}
+		waitIP: newLimiter(12, 10, 16384), installIP: newLimiter(30, 10, 16384),
+		consoleIP: newLimiter(12, 10, 16384), eventIP: newLimiter(30, 10, 16384)}
 }
 
 type errorBody struct {
@@ -108,6 +114,10 @@ func (s *Server) Handler() http.Handler {
 			s.wait(w, r, host)
 			return
 		}
+		if host, ok := strings.CutPrefix(r.URL.Path, "/v1/console/attach/"); ok && host != "" && s.Console != nil {
+			s.consoleAttach(w, r, host)
+			return
+		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/v1/cert/"); ok {
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")
@@ -141,6 +151,12 @@ func (s *Server) Handler() http.Handler {
 			method, h = http.MethodPost, s.challenge
 		case "/v1/report":
 			method, h = http.MethodPost, s.report
+		case "/v1/console/event":
+			if s.Events == nil {
+				writeError(w, http.StatusNotFound, "not_found", "no such path")
+				return
+			}
+			method, h = http.MethodPost, s.consoleEvent
 		default:
 			writeError(w, http.StatusNotFound, "not_found", "no such path")
 			return

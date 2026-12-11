@@ -1,0 +1,104 @@
+//go:build linux
+
+package console
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// Audit event names of the journal lines (message "console").
+const (
+	evStart   = "start"
+	evAction  = "action"
+	evResult  = "result"
+	evEnd     = "end"
+	evRefused = "refused"
+)
+
+// auditor writes the console's audit lines to the journal: message "console", and the keys event, session, who, ref and
+// hub on every line. The logger is the agent's audit logger, whose level is fixed at info so that a quiet log level
+// cannot drop them.
+type auditor struct {
+	log *slog.Logger
+	hub string
+}
+
+func (a *auditor) line(event, session, who, ref string, kv ...any) {
+	if a == nil || a.log == nil {
+		return
+	}
+	args := append([]any{"event", event, "session", session, "who", who, "ref", ref, "hub", a.hub}, kv...)
+	a.log.Info("console", args...)
+}
+
+// witness tells every hub of the token about the start and the end of a session, and about a session that was refused.
+// Each send runs on its own, so that a slow hub holds nothing up.
+type witness struct {
+	hubs []*hubClient
+	g    *guard
+	host string
+	// stop ends the wait before a retry (the agent is stopping); base carries the sends themselves, which still go out.
+	stop    context.Context
+	base    context.Context
+	timeout time.Duration
+	retry   time.Duration
+}
+
+// send reports ev to every hub. With wait above zero it also waits that long for the sends to finish (a reboot).
+func (w *witness) send(ev wireEvent, wait time.Duration) {
+	if ev.Time == "" {
+		ev.Time = time.Now().UTC().Format(time.RFC3339)
+	}
+	var wg sync.WaitGroup
+	for _, h := range w.hubs {
+		wg.Add(1)
+		goSafe(w.g, func() {
+			defer wg.Done()
+			w.one(h, ev)
+		})
+	}
+	if wait <= 0 {
+		return
+	}
+	done := make(chan struct{})
+	goSafe(w.g, func() {
+		wg.Wait()
+		close(done)
+	})
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+	}
+}
+
+// one sends ev to one hub: a challenge and the event, with one retry. A hub without the endpoint is not an error.
+func (w *witness) one(h *hubClient, ev wireEvent) {
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-w.stop.Done():
+				slog.Warn("console event not sent: the agent is stopping", "hub", h.url, "kind", ev.Kind, "err", err)
+				return
+			case <-time.After(w.retry):
+			}
+		}
+		ctx, cancel := context.WithTimeout(w.base, w.timeout)
+		err = h.event(ctx, ev)
+		cancel()
+		if err == nil {
+			return
+		}
+		if errors.Is(err, errNoConsole) {
+			slog.Debug("the hub has no console event endpoint", "hub", h.url)
+			return
+		}
+	}
+	slog.Warn("console event not sent", "hub", h.url, "kind", ev.Kind, "err", err)
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/kazuhahub/rackbook/internal/fleet/agent"
+	"github.com/kazuhahub/rackbook/internal/fleet/console"
 	"github.com/kazuhahub/rackbook/internal/fleet/logx"
 	"github.com/kazuhahub/rackbook/internal/fleet/sigstorever"
 	"github.com/kazuhahub/rackbook/internal/fleet/version"
@@ -58,6 +59,8 @@ func usageErrorf(format string, a ...any) error {
 type cli struct {
 	stdout, stderr io.Writer
 	environ        func(string) (string, bool)
+	// logFormat is the log format in use (the flag, the environment or agent.env); the console's audit logger uses it too.
+	logFormat string
 }
 
 // Main runs the agent's command line (os.Args[1:]) and returns the process exit code.
@@ -123,6 +126,8 @@ func (c *cli) newRoot() *cobra.Command {
 	pf.String("ansible", "ansible-playbook", "ansible-playbook program (for tests)")
 	pf.String("infra-lock", agent.DefaultInfraLock, "infra-pull's lock file (for tests)")
 	pf.String("infra-applied", agent.DefaultInfraApplied, "infra-pull's applied record (for tests)")
+	pf.String("console-file", console.DefaultSettingsPath, "the console settings file (for tests)")
+	pf.String("console-off-file", console.DefaultOffPath, "the file whose presence switches the console off (for tests)")
 	for _, n := range hiddenFlags {
 		_ = pf.MarkHidden(n)
 	}
@@ -141,7 +146,7 @@ func usageArgs(v cobra.PositionalArgs) cobra.PositionalArgs {
 
 // hiddenFlags are for tests only: they can be set on the command line but never from the environment or agent.env, so
 // nothing a service manager or a file hands over can redirect the agent to another repository or another program.
-var hiddenFlags = []string{"repo", "ansible", "infra-lock", "infra-applied"}
+var hiddenFlags = []string{"repo", "ansible", "infra-lock", "infra-applied", "console-file", "console-off-file"}
 
 // applyEnv fills flags that were not given on the command line from INFRA_AGENT_<NAME>.
 func (c *cli) applyEnv(fs *pflag.FlagSet) error {
@@ -184,6 +189,7 @@ func (c *cli) setupLogging(cmd *cobra.Command) error {
 		return &exitError{code: ExitUsage, err: err}
 	}
 	logx.Install(logger)
+	c.logFormat = format
 	return nil
 }
 
@@ -280,8 +286,27 @@ func (c *cli) newRun() *cobra.Command {
 			versionInfo := version.Version
 			a.Out = c.stderr
 			startupLog(cfg, versionInfo)
+			// The console runs beside the cycle and shares only the read-only identity, the infra lock file and the log
+			// handler. Without console.json it does nothing and logs nothing above debug level.
+			consolePath, _ := cmd.Flags().GetString("console-file")
+			consoleOff, _ := cmd.Flags().GetString("console-off-file")
+			audit, err := logx.New(c.stderr, c.logFormat, "info") // fixed at info: audit lines survive a warn or error log level
+			if err != nil {
+				return &exitError{code: ExitUsage, err: err}
+			}
+			cctx, ccancel := context.WithCancel(ctx)
+			consoleDone := console.Start(cctx, console.Options{
+				Host: cfg.Host, Hubs: cfg.Token.Hubs, Pins: cfg.Token.Pins, ID: id,
+				InfraLock: a.InfraLock, SettingsPath: consolePath, OffPath: consoleOff, Audit: audit,
+			})
 			// Loop also returns on a restart request: exit 0, and systemd (Restart=always) starts the agent again.
 			a.Loop(ctx)
+			ccancel()
+			select {
+			case <-consoleDone:
+			case <-time.After(console.StopWait):
+				slog.Warn("the console did not stop in time", "waited", console.StopWait.String())
+			}
 			return nil
 		},
 	}
@@ -434,6 +459,9 @@ func (c *cli) newCheckConfig() *cobra.Command {
 					fmt.Fprintf(w, "github fallback: on (repo %s, key %s, known_hosts %s)\n", cfg.GitHubRepo, cfg.GitHubKey, cfg.GitHubKnownHosts)
 				}
 			}
+			consolePath, _ := cmd.Flags().GetString("console-file")
+			consoleOff, _ := cmd.Flags().GetString("console-off-file")
+			fmt.Fprintln(w, consoleLine(consolePath, consoleOff, cfg))
 			healthy := 0
 			for _, u := range cfg.Token.Hubs {
 				h, err := agent.NewHub(u, cfg.Token.Pins)
@@ -467,6 +495,15 @@ var sigstoreRoot func() root.TrustedMaterial
 var sigstoreManager = func(cfg agent.Config) *sigstorever.Manager { return cfg.SigstoreManager() }
 
 func rootInfoText(i sigstorever.Info) string { return sigstorever.InfoText(i) }
+
+// consoleLine is the check-config line about the console. It never changes the exit code.
+func consoleLine(path, off string, cfg agent.Config) string {
+	set, reason, err := console.Load(path, off, cfg.Host, cfg.Token.Hubs)
+	if err != nil {
+		return "console: off (" + reason + ")"
+	}
+	return fmt.Sprintf("console: on (hub %s, %d keys, %s)", hostPort(set.Hub), len(set.RackbookKeys), strings.Join(set.Capabilities, ","))
+}
 
 func hostPort(u string) string {
 	if p, err := url.Parse(u); err == nil {

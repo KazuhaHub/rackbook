@@ -286,12 +286,18 @@ type Hub struct {
 }
 
 // StartHub serves the world's mirror for the world's host over TLS 1.3 with a fresh identity key.
-func (w *World) StartHub() *Hub { return w.startHub(w.MirrorRepo, nil, "127.0.0.1:0") }
+func (w *World) StartHub() *Hub { return w.startHub(w.MirrorRepo, nil, "127.0.0.1:0", "") }
+
+// StartHubConsole is StartHub with the remote console on: the hub serves /v1/console/attach and listens on the unix
+// socket at the given path (keep it short, under 100 bytes), the way Rackbook connects to a real hub.
+func (w *World) StartHubConsole(socket string) *Hub {
+	return w.startHub(w.MirrorRepo, nil, "127.0.0.1:0", socket)
+}
 
 // StartHubKey is StartHub with the given identity key, listening on addr ("127.0.0.1:0" for any port). Giving the
 // address of a stopped hub is a hub that comes back with another key at the same URL, as in a key rotation.
 func (w *World) StartHubKey(key *ecdsa.PrivateKey, addr string) *Hub {
-	return w.startHub(w.MirrorRepo, key, addr)
+	return w.startHub(w.MirrorRepo, key, addr, "")
 }
 
 // StartHubEmpty is a hub for the same host whose mirror holds no bundle: it answers 503 no_bundle but takes reports.
@@ -299,10 +305,10 @@ func (w *World) StartHubEmpty() *Hub {
 	dir := filepath.Join(w.Dir, fmt.Sprintf("empty-%d", time.Now().UnixNano()))
 	must(w.T, os.MkdirAll(dir, 0o755))
 	testutil.RunGit(w.T, dir, "init", "-q", "-b", "main", ".")
-	return w.startHub(filepath.Join(dir, ".git"), nil, "127.0.0.1:0")
+	return w.startHub(filepath.Join(dir, ".git"), nil, "127.0.0.1:0", "")
 }
 
-func (w *World) startHub(mirror string, key *ecdsa.PrivateKey, addr string) *Hub {
+func (w *World) startHub(mirror string, key *ecdsa.PrivateKey, addr, socket string) *Hub {
 	t := w.T
 	t.Helper()
 	var err error
@@ -326,12 +332,19 @@ func (w *World) startHub(mirror string, key *ecdsa.PrivateKey, addr string) *Hub
 	h.Bundles = &httpsapi.Bundles{Repo: mirror}
 	srv.Bundles = h.Bundles
 	srv.Certs = w.Certs
+	srv.Events = h.store // witness events land in the state file, as on a real hub
+	if socket != "" {
+		srv.Console = httpsapi.NewConsole(func(host string) bool { return host == Host })
+	}
 	ln, err := net.Listen("tcp", addr)
 	must(t, err)
 	h.Addr = ln.Addr().String()
 	h.URL = "https://" + h.Addr
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel, h.done = cancel, make(chan struct{})
+	if socket != "" {
+		go srv.Console.ServeSocket(ctx, socket)
+	}
 	go func() {
 		defer close(h.done)
 		_ = srv.Serve(ctx, ln, httpsapi.TLSConfig(func() *tls.Certificate { return cert }))
@@ -357,6 +370,18 @@ func (h *Hub) Report(t *testing.T) (state.HostReport, bool) {
 	must(t, err)
 	r, ok := st.Reports()[Host]
 	return r, ok
+}
+
+// ConsoleEvents are the console events the hub holds for the host, read back from its state file (what `infra-hub
+// status` shows as hosts[].console), oldest first.
+func (h *Hub) ConsoleEvents(t *testing.T) []state.ConsoleEvent {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	must(t, h.store.Flush())
+	st, err := state.LoadState(h.path)
+	must(t, err)
+	return st.ConsoleEvents()[Host]
 }
 
 // DeadURL is the address of a hub that is down: a port nothing listens on.

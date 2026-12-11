@@ -307,3 +307,36 @@ func TestConfigGitHubApp(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigConsole(t *testing.T) {
+	base := func(extra string) string {
+		return `{"repo":"/var/lib/infra-hub/infra.git","upstream":"u",` + httpsBlock + `,"clients":{"a":{}}` + extra + `}`
+	}
+	if c, err := ParseConfig([]byte(base(``))); err != nil || c.Console != nil {
+		t.Fatalf("no console block: %+v %v", c, err)
+	}
+	if c, err := ParseConfig([]byte(base(`,"console":null`))); err != nil || c.Console != nil {
+		t.Fatalf("null console block: %+v %v", c, err)
+	}
+	c, err := ParseConfig([]byte(base(`,"console":{"socket":"/run/infra-hub-console/console.sock"}`)))
+	if err != nil || c.Console == nil || c.Console.Socket != "/run/infra-hub-console/console.sock" {
+		t.Fatalf("console block: %+v %v", c, err)
+	}
+	long := "/" + strings.Repeat("a", MaxSocketPath-1) // exactly the limit
+	if _, err := ParseConfig([]byte(base(`,"console":{"socket":"` + long + `"}`))); err != nil {
+		t.Errorf("a path of %d bytes: %v", len(long), err)
+	}
+	bad := map[string]string{
+		"relative":  `,"console":{"socket":"console.sock"}`,
+		"empty":     `,"console":{"socket":""}`,
+		"no socket": `,"console":{}`,
+		"too long":  `,"console":{"socket":"` + long + `a"}`,
+		"unknown":   `,"console":{"socket":"/run/c.sock","mode":"0666"}`,
+		"a string":  `,"console":"/run/c.sock"`,
+	}
+	for name, extra := range bad {
+		if _, err := ParseConfig([]byte(base(extra))); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

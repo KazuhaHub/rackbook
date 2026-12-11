@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -395,7 +394,7 @@ func (a *Agent) decide(ctx context.Context, st *State, source, target string, ne
 		return o
 	}
 	// infra-pull and the bootstrap hold this lock while they apply; two runs of ansible on one host must not overlap.
-	lock, err := LockFile(ctx, a.InfraLock, a.LockTimeout)
+	release, err := HoldInfraLock(ctx, a.InfraLock, a.LockTimeout, a.Now)
 	if err != nil {
 		if errors.Is(err, ErrLockTimeout) {
 			o.Result, o.Message = ResultFailed, fmt.Sprintf("another run holds %s", a.InfraLock)
@@ -405,14 +404,7 @@ func (a *Agent) decide(ctx context.Context, st *State, source, target string, ne
 		}
 		return o
 	}
-	defer lock.Close()
-	// infra-pull's protocol: the holder writes lock.since (epoch seconds) atomically after getting the lock, and removes it
-	// when it lets go; a waiting infra-pull reads its age to tell a stuck holder from a working one.
-	since := filepath.Join(filepath.Dir(a.InfraLock), "lock.since")
-	if err := writeSince(since, a.Now().Unix()); err != nil {
-		slog.Warn("cannot write lock.since", "path", since, "err", err)
-	}
-	defer removeSince(since)
+	defer release()
 	slog.Info("applying", "host", cfg.Host, "commit", target)
 	if err := Apply(ctx, a.Ansible, ReleaseDir(cfg.StateDir, target), cfg.Host, cfg.AgeKey, RestartFile(cfg.StateDir), a.Out); err != nil {
 		slog.Error("apply failed", "host", cfg.Host, "commit", target, "err", err)
@@ -427,19 +419,6 @@ func (a *Agent) decide(ctx context.Context, st *State, source, target string, ne
 	}
 	o.Result, o.Message = ResultOK, fmt.Sprintf("applied %s", short(target))
 	return o
-}
-
-// writeSince writes "<epoch>\n" to path through path+".new" and a rename, as infra-pull does.
-func writeSince(path string, epoch int64) error {
-	if err := os.WriteFile(path+".new", []byte(strconv.FormatInt(epoch, 10)+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(path+".new", path)
-}
-
-func removeSince(path string) {
-	os.Remove(path)
-	os.Remove(path + ".new")
 }
 
 type bundleStatus int

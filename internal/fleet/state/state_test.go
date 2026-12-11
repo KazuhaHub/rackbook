@@ -146,3 +146,50 @@ func TestReportsPersistAndReplace(t *testing.T) {
 		t.Errorf("the old records were written back:\n%s", data)
 	}
 }
+
+func TestConsoleEventsKeepTheNewestPerHostAndSurviveReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, _ := LoadState(path)
+	for i := 0; i < 25; i++ {
+		s.AddConsoleEvent("web1", ConsoleEvent{Kind: "start", Ref: "r" + string(rune('a'+i)), ReceivedAt: "2026-11-19T08:00:00Z"})
+	}
+	s.AddConsoleEvent("web2", ConsoleEvent{Kind: "refused", Reason: "pin", ReceivedAt: "2026-11-19T08:00:00Z"})
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := again.ConsoleEvents()
+	if len(got["web1"]) != MaxConsoleEvents || got["web1"][0].Ref != "rf" || got["web1"][MaxConsoleEvents-1].Ref != "ry" {
+		t.Errorf("web1 keeps %d events, first %q last %q", len(got["web1"]), got["web1"][0].Ref, got["web1"][len(got["web1"])-1].Ref)
+	}
+	if len(got["web2"]) != 1 || got["web2"][0].Reason != "pin" {
+		t.Errorf("web2: %+v", got["web2"])
+	}
+	// The copy is the caller's: changing it does not change the state.
+	got["web2"][0].Kind = "end"
+	if s.ConsoleEvents()["web2"][0].Kind != "refused" {
+		t.Error("ConsoleEvents shares its slices with the state")
+	}
+}
+
+// A state without console events is written exactly as before: no "console" key.
+func TestStateWithoutConsoleEventsHasNoConsoleKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, _ := LoadState(path)
+	s.SetReport("host-a", HostReport{Result: "ok"})
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "console") {
+		t.Errorf("state file:\n%s", data)
+	}
+	// An older file without the key loads with no events.
+	again, err := LoadState(path)
+	if err != nil || len(again.ConsoleEvents()) != 0 {
+		t.Errorf("%v %v", err, again.ConsoleEvents())
+	}
+}
