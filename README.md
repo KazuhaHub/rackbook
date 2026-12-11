@@ -2316,7 +2316,12 @@ language pair in its own dev server and Chrome at the same time, on ports
 
 Pull request CI runs the tests on Linux only. The same tests run natively on
 Linux, macOS and Windows (amd64 and arm64) on every push to `main` and at
-release (`.github/workflows/verify-main.yml`, `verify.yml`). A pull request that
+release (`.github/workflows/verify-main.yml`, `verify.yml`). A release that
+changed only the hub, the agent, `docs/` and Markdown files in the repository
+root since the last published release (`scripts/release-plan.sh`) runs these
+tests on Linux only, because the hub and the agent are Linux-only programs;
+every archive is still built for every platform and smoke-tested natively, and
+the release notes say which platforms were tested. A pull request that
 touches anything that differs by operating system (file modes, sockets, paths,
 locking, signals, fsync) should carry the label `verify-all`: that runs the
 whole matrix on the pull request, again on every push to it while the label is

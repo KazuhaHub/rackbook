@@ -1,13 +1,19 @@
 # Reusable verification: the console build once, then the Go tests and a smoke
-# test of the built binary natively on every supported platform. release.yml runs
-# it as the gate before anything is published, and publishes the very console
-# build that was tested here. verify-main.yml runs it on every push to main and on
+# test of the built binary natively on every supported platform (a release that
+# changed only the hub, the agent and the documents passes linux-only and tests
+# on Linux alone). release.yml runs it as the gate before anything is published,
+# and publishes the very console build that was tested here. verify-main.yml runs it on every push to main and on
 # a pull request that carries the label "verify-all", so a platform failure shows
 # up before a tag. Pull request CI (ci.yml) is lighter.
 name: verify
 
 on:
   workflow_call:
+    inputs:
+      linux-only:
+        description: Run the native tests on the Linux rows only (a release that changed nothing the other platforms can exercise). Anything but true runs every platform.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,9 +50,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The platforms to test, as a matrix. Rows are dropped here, not skipped with a
+  # job-level condition, so the jobs that need verify still run.
+  platforms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        env:
+          LINUX_ONLY: ${{ inputs.linux-only }}
+        run: |
+          set -euo pipefail
+          # The race detector does not exist for windows/arm64.
+          all='[
+            { "name": "linux-amd64", "runner": "ubuntu-latest", "exe": "", "race": true },
+            { "name": "linux-arm64", "runner": "ubuntu-24.04-arm", "exe": "", "race": true },
+            { "name": "macos-amd64", "runner": "macos-26-intel", "exe": "", "race": true },
+            { "name": "macos-arm64", "runner": "macos-latest", "exe": "", "race": true },
+            { "name": "windows-amd64", "runner": "windows-latest", "exe": ".exe", "race": true },
+            { "name": "windows-arm64", "runner": "windows-11-arm", "exe": ".exe", "race": false }
+          ]'
+          # Only the exact value true narrows the matrix.
+          if [ "$LINUX_ONLY" = "true" ]; then
+            filter='map(select(.name | startswith("linux-")))'
+            echo "Native tests: Linux only (this release changed only the hub, the agent and the documents)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            filter='.'
+            echo "Native tests: every platform." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          m=$(printf '%s' "$all" | jq -c "{include: ($filter)}")
+          echo "matrix=$m" | tee -a "$GITHUB_OUTPUT"
+
   native:
     name: ${{ matrix.name }}
-    needs: web
+    needs: [web, platforms]
     runs-on: ${{ matrix.runner }}
     # the slowest platform took about 15 minutes in run 47654384672 (macos-amd64, with failures); a hang must not hold a runner for the 6 hours of the default
     timeout-minutes: 45
@@ -54,15 +95,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: linux-amd64, runner: ubuntu-latest, exe: "", race: true }
-          - { name: linux-arm64, runner: ubuntu-24.04-arm, exe: "", race: true }
-          - { name: macos-amd64, runner: macos-26-intel, exe: "", race: true }
-          - { name: macos-arm64, runner: macos-latest, exe: "", race: true }
-          - { name: windows-amd64, runner: windows-latest, exe: ".exe", race: true }
-          # The race detector does not exist for windows/arm64.
-          - { name: windows-arm64, runner: windows-11-arm, exe: ".exe", race: false }
+      matrix: ${{ fromJSON(needs.platforms.outputs.matrix) }}
     defaults:
       run:
         shell: bash
