@@ -23,7 +23,7 @@ func TestConsoleKeyInitAndPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := infraconsole.Pin(key.Public().(ed25519.PublicKey))
-	if !strings.HasPrefix(out, pin+"\n") || !strings.Contains(out, "infra_console_rackbook_keys") || !strings.HasPrefix(pin, "sha256//") {
+	if !strings.HasPrefix(out, pin+"\n") || !strings.Contains(out, "rackbookKeys") || !strings.HasPrefix(pin, "sha256//") {
 		t.Errorf("init printed %q, want the pin %s and a hint", out, pin)
 	}
 	if runtime.GOOS != "windows" {

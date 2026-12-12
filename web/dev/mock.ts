@@ -29,7 +29,7 @@
 // no hub or agent), with the actions streamed as the server streams them (dev/mockConsole.ts). listening (the default): everything works, a
 // restart or an upgrade answers; notlistening: the machine is not listening (also for 20 s after a reboot); hubdown: the hub cannot be
 // reached; stale: the sign-in is not fresh, the prompt's link comes back signed in; locked: the actions that take the infra lock are refused
-// because a configuration run is in progress; cooldown: the same, with the lock let go a moment ago; busy: another session is open; lost:
+// because a configuration run is in progress; cooldown: the same, with the lock let go a moment ago; busy: another session is open; toomany: Rackbook's own limit of sessions is reached; lost:
 // the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
 // ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).

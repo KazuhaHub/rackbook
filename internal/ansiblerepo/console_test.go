@@ -75,6 +75,16 @@ func TestConsoleRecipient(t *testing.T) {
 			"inventory/host_vars/alpha.yml": "age_public_key: " + hostKey + "\n",
 			".sops.yaml":                    rule(`^secrets/beta\.sops\.yaml$`, hostKey),
 		}, "alpha", ErrAgeKeyNotInRule},
+		"the key of another host": {map[string]string{
+			"inventory/host_vars/alpha.yml": "age_public_key: " + hostKey + "\n",
+			"inventory/host_vars/beta.yml":  "age_public_key: " + hostKey + "\n",
+			".sops.yaml":                    rule(`^secrets/alpha\.sops\.yaml$`, hostKey),
+		}, "alpha", ErrAgeKeyOfOtherHost},
+		"another host has another key": {map[string]string{
+			"inventory/host_vars/alpha.yml": "age_public_key: " + hostKey + "\n",
+			"inventory/host_vars/beta.yml":  "age_public_key: " + otherKey + "\n",
+			".sops.yaml":                    rule(`^secrets/alpha\.sops\.yaml$`, hostKey),
+		}, "alpha", nil},
 		"no .sops.yaml": {map[string]string{
 			"inventory/host_vars/alpha.yml": "age_public_key: " + hostKey + "\n",
 		}, "alpha", ErrAgeKeyNotInRule},

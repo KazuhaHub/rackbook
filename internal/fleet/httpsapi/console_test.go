@@ -86,8 +86,7 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 	go h.s.Console.ServeSocket(ctx, ch.sock)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if c, err := net.Dial("unix", ch.sock); err == nil {
-			c.Close()
+		if probeConsoleSocket(ch.sock) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -95,9 +94,33 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// The probe above held a slot until the hub saw it close; a test that counts slots starts from none.
+	// The probe was accepted and answered, so the hub has counted it; it is closed now, and a test that counts slots starts
+	// from none once the hub has seen that.
 	ch.waitSocketConns(t, 0)
 	return ch
+}
+
+// probeConsoleSocket makes a real request, a hosts line, and reads its answer: a bare dial and close can return before the hub
+// has accepted the connection, and the hub would then count it after the test thought the slots were free.
+func probeConsoleSocket(sock string) bool {
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Write([]byte(`{"apiVersion":"v1","op":"hosts"}` + "\n")); err != nil {
+		return false
+	}
+	var one [1]byte
+	for {
+		if _, err := io.ReadFull(c, one[:]); err != nil {
+			return false
+		}
+		if one[0] == '\n' {
+			return true
+		}
+	}
 }
 
 // waitSocketConns waits until the hub counts exactly n socket connections that are not yet a session.

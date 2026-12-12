@@ -902,23 +902,25 @@ cannot be cancelled once started.
 
 Order of the checks, and the errors: `403 forbidden`, `403 read_only`, `403 fresh_signin_required`, `404 not_found` (no such
 host), `400 bad_request` (action or args) and `400 confirm_required`, `409 busy` (`scope: host`: a session is already open on
-the machine) or `503 hub_unavailable` (`detail: too_many`: eight sessions are open in all), `422 host_key` (`reason: missing`:
+the machine) or `503 too_many` (Rackbook's own limit: eight sessions are open in all), `422 host_key` (`reason: missing`:
 the host has no `age_public_key` in its `host_vars`; `not_in_sops_rule`: the key is not a recipient of the host's rule in
-`.sops.yaml`), `503 audit_unavailable` (the `console_started` entry could not be written, so nothing was sent), then the hub and
+`.sops.yaml`; `not_this_host`: the key is also the `age_public_key` of another host), `503 audit_unavailable` (the `console_started` entry could not be written, so nothing was sent), then the hub and
 the machine: `409 not_listening` (`hub`: the hub's code), `409 busy` (the hub has a session for it), `503 hub_unavailable`
-(`detail`: `missing`, `refused`, `denied`, `io` or the hub's own code), `502 agent_refused` (`reason`: what the agent said, such as
-`tls`, `alpn`, `no_answer`, `wrong_host`, `action_not_offered` or `connection`).
+(`detail`: `missing`, `refused`, `denied`, `io` or the hub's own code, `too_many` included: the hub's eight socket connections
+are in use), `502 agent_refused` (`reason`: what the agent said, such as `tls`, `alpn`, `no_answer`, `wrong_host`,
+`action_not_offered` or `connection`), and `500 internal` for a failure of Rackbook's own (the certificate, the encryption, the
+random numbers). The caller who is not an infra administrator gets `403 forbidden` and nothing is written to the audit log.
 
-The stream. Each event is `event: <type>` and `data: <json>`:
+The stream. Each event is one line `data: <json>` followed by an empty line; the JSON has a `type` (there is no `event:` line):
 
-| Event | Data |
+| `type` | Other fields |
 |---|---|
-| `started` | `{ref, session}`: `ref` is `rb-<seq of console_started>`, the same in the audit log and on the machine's own journal; `session` is the hub's session id |
-| `output` | `{data}`: a piece of the action's output (UTF-8, in order) |
-| `wait` | `{}`: a keep-alive every 15 seconds when nothing else was sent |
-| `done` | `{ok, exit, tookMs, truncated, result?, error?: {code, message, reason?}}`: the action ended. `error.code` is `refused` (with `reason`: `config_run` a configuration run holds the machine, `cooldown`, `console_busy`, `ending`, `other`), `failed`, `timeout` or another code of the protocol |
-| `lost` | `{}`: the connection to the machine was lost before the action ended. The action may still be running on the machine |
-| `ended` | `{reason}`: the machine ended the session |
+| `started` | `{type, ref, session}`: `ref` is `rb-<seq of console_started>`, the same in the audit log and on the machine's own journal; `session` is the hub's session id |
+| `output` | `{type, data}`: a piece of the action's output (UTF-8, in order). When the browser reads more slowly than the machine writes, pieces are dropped and the `done` event has `truncated: true` |
+| `wait` | `{"type":"wait"}`: a keep-alive every 15 seconds when nothing else was sent |
+| `done` | `{type, ok, exit, tookMs, truncated, result?, error?: {code, message, reason?}}`: the action ended. `error.code` is `refused` (with `reason`: `config_run` a configuration run holds the machine, `cooldown`, `console_busy`, `ending`, `other`), `failed`, `timeout`, `internal` (also when Rackbook's own handling of the session failed) or another code of the protocol |
+| `lost` | `{"type":"lost"}`: the connection to the machine was lost before the action ended. The action may still be running on the machine |
+| `ended` | `{type, reason}`: the machine ended the session |
 
 The stream is the end of the request: after `done`, `lost` or `ended` the server closes it. A browser that leaves does not stop
 the action: the server finishes it and writes the audit entry; a cancellable action is cancelled when the browser leaves, an
@@ -926,10 +928,13 @@ upgrade, repair or reboot is not.
 
 Audit events (area `infra`): `console_started` is written **before** anything is sent to the hub and fails closed (no entry, no
 session): `{identity, host, action, ref, detail: ["args:<compact JSON>", "commit:<12 characters of the infra repository's head>"]}`.
-`console_finished` ends it with the outcome `ok` or the error code, `code` (the refusal reason, the ended reason, `timeout`),
+`console_finished` ends it with the outcome `ok`, the error code of the action, `ended`, `lost`, `cancelled` (the browser left before
+the run was sent) or `internal` (Rackbook's own failure), and `code` (the refusal reason, the ended reason, `timeout`),
 `detail: ["ref:…", "session:…", "exit:…"]`. `console_refused` records a call refused after authentication, with `code` one of
-`forbidden`, `fresh_signin_required`, `host_key` (`reason`), `agent_refused:<reason>`, `not_listening`, `busy`, `hub_unavailable`
-(`reason`: the detail) or `cancelled`. Output is never in the audit log.
+`fresh_signin_required`, `host_key` (`reason`), `agent_refused:<reason>`, `not_listening` (`reason`: the hub's code), `busy`,
+`too_many`, `hub_unavailable` (`reason`: the detail), `bad_request`, `internal` or `cancelled`. After a `console_started` every
+request ends with exactly one of `console_finished` and `console_refused`. A caller who may not use the console is not recorded.
+Output is never in the audit log.
 
 **A known gap.** If Rackbook stops while an action runs, `console_started` is there and `console_finished` is not. The
 machine's own journal has the result under the same `ref`; the audit log says only that the action began.

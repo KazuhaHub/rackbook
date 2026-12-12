@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
@@ -110,8 +113,10 @@ func (s *server) consoleHostKnown(w http.ResponseWriter, host string) bool {
 	return false
 }
 
-// consoleListening is the list of machines that have an agent waiting, kept for a few seconds across requests.
-func (s *server) consoleListening(ctx context.Context) ([]string, error) {
+// consoleListening is the list of machines that have an agent waiting, kept for a few seconds across requests. The hub is asked
+// with a context of its own, with its own time limit: one visitor who closes the page must not leave the others an error that
+// was never the hub's. An answer that is only a cancellation is not kept.
+func (s *server) consoleListening() ([]string, error) {
 	c := s.o.Infra.Console
 	ttl := c.HostsCache
 	if ttl == 0 {
@@ -123,10 +128,13 @@ func (s *server) consoleListening(ctx context.Context) ([]string, error) {
 	if ttl > 0 && !st.hat.IsZero() && time.Since(st.hat) < ttl {
 		return st.hosts, st.herr
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	st.hosts, st.herr = c.Client.Hosts(ctx)
-	st.hat = time.Now()
+	hosts, err := c.Client.Hosts(ctx)
+	if errors.Is(err, context.Canceled) {
+		return nil, err
+	}
+	st.hosts, st.herr, st.hat = hosts, err, time.Now()
 	return st.hosts, st.herr
 }
 
@@ -143,7 +151,7 @@ func (s *server) infraConsoleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := "hub_unavailable"
-	if hosts, err := s.consoleListening(r.Context()); err == nil {
+	if hosts, err := s.consoleListening(); err == nil {
 		state = "not_listening"
 		for _, h := range hosts {
 			if h == host {
@@ -212,8 +220,7 @@ type consoleRunBody struct {
 func (s *server) infraConsoleRun(w http.ResponseWriter, r *http.Request) {
 	host := r.PathValue("name")
 	via, ok := s.infraAdminVia(w, r)
-	if !ok {
-		s.consoleRefused(s.who(r), host, "", "forbidden", "", "")
+	if !ok { // not audited, like the other infra routes: anyone signed in could fill the audit log with it
 		return
 	}
 	who := stampInfra(s.who(r), via)
@@ -234,6 +241,10 @@ func (s *server) infraConsoleRun(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
+		return
+	}
+	if _, err := dec.Token(); err != io.EOF { // nothing may follow the object
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: unexpected data after the object")
 		return
 	}
 	act, known := infraconsole.Lookup(body.Action)
@@ -262,8 +273,8 @@ func (s *server) infraConsoleRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "busy", "another console session is open on this machine", "scope", "host")
 			return
 		}
-		s.consoleRefused(who, host, body.Action, "hub_unavailable", "too_many", "")
-		writeError(w, http.StatusServiceUnavailable, "hub_unavailable", "too many console sessions are open", "detail", "too_many")
+		s.consoleRefused(who, host, body.Action, "too_many", "", "")
+		writeError(w, http.StatusServiceUnavailable, "too_many", "too many console sessions are open")
 		return
 	}
 	streaming := false
@@ -281,6 +292,8 @@ func (s *server) infraConsoleRun(w http.ResponseWriter, r *http.Request) {
 			reason = "missing"
 		case errors.Is(err, ansiblerepo.ErrAgeKeyNotInRule):
 			reason = "not_in_sops_rule"
+		case errors.Is(err, ansiblerepo.ErrAgeKeyOfOtherHost):
+			reason = "not_this_host"
 		}
 		if reason == "" {
 			s.internal(w, err)
@@ -350,14 +363,22 @@ func (s *server) consoleOpenFailed(w http.ResponseWriter, who *auth.Identity, ho
 		s.consoleRefused(who, host, action, "hub_unavailable", de.Detail, ref)
 		writeError(w, http.StatusServiceUnavailable, "hub_unavailable", "the console hub cannot be reached", "detail", de.Detail)
 	case errors.Is(err, infraconsole.ErrInvalid):
+		s.consoleRefused(who, host, action, "bad_request", "", ref)
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	default:
-		reason, ok := infraconsole.AgentReason(err)
-		if !ok { // the connection went or timed out in the middle of the opening
-			reason = "connection"
+		if reason, ok := infraconsole.AgentReason(err); ok {
+			s.consoleRefused(who, host, action, "agent_refused:"+reason, reason, ref)
+			writeError(w, http.StatusBadGateway, "agent_refused", "the machine did not accept the console session", "reason", reason)
+			return
 		}
-		s.consoleRefused(who, host, action, "agent_refused:"+reason, reason, ref)
-		writeError(w, http.StatusBadGateway, "agent_refused", "the machine did not accept the console session", "reason", reason)
+		if errors.Is(err, infraconsole.ErrLost) || errors.Is(err, infraconsole.ErrTimeout) { // the connection went or timed out in the middle of the opening
+			s.consoleRefused(who, host, action, "agent_refused:connection", "connection", ref)
+			writeError(w, http.StatusBadGateway, "agent_refused", "the machine did not accept the console session", "reason", "connection")
+			return
+		}
+		// what is left is Rackbook's own: the certificate, the encryption, the randomness, or something nobody foresaw
+		s.consoleRefused(who, host, action, "internal", "", ref)
+		s.internal(w, err)
 	}
 }
 
@@ -393,36 +414,74 @@ func refusalReason(msg string) string {
 	return "other"
 }
 
+// consoleOutputQueue is how many output events wait for a browser that is slower than the machine.
+const consoleOutputQueue = 256
+
 // consoleStream runs the action and sends what happens to the browser as server-sent events. The run does not belong to the
 // request: when the browser goes away a cancellable action is cancelled and the rest, to the machine's answer, the audit line
-// and the end of the session, goes on without it.
+// and the end of the session, goes on without it. Nothing the session does ever waits for the browser: output that the browser
+// is too slow to take is dropped (the done event then says truncated), and the closing event is kept apart from the output,
+// so that it is always delivered to a browser that is still there.
 func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess ConsoleSession, who *auth.Identity, host, action string, args json.RawMessage, act infraconsole.Action, ref string, release func()) {
-	events := make(chan any, 64)
+	events := make(chan any, consoleOutputQueue) // output only; closed when the session is over
+	var final any                                // the closing event: set before events is closed, read after
 	stopped := make(chan struct{})
 	var stopOnce sync.Once
 	gone := func() { stopOnce.Do(func() { close(stopped) }) }
-	emit := func(ev any) {
-		select {
-		case events <- ev:
-		case <-stopped: // nobody reads any more
+	var running atomic.Bool // the machine has answered the run: a cancel now has something to cancel
+	var cancelOnce sync.Once
+	cancel := func() {
+		if act.Cancellable {
+			cancelOnce.Do(func() { go func() { _ = sess.Cancel(1) }() })
 		}
 	}
 
-	go func() {
-		defer release()
-		defer close(events)
-		done, err := sess.Run(context.Background(), action, args, func(ev infraconsole.Event) {
-			if ev.Type == "output" {
-				emit(map[string]any{"type": "output", "data": ev.Data})
-			}
-		})
+	run := func() {
 		fin := audit.Event{Event: "console_finished", Area: "infra", Host: host, Action: action}
 		fin.By(who)
 		fin.Detail = []string{"ref:" + ref, "session:" + sess.HubSession()}
+		defer close(events)
+		defer release() // the machine is free for the next click before the browser sees the stream end
+		defer func() {
+			if v := recover(); v != nil {
+				s.log.Error("console: the session failed", "host", host, "action", action, "ref", ref, "panic", v, "stack", string(debug.Stack()))
+				fin.Outcome, fin.Code = "internal", ""
+				final = consoleDone{Type: "done", Error: &consoleDoneError{Code: "internal", Message: "internal error"}}
+			}
+			if s.o.Audit != nil {
+				s.o.Audit.Record(fin)
+			}
+			sess.End("done")
+		}()
+
+		select {
+		case <-stopped:
+			if act.Cancellable { // the browser left before the run was sent: nobody wants the answer
+				fin.Outcome = "cancelled"
+				return
+			}
+		default:
+		}
+		dropped := false
+		done, err := sess.Run(context.Background(), action, args, func(ev infraconsole.Event) {
+			running.Store(true)
+			select {
+			case <-stopped:
+				cancel() // the browser left while the run was on its way
+			default:
+			}
+			if ev.Type == "output" {
+				select {
+				case events <- map[string]any{"type": "output", "data": ev.Data}:
+				default:
+					dropped = true
+				}
+			}
+		})
 		var ended *infraconsole.EndedError
 		switch {
 		case err == nil:
-			ev := consoleDone{Type: "done", OK: done.OK, Exit: done.Exit, TookMs: done.TookMs, Truncated: done.Truncated, Result: done.Result}
+			ev := consoleDone{Type: "done", OK: done.OK, Exit: done.Exit, TookMs: done.TookMs, Truncated: done.Truncated || dropped, Result: done.Result}
 			fin.Outcome = "ok"
 			if !done.OK || done.Error != nil {
 				code, msg := "failed", ""
@@ -437,22 +496,18 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 				fin.Outcome = code
 			}
 			fin.Detail = append(fin.Detail, "exit:"+strconv.Itoa(done.Exit))
-			emit(ev)
+			final = ev
 		case errors.As(err, &ended):
 			fin.Outcome, fin.Code = "ended", ended.Reason
-			emit(map[string]any{"type": "ended", "reason": ended.Reason})
+			final = map[string]any{"type": "ended", "reason": ended.Reason}
 		default:
 			fin.Outcome = "lost"
 			if errors.Is(err, infraconsole.ErrTimeout) {
 				fin.Code = "timeout"
 			}
-			emit(map[string]any{"type": "lost"})
+			final = map[string]any{"type": "lost"}
 		}
-		if s.o.Audit != nil {
-			s.o.Audit.Record(fin)
-		}
-		sess.End("done")
-	}()
+	}
 
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{}) // the server's read timeout must not cut a long action short
@@ -474,12 +529,17 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 	}
 	leave := func() {
 		gone()
-		if act.Cancellable {
-			go func() { _ = sess.Cancel(1) }()
+		if running.Load() {
+			cancel()
 		}
 	}
-	if err := write(map[string]any{"type": "started", "ref": ref, "session": sess.HubSession()}); err != nil {
-		leave()
+	// The run starts once the browser has been told it began, so that a browser that is already gone is known by then.
+	started := write(map[string]any{"type": "started", "ref": ref, "session": sess.HubSession()})
+	if started != nil || r.Context().Err() != nil {
+		gone()
+	}
+	go run()
+	if started != nil {
 		return
 	}
 	every := s.o.Infra.Console.WaitEvery
@@ -496,17 +556,27 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 		tick.Reset(every)
 		return true
 	}
+	// next handles what the channel gave; false ends the loop.
+	next := func(ev any, open bool) bool {
+		if !open {
+			if final != nil {
+				send(final)
+			}
+			return false
+		}
+		return send(ev)
+	}
 	for {
 		select {
-		case ev, ok := <-events:
-			if !ok || !send(ev) {
+		case ev, open := <-events:
+			if !next(ev, open) {
 				return
 			}
 		case <-tick.C:
 			// an event that is already waiting goes first: a wait never follows the end of the action
 			select {
-			case ev, ok := <-events:
-				if !ok || !send(ev) {
+			case ev, open := <-events:
+				if !next(ev, open) {
 					return
 				}
 			default:

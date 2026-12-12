@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,8 +33,10 @@ type fakeConsole struct {
 	hosts    []string
 	hostsErr error
 	hostsN   int
-	openErr  error
-	opens    []fakeOpen
+	// hostsFn, when set, answers Hosts (hostsN still counts the calls).
+	hostsFn func(ctx context.Context) ([]string, error)
+	openErr error
+	opens   []fakeOpen
 	// session makes the session Open returns (nil = a good one).
 	session  func() *fakeSession
 	openHook func()
@@ -42,9 +45,13 @@ type fakeConsole struct {
 
 func (f *fakeConsole) Hosts(ctx context.Context) ([]string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.hostsN++
-	return f.hosts, f.hostsErr
+	fn, hosts, err := f.hostsFn, f.hosts, f.hostsErr
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return hosts, err
 }
 
 func (f *fakeConsole) Open(ctx context.Context, host string, recipient age.Recipient, who, ref string) (api.ConsoleSession, error) {
@@ -77,13 +84,22 @@ type fakeSession struct {
 	offered []string // nil = every action
 	run     func(s *fakeSession, action string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error)
 
+	// hubHook, when set, is called by HubSession (the first time).
+	hubHook func()
+	hubOnce sync.Once
+
 	cancelled chan struct{}
 	cancels   []int64
 	ends      []string
 	ran       []string
 }
 
-func (s *fakeSession) HubSession() string { return "0123456789abcdef0123456789abcdef" }
+func (s *fakeSession) HubSession() string {
+	if s.hubHook != nil {
+		s.hubOnce.Do(s.hubHook)
+	}
+	return "0123456789abcdef0123456789abcdef"
+}
 
 func (s *fakeSession) Offers(action string) bool {
 	if s.offered == nil {
@@ -359,10 +375,9 @@ func TestConsoleIsForInfraAdministratorsOnly(t *testing.T) {
 	if fc.openCount() != 0 || fc.hostsN != 0 {
 		t.Errorf("the hub was reached: %d opens, %d hosts calls", fc.openCount(), fc.hostsN)
 	}
-	for _, ev := range e.events(t) {
-		if ev.Event != "console_refused" || ev.Code != "forbidden" {
-			t.Errorf("event %+v", ev)
-		}
+	// a refusal for who may not use the console is not audited: anyone signed in could fill the log with them
+	if evs := e.events(t); len(evs) != 0 {
+		t.Errorf("events %+v", evs)
 	}
 }
 
@@ -838,11 +853,23 @@ func TestConsoleEightSessionsAtMost(t *testing.T) {
 	}
 	for end := time.Now().Add(10 * time.Second); fc.openCount() < 8 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
-	if code, body, _ := e.run(t, "h8", runOK, fresh); code != 503 || body["error"] != "hub_unavailable" || body["detail"] != "too_many" {
+	if code, body, _ := e.run(t, "h8", runOK, fresh); code != 503 || body["error"] != "too_many" || body["detail"] != nil {
 		t.Errorf("the ninth session: %d %v", code, body)
 	}
 	close(release)
 	wg.Wait()
+	refused := 0
+	for _, ev := range e.events(t) {
+		if ev.Event == "console_refused" {
+			refused++
+			if ev.Code != "too_many" || ev.Host != "h8" {
+				t.Errorf("refused %+v", ev)
+			}
+		}
+	}
+	if refused != 1 {
+		t.Errorf("%d refusals in the audit log", refused)
+	}
 }
 
 // newCEnvInventory is newCEnv with the age keys of every host of an inventory in its SOPS rules.
@@ -991,4 +1018,298 @@ func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 	if len(fc.sessions[0].cancelsOf()) != 0 {
 		t.Error("cancelled")
 	}
+}
+
+// ---- the review's cases ----
+
+func TestConsoleSlowBrowserNeverHoldsTheSessionBack(t *testing.T) {
+	t.Parallel()
+	const chunks = 3000
+	chunk := strings.Repeat("x", 32<<10)
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			for i := 0; i < chunks; i++ {
+				on(infraconsole.Event{Type: "output", Data: chunk})
+			}
+			return infraconsole.Done{OK: true, TookMs: 5}, nil
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	br, _, _ := e.openStream(t, "alpha", `{"action":"unit.status","args":{"unit":"nginx.service"}}`)
+	if ev := readEvent(t, br); ev["type"] != "started" {
+		t.Fatalf("%v", ev)
+	}
+	// The browser reads nothing now. The session still ends: the audit line is written and the machine is let go.
+	e.waitKinds(t, "console_started,console_finished")
+	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	if got := fc.sessions[0].endsOf(); len(got) != 1 {
+		t.Fatalf("the session was not ended while the browser stalled: %v", got)
+	}
+	// Then it reads on: some output is gone, and the last event is done and says so.
+	outputs := 0
+	var last map[string]any
+	for {
+		ev := readEvent(t, br)
+		if ev["type"] == "output" {
+			outputs++
+			continue
+		}
+		last = ev
+		break
+	}
+	if outputs >= chunks || last["type"] != "done" || last["ok"] != true || last["truncated"] != true {
+		t.Errorf("%d outputs of %d, last %v", outputs, chunks, last)
+	}
+}
+
+func TestConsoleASessionThatPanicsIsAnnouncedAndLetGo(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			on(infraconsole.Event{Type: "output", Data: "before\n"})
+			panic("boom")
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	code, out, _ := e.run(t, "alpha", runOK, fresh)
+	evs := parseSSE(t, out["_body"].(string))
+	if code != 200 || types(evs) != "started,output,done" {
+		t.Fatalf("%d %v", code, evs)
+	}
+	er, _ := evs[2]["error"].(map[string]any)
+	if evs[2]["ok"] != false || er["code"] != "internal" {
+		t.Errorf("done %v", evs[2])
+	}
+	fin := e.waitKinds(t, "console_started,console_finished")[1]
+	if fin.Outcome != "internal" {
+		t.Errorf("%+v", fin)
+	}
+	if got := fc.sessions[0].endsOf(); len(got) != 1 {
+		t.Errorf("ends %v", got)
+	}
+	fc.session = nil
+	if code, _, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
+		t.Errorf("the machine stayed taken: %d", code)
+	}
+}
+
+func TestConsoleBrowserGoneBeforeTheRunIsNotSent(t *testing.T) {
+	t.Parallel()
+	leave := make(chan context.CancelFunc, 1)
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{hubHook: func() {
+			// called when the stream begins: the browser leaves, and the server is given time to notice
+			(<-leave)()
+			time.Sleep(500 * time.Millisecond)
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	leave <- cancel
+	req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/api/infra/hosts/alpha/console/run", strings.NewReader(`{"action":"journal.tail","args":{"lines":5}}`))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range fresh {
+		req.Header.Set(k, v)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+	fin := e.waitKinds(t, "console_started,console_finished")[1]
+	if fin.Outcome != "cancelled" {
+		t.Errorf("%+v", fin)
+	}
+	s := fc.sessions[0]
+	if len(s.ran) != 0 || len(s.cancelsOf()) != 0 {
+		t.Errorf("the run was sent: ran %v, cancels %v", s.ran, s.cancelsOf())
+	}
+	for end := time.Now().Add(5 * time.Second); len(s.endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	if len(s.endsOf()) != 1 {
+		t.Errorf("ends %v", s.endsOf())
+	}
+	fc.session = nil
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the machine stayed taken")
+		}
+	}
+}
+
+func TestConsoleTheMachineIsFreeAsSoonAsTheStreamEnds(t *testing.T) {
+	t.Parallel()
+	e := newCEnv(t, &fakeConsole{}, nil)
+	for i := 0; i < 10; i++ {
+		if code, body, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
+			t.Fatalf("run %d right after the last: %d %v", i, code, body)
+		}
+	}
+}
+
+func TestConsoleRunBodyMustBeOneObject(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{}
+	e := newCEnv(t, fc, nil)
+	post := func(body string) (int, string) {
+		req, _ := http.NewRequest("POST", e.ts.URL+"/api/infra/hosts/alpha/console/run", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range fresh {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	for _, body := range []string{
+		`{"action":"apt.update"} {"action":"apt.update"}`, `{"action":"apt.update"} x`, `{"action":"apt.update"}{}`, `{"action":"apt.update"}]`,
+	} {
+		if code, out := post(body); code != 400 || !strings.Contains(out, `"bad_request"`) {
+			t.Errorf("%q: %d %s", body, code, out)
+		}
+	}
+	if fc.openCount() != 0 || len(e.events(t)) != 0 {
+		t.Errorf("a refused body got as far as the hub: %d opens", fc.openCount())
+	}
+	if code, out := post(`{"action":"apt.update"}` + "\n "); code != 200 {
+		t.Errorf("trailing white space: %d %s", code, out)
+	}
+}
+
+func TestConsoleLocalFailuresAreInternalErrors(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err       error
+		status    int
+		code      string
+		auditCode string
+	}{
+		"certificate":       {&infraconsole.LocalError{What: "the certificate", Err: errors.New("no entropy")}, 500, "internal", "internal"},
+		"something strange": {errors.New("unexpected"), 500, "internal", "internal"},
+		"invalid":           {fmt.Errorf("%w: a name", infraconsole.ErrInvalid), 400, "bad_request", "bad_request"},
+	} {
+		fc := &fakeConsole{openErr: c.err}
+		e := newCEnv(t, fc, nil)
+		code, body, _ := e.run(t, "alpha", runOK, fresh)
+		if code != c.status || body["error"] != c.code {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+		evs := e.waitKinds(t, "console_started,console_refused")
+		if evs[1].Code != c.auditCode || detail(evs[1], "ref:") != fmt.Sprintf("rb-%d", evs[0].Seq) {
+			t.Errorf("%s: %+v", name, evs[1])
+		}
+	}
+}
+
+func TestConsoleHostsAreAskedWithAContextOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 4)
+	fc := &fakeConsole{hosts: []string{"alpha"}}
+	fc.hostsFn = func(ctx context.Context) ([]string, error) {
+		entered <- struct{}{}
+		time.Sleep(300 * time.Millisecond)
+		if err := ctx.Err(); err != nil { // the first visitor's request is gone
+			return nil, err
+		}
+		return []string{"alpha"}, nil
+	}
+	e := newCEnv(t, fc, func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions) { c.HostsCache = time.Hour })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", e.ts.URL+"/api/infra/hosts/alpha/console", nil)
+	for k, v := range fresh {
+		req.Header.Set(k, v)
+	}
+	go func() {
+		<-entered
+		cancel()
+	}()
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+	code, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, fresh)
+	if code != 200 || body["state"] != "listening" {
+		t.Errorf("%d %v", code, body)
+	}
+	if fc.hostsN != 1 {
+		t.Errorf("%d calls to the hub", fc.hostsN)
+	}
+}
+
+func TestConsoleACancelledAnswerIsNotKept(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	calls := 0
+	fc := &fakeConsole{}
+	fc.hostsFn = func(ctx context.Context) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return nil, context.Canceled
+		}
+		return []string{"alpha"}, nil
+	}
+	e := newCEnv(t, fc, func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions) { c.HostsCache = time.Hour })
+	if _, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, fresh); body["state"] != "hub_unavailable" {
+		t.Errorf("%v", body)
+	}
+	if _, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, fresh); body["state"] != "listening" {
+		t.Errorf("the cancellation was kept: %v", body)
+	}
+}
+
+func TestConsoleHostKeyOfAnotherHost(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{}
+	shared, _ := age.GenerateX25519Identity()
+	own, _ := age.GenerateX25519Identity()
+	e := newCEnvKeys(t, fc, map[string]string{"h0": shared.Recipient().String(), "h1": shared.Recipient().String(), "h2": own.Recipient().String()})
+	for host, want := range map[string]string{"h0": "not_this_host", "h1": "not_this_host"} {
+		code, body, _ := e.run(t, host, runOK, fresh)
+		if code != 422 || body["error"] != "host_key" || body["reason"] != want {
+			t.Errorf("%s: %d %v", host, code, body)
+		}
+	}
+	if code, body, _ := e.run(t, "h2", runOK, fresh); code != 200 {
+		t.Errorf("h2: %d %v", code, body)
+	}
+	for _, ev := range e.events(t) {
+		if ev.Event == "console_refused" && (ev.Code != "host_key" || ev.Reason != "not_this_host") {
+			t.Errorf("event %+v", ev)
+		}
+	}
+}
+
+// newCEnvKeys makes a repository whose hosts have the given age keys, each in its own SOPS rule.
+func newCEnvKeys(t *testing.T, fc *fakeConsole, keys map[string]string) *cEnv {
+	t.Helper()
+	e := &cEnv{fc: fc, auditDir: filepath.Join(t.TempDir(), "audit")}
+	var err error
+	if e.log, err = audit.Open(e.auditDir, audit.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.log.Close)
+	var inv, rules strings.Builder
+	inv.WriteString("all:\n  children:\n    managed:\n      hosts:\n")
+	rules.WriteString("creation_rules:\n")
+	seed := map[string]string{}
+	for host, key := range keys {
+		fmt.Fprintf(&inv, "        %s:\n", host)
+		seed["inventory/host_vars/"+host+".yml"] = "age_public_key: " + key + "\n"
+		fmt.Fprintf(&rules, "  - path_regex: ^secrets/%s\\.sops\\.yaml$\n    age: %s\n", host, key)
+	}
+	seed["inventory/hosts.yml"], seed[".sops.yaml"] = inv.String(), rules.String()
+	e.wEnv = newWEnvX(t, wExtra{seed: seed}, func(o *api.Options, io *api.InfraOptions) {
+		o.Audit = e.log
+		io.Console = &api.ConsoleOptions{Client: fc, HostsCache: -1}
+	})
+	return e
 }

@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/big"
 	"net"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -35,11 +37,13 @@ import (
 // The literal values of the specification (docs/fleet/console.md). They are written out here and not shared with the agent: a
 // test that used the agent's own constants could not notice that one of them changed.
 const (
-	alpnName      = "infra-console/1"
-	exporterLabel = "EXPORTER-infra-console-auth-v1"
-	authPrefix    = "infra-console auth v1\n" // 22 bytes
-	certName      = "rackbook-console"
-	maxLine       = 64 << 10 // the longest line of the inner channel, without its line feed
+	alpnName        = "infra-console/1"
+	exporterLabel   = "EXPORTER-infra-console-auth-v1"
+	authPrefix      = "infra-console auth v1\n" // 22 bytes
+	certName        = "rackbook-console"
+	maxLine         = 64 << 10 // the longest line of the inner channel, without its line feed
+	maxHostsReply   = 1 << 20  // the longest answer to hosts: the hub closes the connection after it
+	maxConnectReply = 4096     // the longest answer to connect, read a byte at a time
 )
 
 // timings are the waits of a session. Tests make them short.
@@ -125,6 +129,16 @@ type SocketError struct{ Code string }
 
 func (e *SocketError) Error() string { return "the hub's socket answered " + e.Code }
 
+// LocalError is a failure on Rackbook's own side of a session (the certificate, the encryption, the random numbers), as
+// opposed to anything the hub or the machine did.
+type LocalError struct {
+	What string
+	Err  error
+}
+
+func (e *LocalError) Error() string { return "console: " + e.What + ": " + e.Err.Error() }
+func (e *LocalError) Unwrap() error { return e.Err }
+
 // AuthError is a machine that did not prove itself: no_answer, wrong_host, wrong_nonce or bad_message.
 type AuthError struct{ Reason string }
 
@@ -178,9 +192,11 @@ func watch(ctx context.Context, conn net.Conn) func() bool {
 	return context.AfterFunc(ctx, func() { conn.Close() })
 }
 
-// socketCall writes the one request line and reads the one answer line, byte by byte: whatever follows the answer belongs to
-// the TLS session and has to stay in the connection.
-func socketCall(conn net.Conn, req map[string]any, wait time.Duration) (socketReply, error) {
+// socketCall writes the one request line and reads the one answer line. With buffered false it reads byte by byte and stops at
+// the line feed (whatever follows the answer belongs to the TLS session and has to stay in the connection), and the answer is at
+// most maxConnectReply bytes. With buffered true the answer is the last thing on the connection, so it is read in blocks, up
+// to maxHostsReply bytes.
+func socketCall(conn net.Conn, req map[string]any, wait time.Duration, buffered bool) (socketReply, error) {
 	var reply socketReply
 	b, _ := json.Marshal(req)
 	conn.SetDeadline(time.Now().Add(wait))
@@ -188,16 +204,29 @@ func socketCall(conn net.Conn, req map[string]any, wait time.Duration) (socketRe
 		return reply, dialError(err)
 	}
 	var line []byte
-	one := make([]byte, 1)
-	for {
-		if _, err := conn.Read(one); err != nil {
+	if buffered {
+		l, err := bufio.NewReader(io.LimitReader(conn, maxHostsReply+1)).ReadBytes('\n')
+		if err != nil {
+			if len(l) > maxHostsReply {
+				return reply, dialError(errors.New("the answer of the socket is too long"))
+			}
 			return reply, dialError(err)
 		}
-		if one[0] == '\n' {
-			break
-		}
-		if line = append(line, one[0]); len(line) > 4096 {
+		if line = l[:len(l)-1]; len(line) > maxHostsReply {
 			return reply, dialError(errors.New("the answer of the socket is too long"))
+		}
+	} else {
+		one := make([]byte, 1)
+		for {
+			if _, err := conn.Read(one); err != nil {
+				return reply, dialError(err)
+			}
+			if one[0] == '\n' {
+				break
+			}
+			if line = append(line, one[0]); len(line) > maxConnectReply {
+				return reply, dialError(errors.New("the answer of the socket is too long"))
+			}
 		}
 	}
 	conn.SetDeadline(time.Time{})
@@ -231,7 +260,7 @@ func (c *Client) Hosts(ctx context.Context) ([]string, error) {
 	}
 	defer conn.Close()
 	defer watch(ctx, conn)()
-	reply, err := socketCall(conn, map[string]any{"apiVersion": "v1", "op": "hosts"}, c.timings().hosts)
+	reply, err := socketCall(conn, map[string]any{"apiVersion": "v1", "op": "hosts"}, c.timings().hosts, true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -314,7 +343,7 @@ func (c *Client) Open(ctx context.Context, host string, recipient age.Recipient,
 	tm := c.timings()
 	cert, err := c.cert()
 	if err != nil {
-		return nil, err
+		return nil, &LocalError{What: "the certificate", Err: err}
 	}
 	conn, err := c.dial(ctx)
 	if err != nil {
@@ -339,12 +368,15 @@ func (c *Client) Open(ctx context.Context, host string, recipient age.Recipient,
 }
 
 func (c *Client) open(conn net.Conn, cert tls.Certificate, host string, recipient age.Recipient, who, ref string, tm *timings) (*Session, error) {
-	reply, err := socketCall(conn, map[string]any{"apiVersion": "v1", "op": "connect", "host": host}, tm.connect)
+	reply, err := socketCall(conn, map[string]any{"apiVersion": "v1", "op": "connect", "host": host}, tm.connect, false)
 	if err != nil {
 		return nil, err
 	}
+	if !hubSessionRe.MatchString(reply.Session) { // the hub's own answer is wrong: nothing the machine did
+		return nil, dialError(errors.New("the hub's session id is not 32 lowercase hex digits"))
+	}
 	// The hub answers ok only once the agent has been told, and the agent starts its TLS client at once.
-	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{alpnName}})
+	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{alpnName}, SessionTicketsDisabled: true})
 	conn.SetDeadline(time.Now().Add(tm.handshake))
 	err = tc.Handshake()
 	conn.SetDeadline(time.Time{})
@@ -366,12 +398,12 @@ func (c *Client) open(conn net.Conn, cert tls.Certificate, host string, recipien
 	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
+		return nil, &LocalError{What: "the random numbers", Err: err}
 	}
 	plain := append(append([]byte(authPrefix), ekm...), nonce...) // 22 + 32 + 32 bytes
 	challenge, err := encrypt(recipient, plain)
 	if err != nil {
-		return nil, err
+		return nil, &LocalError{What: "the encryption of the challenge", Err: err}
 	}
 	if err := s.send(map[string]any{"type": "auth", "challenge": challenge}); err != nil {
 		return nil, ioErr(err)
@@ -498,6 +530,8 @@ func (s *Session) readLine() ([]byte, error) {
 		}
 	}
 }
+
+var hubSessionRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 var errLineTooLong = &SessionError{Reason: "protocol", Err: errors.New("a line is longer than the limit")}
 

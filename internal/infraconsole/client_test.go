@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -42,6 +43,38 @@ func TestHosts(t *testing.T) {
 	got, err := c.Hosts(context.Background())
 	if err != nil || !reflect.DeepEqual(got, []string{"web1", "web2"}) {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+func TestHostsAnswerOfFiveHundredHosts(t *testing.T) {
+	c, h := newEnv(t)
+	for i := 0; i < 500; i++ {
+		h.hosts = append(h.hosts, fmt.Sprintf("host-%03d.example.org", i))
+	}
+	got, err := c.Hosts(context.Background())
+	if err != nil || !reflect.DeepEqual(got, h.hosts) {
+		t.Fatalf("%d hosts, %v", len(got), err)
+	}
+}
+
+func TestHostsAnswerThatIsTooLong(t *testing.T) {
+	c, h := newEnv(t)
+	h.hosts = []string{strings.Repeat("x", maxHostsReply+10)}
+	var de *DialError
+	if _, err := c.Hosts(context.Background()); !errors.As(err, &de) || de.Detail != "io" {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestHubSessionIdIsThirtyTwoLowercaseHexDigits(t *testing.T) {
+	for _, id := range []string{"", "abc", strings.Repeat("ab", 17), strings.Repeat("AB", 16), strings.Repeat("zz", 16), strings.Repeat("ab", 15) + "a\n"} {
+		c, h := newEnv(t)
+		h.hubSession = id
+		_, err := c.Open(context.Background(), h.host, h.id.Recipient(), "alice", "rb-1")
+		var de *DialError
+		if !errors.As(err, &de) || de.Detail != "io" {
+			t.Errorf("%q: %v", id, err)
+		}
 	}
 }
 

@@ -890,10 +890,12 @@ while an action runs, the audit log has the start and not the end; the machine's
 1. Make Rackbook's key, once: `rackbook console-key init --key-file /run/secrets/console.key`. It writes a file only its owner
    can read (never over an existing one) and prints the key's **pin** (`sha256//...`); `rackbook console-key pin --key-file ...`
    prints it again.
-2. Put the pin where the machines look for it: `infra_console_rackbook_keys` in the infra repository (see the hub's console
-   documentation, `docs/fleet/console.md`). The machine then talks only to a Rackbook that holds this key.
+2. Put the pin where the machines look for it: `rackbookKeys` in the machine's `/etc/infra/console.json` (see
+   `docs/fleet/console.md`), which the configuration repository's agent role writes. The machine then talks only to a Rackbook
+   that holds this key.
 3. Give each host its `age_public_key` in `inventory/host_vars/<host>.yml`, and make that key a recipient of the host's rule in
-   `.sops.yaml`. Rackbook refuses a host whose key is missing or not in the rule (`host_key`).
+   `.sops.yaml`. Rackbook refuses a host whose key is missing, is not in the rule, or is also another host's `age_public_key`
+   (`host_key`).
 4. Start Rackbook with `--infra-console --infra-console-socket <the hub's console socket> --infra-console-key-file <the key>`.
 
 ### Editing the infra repository

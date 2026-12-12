@@ -21,7 +21,8 @@ func newConsoleKey() *cobra.Command {
 		Short: "Make and show the key of the remote console of infra machines",
 		Long: `The remote console (README, "The remote console") proves itself to a machine with a key of its own: a PEM file
 with one Ed25519 private key, the format of "openssl genpkey -algorithm ed25519". serve reads it from --infra-console-key-file.
-The machine trusts the key's pin, which goes in infra_console_rackbook_keys of the infra repository.`,
+The machine trusts the key's pin, which goes into rackbookKeys in the machine's /etc/infra/console.json (docs/fleet/console.md);
+the configuration repository's agent role writes that file.`,
 	}
 	initCmd := &cobra.Command{
 		Use:   "init --key-file PATH",
@@ -39,7 +40,7 @@ if PATH exists, nothing is changed.`,
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), infraconsole.Pin(key.Public().(ed25519.PublicKey)))
-			fmt.Fprintln(cmd.ErrOrStderr(), "put this pin in infra_console_rackbook_keys of the infra repository")
+			fmt.Fprintln(cmd.ErrOrStderr(), "put this pin into rackbookKeys in /etc/infra/console.json on the machines (docs/fleet/console.md)")
 			return nil
 		},
 	}
