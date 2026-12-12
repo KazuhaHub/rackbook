@@ -27,7 +27,8 @@ const (
 // testSessions signs a caller in from headers: X-User names the identity and
 // X-Method the login method (default oidc). An oidc session was issued under
 // testIssuer and testClient, X-Issuer and X-Client change that, and
-// X-Signed-In-Age is how many seconds ago the person signed in (default 60).
+// X-Signed-In-Age is how many seconds ago the person signed in (default 60), and X-Fresh-Age how long ago they signed in again
+// at the provider (default: not at all, which is what the remote console refuses).
 type testSessions struct{ now func() time.Time }
 
 func (ts testSessions) Identify(w http.ResponseWriter, r *http.Request) (*auth.Identity, error) {
@@ -71,6 +72,13 @@ func (ts testSessions) Identify(w http.ResponseWriter, r *http.Request) (*auth.I
 			fmt.Sscan(v, &age)
 		}
 		id.OIDCAt = ts.now().Add(-time.Duration(age) * time.Second)
+		// X-Fresh-Age is how many seconds ago the person signed in again at the provider (auth_time of a forced sign-in);
+		// without it the session has no fresh sign-in
+		if v := r.Header.Get("X-Fresh-Age"); v != "" {
+			var fa int
+			fmt.Sscan(v, &fa)
+			id.FreshAt = ts.now().Add(-time.Duration(fa) * time.Second)
+		}
 	}
 	return id, nil
 }

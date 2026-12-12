@@ -64,8 +64,11 @@ function baseSentence(it: ActivityItem): string {
     }
     case 'console_refused': {
       // "agent_refused:no_answer": the code, then the reason the machine gave
-      const [code = '', reason = ''] = (it.code ?? '').split(':', 2)
+      const [code = '', sub = ''] = (it.code ?? '').split(':', 2)
       const why = e.consoleCodes[code] ?? code
+      // the hub's word for a machine that was not listening or a hub that could not be reached, and the reason a key was not used
+      const given = it.reason ?? ''
+      const reason = sub || (code === 'host_key' ? (e.consoleHostKeyReasons[given] ?? given) : code === 'not_listening' || code === 'hub_unavailable' ? given : '')
       return withInfra(e.consoleRefused(consoleAction(it.action), it.host ?? '', reason ? `${why}${t.common.paren(reason)}` : why), it)
     }
     case 'reencrypted':

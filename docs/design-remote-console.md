@@ -197,6 +197,24 @@ settled something the design left open.
    identity provider still has a session, so it proves nothing. Making the window real needs a sign-in that asks the
    provider to authenticate again and checks when it happened. That belongs to the Rackbook side and is done there; it is
    not part of the hub and agent release.
+6. **One session per action.** Rackbook opens a session for each action and ends it when the action is done, so the run id is
+   always 1 and a browser that leaves cannot leave a session open. The cost is one challenge per action; the gain is that the
+   audit entry, the hub's session and the agent's journal all describe the same single action.
+7. **The output is a Server-Sent Events stream.** One request carries the whole action, `output` events and then `done`; there is
+   nothing to poll and nothing to correlate. A keep-alive is sent when the machine is quiet. The action runs in a goroutine of
+   its own, so a browser that leaves does not interrupt an upgrade.
+8. **The host's age key must also be in the SOPS rule, and be no other host's.** Rackbook encrypts the challenge to the
+   `age_public_key` in the host's `host_vars`. A key that is there but is not a recipient of the host's creation rule in
+   `.sops.yaml` is refused (`host_key`, `not_in_sops_rule`): the two lists must agree, or a key swapped in `host_vars` alone could
+   receive the challenge. This proves that the key is one that may read this host's secrets, not that it is this host's own key
+   (an administrator's key is in the rule too, and would pass). So a key that is the committed `age_public_key` of another host
+   is refused as well (`not_this_host`). Nothing in the repository can show more than that: that the key is the one the machine
+   itself holds is shown only by the machine, when it opens the challenge.
+9. **The `ref` is `rb-<seq of console_started>`.** The number is the sequence number the audit log gave the start entry, which is
+   written first and synchronously, so a reference exists only for an action the audit log knows. The machine's journal carries
+   the same `ref`.
+10. **`--read-only` switches the console off.** Running an action on a machine is a change whatever it does to the ledger, so a
+    read-only server refuses it (`403 read_only`) and says so at start.
 
 ## Open risks
 

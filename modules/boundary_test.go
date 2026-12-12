@@ -106,3 +106,45 @@ func TestSharedSettingsAreSelfContained(t *testing.T) {
 		}
 	}
 }
+
+// The tests of the hub and the agent drive them with Rackbook's console client, the one package outside internal/fleet
+// they may import: it is what keeps the two sides of docs/fleet/console.md from drifting apart.
+func TestFleetTestsUseOnlyTheConsoleClient(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("SKIPPED: the go command is not on PATH")
+	}
+	cmd := exec.Command("go", "list", "-test", "-deps", "-f", "{{.ImportPath}}", mod+"/internal/fleet/...")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -test -deps: %v\n%s", err, out)
+	}
+	for _, p := range strings.Fields(string(out)) {
+		// "pkg [pkg.test]" variants carry a suffix after a space; Fields has split it off, so match on the path alone.
+		if p != mod && !strings.HasPrefix(p, mod+"/") {
+			continue
+		}
+		if p == mod+"/internal/fleet" || strings.HasPrefix(p, mod+"/internal/fleet/") || strings.HasPrefix(p, mod+"/cmd/infra-") ||
+			p == mod+"/internal/infraconsole" || p == mod+"/modsettings" {
+			continue
+		}
+		if strings.HasPrefix(p, "[") {
+			continue
+		}
+		t.Errorf("the fleet's tests import %s; only internal/infraconsole is allowed besides internal/fleet", p)
+	}
+}
+
+// The console client is shared by Rackbook and the fleet's tests, so it uses nothing of Rackbook.
+func TestConsoleClientIsSelfContained(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("SKIPPED: the go command is not on PATH")
+	}
+	for _, goos := range []string{"", "linux", "windows"} {
+		for _, p := range depsFor(t, goos, mod+"/internal/infraconsole") {
+			if p != mod+"/internal/infraconsole" {
+				t.Errorf("internal/infraconsole imports %s (GOOS=%q)", p, goos)
+			}
+		}
+	}
+}
