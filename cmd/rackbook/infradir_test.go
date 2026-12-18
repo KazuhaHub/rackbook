@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -47,5 +48,23 @@ func TestServeInfraDirFlagsAreChecked(t *testing.T) {
 		if _, err := run(t, args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v (want %q)", name, err, c.want)
 		}
+	}
+}
+
+func TestCheckInfraDirFlag(t *testing.T) {
+	t.Parallel()
+	dir := testutil.CopyExample(t)
+	cfg := filepath.Join(dir, "rackbook.yml")
+	if out, err := run(t, "check", "--config", cfg, "--infra-dir", "ops/infra"); err != nil || !strings.HasPrefix(out, "ok:") {
+		t.Fatalf("%v %s", err, out)
+	}
+	if _, err := run(t, "check", "--config", cfg, "--infra-dir", "../x"); err == nil {
+		t.Fatal("a directory outside the repository is accepted")
+	}
+	// a ledger file inside the directory fails the check
+	out, err := run(t, "check", "--config", cfg, "--infra-dir", "docs/ledger")
+	var ee exitError
+	if !errors.As(err, &ee) || !strings.Contains(out, "infra") {
+		t.Fatalf("%v %s", err, out)
 	}
 }

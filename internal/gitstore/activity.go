@@ -178,7 +178,10 @@ func activityLog(ctx context.Context, r *Repo, tip string, q ActivityQuery, path
 		args = append(args, "^"+q.Exclude)
 	}
 	if len(paths) > 0 {
-		args = append(append(args, "--"), paths...)
+		// With a pathspec git simplifies history and may skip a merged side branch; every commit that
+		// touched the paths is wanted, as in a walk without one.
+		args = append(slices.Insert(args, 1, "--full-history"), "--")
+		args = append(args, paths...)
 	}
 	prefix, err := r.git(ctx, "rev-parse", "--show-prefix")
 	if err != nil {

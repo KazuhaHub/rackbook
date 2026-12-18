@@ -159,3 +159,47 @@ func TestNoGitWriteChecksTheInfraDirectoryFirst(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A record changed on a side branch that was merged still shows its version, although the merge result is the same
+// as the other parent's for that file: the walks pass a pathspec and must not let git skip the side branch.
+func TestRecordVersionsSeeAMergedSideBranch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newEnv(t)
+	const item = "统一代理入站端口"
+	todo := filepath.Join(e.laptop, "docs", "ledger", "todo.yml")
+	change := func(msg string) string {
+		t.Helper()
+		b, err := os.ReadFile(todo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := strings.Replace(string(b), "scope: web + standby, status: 推迟}", "scope: web + standby, status: 完成}", 1)
+		if n == string(b) {
+			t.Fatal("the fixture's todo line moved")
+		}
+		if err := os.WriteFile(todo, []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, e.laptop, "commit", "-q", "-am", msg)
+		return sh(t, e.laptop, "rev-parse", "HEAD")
+	}
+	sh(t, e.laptop, "checkout", "-q", "-b", "side")
+	onSide := change("on the side")
+	sh(t, e.laptop, "checkout", "-q", "main")
+	change("on main") // the same change: the merge equals this parent for the file
+	sh(t, e.laptop, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	sh(t, e.laptop, "push", "-q", "origin", "main")
+	s := open(t, e.server, nil)
+	pg, err := s.RecordVersions(ctx, VersionQuery{Collection: "todo", ID: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, v := range pg.Versions {
+		found = found || v.Commit.Hash == onSide
+	}
+	if !found {
+		t.Fatalf("the side branch's version is missing: %v", jsonOf(pg.Versions))
+	}
+}
