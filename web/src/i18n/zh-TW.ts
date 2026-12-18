@@ -734,6 +734,7 @@ const messages = {
     freshRequired: '這項改動需要最近登入過。請重新登入後再試一次。',
     freshUnavailable: '無法從這裡更新登入。請登出後重新登入。',
     freshNoSecondFactor: '這個本機帳號沒有第二重驗證，無法進行此類修改。請先新增驗證器或通行金鑰，再重新登入。',
+    freshAddFactor: '開啟我的帳號',
     freshBanner: {
       title: '請重新登入後再進行這項改動',
       body: (how: string) => `${how}你在這個頁面上的改動會保留：請在新分頁裡完成，再回到這裡重做這項改動。`,

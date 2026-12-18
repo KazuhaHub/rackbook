@@ -62,7 +62,7 @@ export function IssueList({ issues }: { issues: Issue[] }) {
  * A fresh sign-in to edit, renewed the way the person signed in: single sign-on and a local account go to their page and come back to
  * this one; a passkey is asked for here, and the page keeps what was typed.
  */
-export function ReauthNotice({ need }: { need: FreshNeed | null }) {
+export function ReauthNotice({ need, reason }: { need: FreshNeed | null; reason?: string }) {
   const qc = useQueryClient()
   const [failed, setFailed] = useState(false)
   if (!need) {
@@ -70,7 +70,14 @@ export function ReauthNotice({ need }: { need: FreshNeed | null }) {
     return (
       <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
         <p className="font-medium">{t.infra.edit.reauth.title}</p>
-        <p className="mt-1 text-muted-foreground">{t.errors.freshUnavailable}</p>
+        <p className="mt-1 text-muted-foreground">{reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable}</p>
+        {reason === 'no_second_factor' && (
+          <Link className="mt-2 inline-block" to="/account">
+            <Button size="sm" variant="outline">
+              {t.errors.freshAddFactor}
+            </Button>
+          </Link>
+        )}
       </div>
     )
   }

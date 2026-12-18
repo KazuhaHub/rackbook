@@ -214,7 +214,7 @@ export default function InfraSecrets() {
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.secrets.note}</p>
-          {stale && <ReauthNotice need={writeNeed(write.data)} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
 
           <Section title={t.infra.secrets.fileTitle} hint={file.path}>
             <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

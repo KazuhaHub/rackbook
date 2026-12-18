@@ -199,6 +199,26 @@ func FreshBody(id *Identity) map[string]any {
 	return body
 }
 
+// FreshState is what a page shows about the sign-in before anything is refused: whether it is fresh now, the window, when it
+// was, and, when it is not, how to renew it (method, signin) or, when nothing can (a credential, or a local account with no second
+// factor), why (reason). The infra editors' state and the remote console's state carry it.
+func FreshState(id *Identity, now time.Time) map[string]any {
+	fresh := FreshSignIn(id, now)
+	out := map[string]any{"fresh": fresh, "maxAgeSeconds": int64(FreshSignInWindow / time.Second)}
+	if id != nil && !id.FreshAt.IsZero() {
+		out["signedInAt"] = id.FreshAt.UTC().Format(time.RFC3339)
+	}
+	if fresh {
+		return out
+	}
+	if method, path := FreshHow(id); method != "" {
+		out["method"], out["signin"] = method, path
+	} else if reason, ok := FreshBody(id)["reason"]; ok {
+		out["reason"] = reason
+	}
+	return out
+}
+
 // RequireFreshSignIn answers 403 and returns true when the request's identity (from its context) has no fresh sign-in, like
 // RequireRecentAuth: true means it has refused and written the response, false means go on. A person who can renew gets
 // fresh_signin_required, with the way to do it (FreshBody), and the console does not send the browser away by itself; an identity

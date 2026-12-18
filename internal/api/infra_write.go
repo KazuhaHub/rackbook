@@ -74,17 +74,9 @@ func (s *server) infraWriteState(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "secrets": false, "fresh": false, "auditor": true, "maxAgeSeconds": int64(auth.FreshSignInWindow / time.Second)})
 		return
 	}
-	fresh := auth.FreshSignIn(who, s.now())
-	out := map[string]any{"enabled": s.writesOn(), "secrets": s.secretsOn(), "fresh": fresh, "maxAgeSeconds": int64(auth.FreshSignInWindow / time.Second)}
-	if !fresh {
-		// how this person renews it, as a refused write says (method, signin)
-		if method, path := auth.FreshHow(who); method != "" {
-			out["method"], out["signin"] = method, path
-		}
-	}
-	if !who.FreshAt.IsZero() {
-		out["signedInAt"] = who.FreshAt.UTC().Format(time.RFC3339)
-	}
+	// how this person renews the sign-in, or why it cannot be, as a refused write says
+	out := auth.FreshState(who, s.now())
+	out["enabled"], out["secrets"] = s.writesOn(), s.secretsOn()
 	writeJSON(w, http.StatusOK, out)
 }
 

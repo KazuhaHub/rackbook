@@ -46,6 +46,7 @@ export function createFreshMock(flag: string | undefined) {
       maxAgeSeconds: FRESH_SECONDS,
       ...(ok ? { signedInAt: new Date(freshAt || Date.now() - 60_000).toISOString(), freshUntil: new Date((freshAt || Date.now()) + FRESH_SECONDS * 1000).toISOString() } : {}),
       ...(!ok && r && r.error === 'fresh_signin_required' ? { method: r.method, signin: r.signin } : {}),
+      ...(!ok && r && r.reason ? { reason: r.reason } : {}),
     }
   }
 

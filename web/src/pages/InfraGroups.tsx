@@ -97,7 +97,7 @@ export default function InfraGroups() {
         <>
           <p className="mb-1 text-sm text-muted-foreground">{t.infra.edit.groups.hint}</p>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} />}
+          {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
           <GroupsEditor key={q.data.base} data={q.data} onReload={() => void q.refetch()} />
         </>
       )}

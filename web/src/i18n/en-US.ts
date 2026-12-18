@@ -740,6 +740,7 @@ const messages = {
     freshRequired: 'This change needs a recent sign-in. Sign in again, then repeat it.',
     freshUnavailable: 'This sign-in cannot be renewed from here. Sign out and sign in again.',
     freshNoSecondFactor: 'This local account has no second factor, so it can never make this change. Add an authenticator or a passkey, then sign in again.',
+    freshAddFactor: 'Open my account',
     freshBanner: {
       title: 'Sign in again to make this change',
       body: (how: string) => `${how} Your changes on this page are kept: do it in the new tab, then come back here and repeat the change.`,

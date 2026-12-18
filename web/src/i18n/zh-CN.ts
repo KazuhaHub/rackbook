@@ -735,6 +735,7 @@ const messages = {
     freshRequired: '这项改动需要最近登录过。请重新登录后再试一次。',
     freshUnavailable: '无法从这里刷新登录。请退出后重新登录。',
     freshNoSecondFactor: '这个本地账号没有第二重验证，无法进行此类修改。请先添加验证器或通行密钥，再重新登录。',
+    freshAddFactor: '打开我的账号',
     freshBanner: {
       title: '请重新登录后再进行这项改动',
       body: (how: string) => `${how}你在这个页面上的改动会保留：请在新标签页里完成，再回到这里重做这项改动。`,

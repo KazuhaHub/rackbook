@@ -32,7 +32,7 @@ export type SettingSpec = {
 export type FeatureSpec = { name: string; description?: string; type?: string; settings: SettingSpec[] }
 export type Membership = { groups: string[]; hosts: string[]; direct: Record<string, string[]> }
 export type InventoryFile = { base: string; membership: Membership }
-export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number; method?: string; signin?: string }
+export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number; method?: string; signin?: string; reason?: string }
 
 /** How to renew the sign-in, from the write state of the server. */
 export const writeNeed = (w: Pick<WriteState, 'method' | 'signin' | 'maxAgeSeconds'> | undefined) => freshNeed(w)

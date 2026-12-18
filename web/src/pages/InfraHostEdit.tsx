@@ -183,7 +183,7 @@ export default function InfraHostEdit() {
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {stale && <ReauthNotice need={writeNeed(write.data)} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
 
           <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
             {vars.data.hidden > 0 ? (

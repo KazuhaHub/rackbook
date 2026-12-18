@@ -54,7 +54,7 @@ function Detail({ children }: { children: React.ReactNode }) {
 }
 
 /** The prompt for a sign-in from the last minutes, renewed the way the person signed in: at the provider or the password page, or by passkey here. */
-function SignInNotice({ minutes, alert, need, onRenewed }: { minutes: number; alert: boolean; need: FreshNeed | null; onRenewed: () => void }) {
+function SignInNotice({ minutes, alert, need, reason, onRenewed }: { minutes: number; alert: boolean; need: FreshNeed | null; reason?: string; onRenewed: () => void }) {
   const [failed, setFailed] = useState(false)
   const n = need
   const renew = async () => {
@@ -71,7 +71,14 @@ function SignInNotice({ minutes, alert, need, onRenewed }: { minutes: number; al
     <div role={alert ? 'alert' : 'status'} className={amberBox}>
       <p className="font-medium">{t.infra.console.signin.title}</p>
       <p className="mt-1 text-muted-foreground">{t.infra.console.signin.body(minutes)}</p>
-      <p className="mt-1 text-muted-foreground">{n ? t.infra.edit.reauth.how[n.method] : t.errors.freshUnavailable}</p>
+      <p className="mt-1 text-muted-foreground">{n ? t.infra.edit.reauth.how[n.method] : reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable}</p>
+      {!n && reason === 'no_second_factor' && (
+        <Link className="mt-2 inline-block" to="/account">
+          <Button size="sm" variant="outline">
+            {t.errors.freshAddFactor}
+          </Button>
+        </Link>
+      )}
       {failed && <p className="mt-1 text-destructive">{t.infra.edit.reauth.passkeyFailed}</p>}
       {n && (
         <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
@@ -299,7 +306,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
         <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${dotColor}`} />
         <span>{c.state[stateKey] ?? stateKey}</span>
       </p>
-      {stale && <div className="mb-4"><SignInNotice minutes={minutes} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
+      {stale && <div className="mb-4"><SignInNotice minutes={minutes} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} reason={String((run?.error?.body ?? info).reason ?? '')} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
       {run?.phase === 'error' && run.error && !['busy', 'not_listening', 'hub_unavailable', 'fresh_signin_required'].includes(runKey) && (
         <div role="alert" className={`mb-4 ${redBox}`}>
           <p>{c.errors[runKey] ?? c.errors.other}</p>

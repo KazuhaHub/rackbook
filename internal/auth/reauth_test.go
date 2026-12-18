@@ -165,6 +165,27 @@ func TestRequireFreshSignIn(t *testing.T) {
 	}
 }
 
+// What a page shows before anything is refused: how to renew, or why nothing can.
+func TestFreshState(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	got := func(id *Identity) map[string]any { return FreshState(id, now) }
+	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}); s["fresh"] != true || s["method"] != nil || s["reason"] != nil || s["signedInAt"] == nil {
+		t.Errorf("fresh: %v", s)
+	}
+	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); s["fresh"] != false || s["method"] != FreshSSO || s["signin"] != FreshSignInPath || s["reason"] != nil {
+		t.Errorf("stale single sign-on: %v", s)
+	}
+	if s := got(&Identity{Method: MethodLocal, FreshAt: now.Add(-time.Hour)}); s["method"] != FreshLocal || s["signin"] != FreshLocalPath {
+		t.Errorf("stale local: %v", s)
+	}
+	if s := got(&Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}); s["fresh"] != false || s["reason"] != "no_second_factor" || s["method"] != nil || s["signin"] != nil {
+		t.Errorf("local with no second factor: %v", s)
+	}
+	if s := got(&Identity{Method: MethodToken}); s["fresh"] != false || s["reason"] != nil || s["method"] != nil || s["signin"] != nil {
+		t.Errorf("a token has neither a way nor a reason: %v", s)
+	}
+}
+
 // A handler that uses the gate as it is meant to be used: the protected code does not run unless the sign-in is fresh.
 func TestRequireFreshSignInGuardsAHandler(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
