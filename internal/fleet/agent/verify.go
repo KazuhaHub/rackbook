@@ -173,11 +173,20 @@ func (a *Agent) verifySigstore(ctx context.Context, files bundle.Files) error {
 	if err != nil {
 		return err // this machine's fault: not a reason to call the bundle bad
 	}
-	pol := sigstorever.Policy{Repo: a.Cfg.Repo, RepoID: a.Cfg.SigstoreRepoID, OwnerID: a.Cfg.SigstoreOwnerID,
-		Relaxed: a.SigstoreRoot != nil} // only a test root is relaxed
+	// The source is the one the statement names, and the certificate must be that source's: its name through the
+	// identity, its numeric ID through the extension. A statement of source A with a certificate of source B therefore
+	// fails. A statement that does not parse falls back to the first source; it is rejected by CheckStatement anyway.
+	src := a.Cfg.TrustedSources()[0]
+	pol := sigstorever.Policy{OwnerID: a.Cfg.SigstoreOwnerID, Relaxed: a.SigstoreRoot != nil} // only a test root is relaxed
 	if st, err := bundle.ParseStatement(files.Statement); err == nil {
+		s, ok := a.Cfg.sourceNamed(st.Repo)
+		if !ok {
+			return rejectf("statement repo %q is not one of the trusted sources (%s)", st.Repo, a.Cfg.sourceNames())
+		}
+		src = s
 		pol.Commit = st.Commit // the workflow run that signed must be the one that built this commit
 	}
+	pol.Repo, pol.RepoID = src.Repo, src.RepoID
 	res, err := sigstorever.Verify(tm, files.Sigstore, files.Statement, pol)
 	if err != nil {
 		return rejectf("the Sigstore signature in %s does not verify: %v", bundle.SigstoreName, err)
@@ -193,6 +202,17 @@ func (a *Agent) verifyFiles(ctx context.Context, files bundle.Files) (string, er
 		return "", err
 	}
 	return SigSigstore, nil
+}
+
+// statementRepo is the repository CheckStatement expects for this statement: the trusted source it names, or the
+// first source when it names none (CheckStatement then rejects it, or the parse fails there).
+func (a *Agent) statementRepo(raw []byte) string {
+	if st, err := bundle.ParseStatement(raw); err == nil {
+		if s, ok := a.Cfg.sourceNamed(st.Repo); ok {
+			return s.Repo
+		}
+	}
+	return a.Cfg.TrustedSources()[0].Repo
 }
 
 // CheckStatement parses the statement and checks it against the tarball and the expected repository.
