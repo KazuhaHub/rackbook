@@ -59,13 +59,13 @@ func TestInfraAdminByAppRoleSeesAndEdits(t *testing.T) {
 	if code, out, _ := e.do(t, "POST", path, body, admin); code != 200 {
 		t.Fatalf("a fresh administrator by app role: %d %v", code, out)
 	}
-	// the sign-in is older than the write age (12 hours) but inside --infra-claims-absolute: the read stays, the write asks to sign in again
+	// the sign-in is older than the fresh window (15 minutes) but inside --infra-claims-absolute: the read stays, the write asks to sign in again
 	old := claimAs("X-App-Roles", claimRole, "X-Signed-In-Age", "50000")
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, old); code != 200 {
 		t.Fatalf("read at 14 hours: %d", code)
 	}
-	if code, out, _ := e.do(t, "POST", path, body, old); code != 403 || out["error"] != "reauth_required" {
-		t.Fatalf("the write age applies on top: %d %v", code, out)
+	if code, out, _ := e.do(t, "POST", path, body, old); code != 403 || out["error"] != "fresh_signin_required" {
+		t.Fatalf("the fresh window applies on top: %d %v", code, out)
 	}
 }
 
@@ -138,8 +138,8 @@ func TestInfraAuditRecordsHowTheAdministratorIsOne(t *testing.T) {
 		t.Fatalf("%v", entries)
 	}
 	for i, want := range []struct{ who, outcome, via string }{
-		{claimUser, "reauth_required", auth.InfraViaAppRole},
-		{"me@kazuha.org", "reauth_required", auth.InfraViaIdentity},
+		{claimUser, "fresh_signin_required", auth.InfraViaAppRole},
+		{"me@kazuha.org", "fresh_signin_required", auth.InfraViaIdentity},
 		{claimUser, "forbidden", ""},
 	} {
 		got := entries[i]

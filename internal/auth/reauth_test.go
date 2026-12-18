@@ -54,7 +54,8 @@ func TestRecentSignInAlsoAsksSingleSignOnPeople(t *testing.T) {
 	}
 }
 
-// A fresh sign-in is an OIDC session whose forced sign-in, as the provider timed it, is under 15 minutes old.
+// A fresh sign-in is a person's session (single sign-on, a passkey, a local account) whose last proof, by that method, is under
+// 15 minutes old. Nothing else is ever fresh.
 func TestFreshSignIn(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
@@ -70,8 +71,25 @@ func TestFreshSignIn(t *testing.T) {
 		{"16 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-16 * time.Minute)}, false},
 		{"30 seconds ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(30 * time.Second)}, true},
 		{"2 minutes ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(2 * time.Minute)}, false},
-		{"not OIDC", &Identity{Method: MethodLocal, FreshAt: now}, false},
+		// the other methods that have a person behind them
+		{"passkey, just now", &Identity{Method: MethodPasskey, FreshAt: now}, true},
+		{"passkey, never verified", &Identity{Method: MethodPasskey}, false},
+		{"passkey, 16 minutes ago", &Identity{Method: MethodPasskey, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"local, just now", &Identity{Method: MethodLocal, FreshAt: now}, true},
+		{"local, 14 minutes ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-14 * time.Minute)}, true},
+		{"local, 16 minutes ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"local, no second factor", &Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}, false},
+		// never fresh, whatever FreshAt says
 		{"a token", &Identity{Method: MethodToken, FreshAt: now}, false},
+		{"a token of a person", &Identity{Method: MethodOIDC, Token: "ci", FreshAt: now}, false},
+		{"an OAuth grant", &Identity{Method: MethodOAuth, FreshAt: now}, false},
+		{"MCPHub", &Identity{Method: MethodMCPHub, FreshAt: now}, false},
+		{"Cloudflare Access", &Identity{Method: MethodCloudflareAccess, FreshAt: now}, false},
+		{"the MCP channel of a server with no authentication", &Identity{Method: MethodNone, Via: "mcp"}, false},
+		{"a token on a server with no authentication", &Identity{Method: MethodNone, Token: "ci"}, false},
+		// --auth none has no sign-in to renew: it always passed, and still does
+		{"a server with no authentication", &Identity{Method: MethodNone}, true},
+		{"the MCP channel", &Identity{Method: MethodOIDC, Via: "mcp", FreshAt: now}, false},
 	} {
 		if got := FreshSignIn(c.id, now); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
@@ -89,41 +107,82 @@ func TestRequireFreshSignIn(t *testing.T) {
 		w := httptest.NewRecorder()
 		return RequireFreshSignIn(w, r, now), w
 	}
-	if refused, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}); refused || w.Body.Len() != 0 || w.Code != 200 {
-		t.Fatalf("a fresh sign-in passes without writing: %v %d %s", refused, w.Code, w.Body)
-	}
-	for name, id := range map[string]*Identity{
-		"ordinary": {Method: MethodOIDC},
-		"old":      {Method: MethodOIDC, FreshAt: now.Add(-time.Hour)},
-	} {
-		refused, w := do(id)
-		body := w.Body.String()
-		if !refused || w.Code != 403 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "reauth_required") ||
-			!strings.Contains(body, `"error":"fresh_signin_required"`) || !strings.Contains(body, `"signin":"/auth/oidc/start?fresh=1`+"\\u0026"+`return=/"`) ||
-			!strings.Contains(body, `"maxAgeSeconds":900`) {
-			t.Errorf("%s: %v %d %s", name, refused, w.Code, body)
+	for _, m := range []string{MethodOIDC, MethodPasskey, MethodLocal} {
+		if refused, w := do(&Identity{Method: m, FreshAt: now.Add(-time.Minute)}); refused || w.Body.Len() != 0 || w.Code != 200 {
+			t.Fatalf("%s: a fresh sign-in passes without writing: %v %d %s", m, refused, w.Code, w.Body)
 		}
-		if strings.Contains(body, "signedInAt") != !id.FreshAt.IsZero() {
-			t.Errorf("%s: signedInAt in %s", name, body)
+	}
+	// a person who is not fresh is told which way to renew it, by method
+	for _, c := range []struct {
+		method, via, signin string
+	}{
+		{MethodOIDC, FreshSSO, `"signin":"/auth/oidc/start?fresh=1` + "\\u0026" + `return=/"`},
+		{MethodPasskey, FreshPasskey, `"signin":"/auth/passkey/fresh"`},
+		{MethodLocal, FreshLocal, `"signin":"/auth/local/reauth?return=%2F"`},
+	} {
+		for name, id := range map[string]*Identity{
+			"ordinary": {Method: c.method},
+			"old":      {Method: c.method, FreshAt: now.Add(-time.Hour)},
+		} {
+			refused, w := do(id)
+			body := w.Body.String()
+			if !refused || w.Code != 403 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "reauth_required") ||
+				!strings.Contains(body, `"error":"fresh_signin_required"`) || !strings.Contains(body, `"method":"`+c.via+`"`) || !strings.Contains(body, c.signin) ||
+				!strings.Contains(body, `"maxAgeSeconds":900`) {
+				t.Errorf("%s %s: %v %d %s", c.method, name, refused, w.Code, body)
+			}
+			if strings.Contains(body, "signedInAt") != !id.FreshAt.IsZero() {
+				t.Errorf("%s %s: signedInAt in %s", c.method, name, body)
+			}
 		}
 	}
 	if _, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); !strings.Contains(w.Body.String(), `"signedInAt":"2026-12-01T09:00:00Z"`) {
 		t.Errorf("signedInAt: %s", w.Body)
 	}
-	// an identity no provider sign-in can make fresh is told so, with no link to follow
+	// an identity no sign-in can make fresh is told so, with no link to follow
 	for name, id := range map[string]*Identity{
-		"local": {Method: MethodLocal, FreshAt: now},
-		"token": {Method: MethodToken, FreshAt: now},
-		"none":  nil,
+		"token":             {Method: MethodToken, FreshAt: now},
+		"oauth":             {Method: MethodOAuth},
+		"mcphub":            {Method: MethodMCPHub},
+		"cloudflare access": {Method: MethodCloudflareAccess},
+		"mcp channel":       {Method: MethodOIDC, Via: "mcp", FreshAt: now},
+		"none":              nil,
 	} {
 		refused, w := do(id)
 		body := w.Body.String()
 		if !refused || w.Code != 403 || !strings.Contains(body, `"error":"fresh_signin_unavailable"`) {
 			t.Errorf("%s: %v %d %s", name, refused, w.Code, body)
 		}
-		if strings.Contains(body, `"signin"`) || strings.Contains(body, "oidc/start") {
+		if strings.Contains(body, `"signin"`) || strings.Contains(body, "oidc/start") || strings.Contains(body, `"method"`) {
 			t.Errorf("%s: no link: %s", name, body)
 		}
+	}
+	// a local account with no second factor can never be fresh: it is not sent round a loop that cannot end
+	refused, w := do(&Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true})
+	body := w.Body.String()
+	if !refused || w.Code != 403 || !strings.Contains(body, `"error":"fresh_signin_unavailable"`) || !strings.Contains(body, `"reason":"no_second_factor"`) || strings.Contains(body, `"signin"`) {
+		t.Errorf("local without a second factor: %v %d %s", refused, w.Code, body)
+	}
+}
+
+// What a page shows before anything is refused: how to renew, or why nothing can.
+func TestFreshState(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	got := func(id *Identity) map[string]any { return FreshState(id, now) }
+	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}); s["fresh"] != true || s["method"] != nil || s["reason"] != nil || s["signedInAt"] == nil {
+		t.Errorf("fresh: %v", s)
+	}
+	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); s["fresh"] != false || s["method"] != FreshSSO || s["signin"] != FreshSignInPath || s["reason"] != nil {
+		t.Errorf("stale single sign-on: %v", s)
+	}
+	if s := got(&Identity{Method: MethodLocal, FreshAt: now.Add(-time.Hour)}); s["method"] != FreshLocal || s["signin"] != FreshLocalPath {
+		t.Errorf("stale local: %v", s)
+	}
+	if s := got(&Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}); s["fresh"] != false || s["reason"] != "no_second_factor" || s["method"] != nil || s["signin"] != nil {
+		t.Errorf("local with no second factor: %v", s)
+	}
+	if s := got(&Identity{Method: MethodToken}); s["fresh"] != false || s["reason"] != nil || s["method"] != nil || s["signin"] != nil {
+		t.Errorf("a token has neither a way nor a reason: %v", s)
 	}
 }
 
@@ -146,9 +205,13 @@ func TestRequireFreshSignInGuardsAHandler(t *testing.T) {
 	}{
 		{"stale", &Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}, 403, 0},
 		{"never fresh", &Identity{Method: MethodOIDC}, 403, 0},
-		{"local", &Identity{Method: MethodLocal, FreshAt: now}, 403, 0},
+		{"local, stale", &Identity{Method: MethodLocal, FreshAt: now.Add(-time.Hour)}, 403, 0},
+		{"local, no second factor", &Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}, 403, 0},
+		{"a token", &Identity{Method: MethodToken, FreshAt: now}, 403, 0},
 		{"no identity", nil, 403, 0},
 		{"fresh", &Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}, 204, 1},
+		{"local, fresh", &Identity{Method: MethodLocal, FreshAt: now.Add(-time.Minute)}, 204, 1},
+		{"passkey, fresh", &Identity{Method: MethodPasskey, FreshAt: now.Add(-time.Minute)}, 204, 1},
 	} {
 		ran = 0
 		r := httptest.NewRequest("POST", "/api/x", nil)

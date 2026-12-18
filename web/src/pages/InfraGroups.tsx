@@ -6,7 +6,7 @@ import { EmptyState } from '@/components/common'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
 import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
 import { t } from '@/i18n'
-import { useEditFlow, useInfraGroups, useWriteState, type InventoryFile } from '@/lib/infraEdit'
+import { useEditFlow, writeNeed, useInfraGroups, useWriteState, type InventoryFile } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 const k = (host: string, group: string) => `${host}\u0000${group}`
@@ -97,7 +97,7 @@ export default function InfraGroups() {
         <>
           <p className="mb-1 text-sm text-muted-foreground">{t.infra.edit.groups.hint}</p>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {write.data && !write.data.fresh && <ReauthNotice hours={Math.round(write.data.maxAgeSeconds / 3600)} />}
+          {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
           <GroupsEditor key={q.data.base} data={q.data} onReload={() => void q.refetch()} />
         </>
       )}

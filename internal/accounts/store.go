@@ -511,6 +511,15 @@ func (s *Store) LiveSession(username string) (sid string, secret []byte, ok bool
 	return a.SID, append([]byte(nil), a.SessionSecret...), true
 }
 
+// HasSecondFactor says username is a live account with a second factor, an authenticator or a passkey. An account without one
+// is never "fresh" for the actions that need a fresh sign-in (internal/auth FreshSignIn).
+func (s *Store) HasSecondFactor(username string) bool {
+	s.eng.mu.RLock()
+	defer s.eng.mu.RUnlock()
+	a := s.eng.cur.Accounts[username]
+	return a != nil && a.Live() && (a.TOTP != nil || len(a.Passkeys) > 0)
+}
+
 // RosterEntry is one account as the role editor offers it: the username, the display name and the state.
 // Nothing of its credentials.
 type RosterEntry struct {

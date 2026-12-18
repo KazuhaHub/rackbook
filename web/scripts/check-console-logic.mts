@@ -1,3 +1,4 @@
+import { freshMinutes, freshNeed, freshUrl, renewsInPlace, safeReturnPath } from '../src/lib/freshSignInLogic.ts'
 import { displayId, idParts } from '../src/lib/recordId.ts'
 import { isGeneric, parseTabHash, pickTab, splitGeneric, tabHash, type GenericRule } from '../src/lib/backrefs.ts'
 import { filterRows, paginate, parsePageSize } from '../src/lib/tableView.ts'
@@ -678,6 +679,29 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
     for (const [name, item, want] of cases) if (want[loc] !== undefined) eq(`event ${name} (${loc})`, eventSentence(item as Parameters<typeof eventSentence>[0]), want[loc])
   }
   await activateLocale('zh-CN')
+}
+
+// the fresh sign-in: what the server says, and where each method renews it
+{
+  const sso = freshNeed({ error: 'fresh_signin_required', method: 'sso', signin: '/auth/oidc/start?fresh=1&return=/', maxAgeSeconds: 900 })
+  eq('fresh need sso', sso?.method, 'sso')
+  eq('fresh sso url', sso && freshUrl(sso, '/admin/roles?x=1'), '/auth/oidc/start?fresh=1&return=%2Fadmin%2Froles%3Fx%3D1')
+  eq('fresh sso renews elsewhere', sso && renewsInPlace(sso), false)
+  const local = freshNeed({ method: 'local', signin: '/auth/local/reauth?return=%2F', maxAgeSeconds: 900 })
+  eq('fresh local url', local && freshUrl(local, '/admin/accounts'), '/auth/local/reauth?return=%2Fadmin%2Faccounts')
+  const pk = freshNeed({ method: 'passkey', signin: '/auth/passkey/fresh' })
+  eq('fresh passkey in place', pk && renewsInPlace(pk), true)
+  eq('fresh default window', pk?.maxAgeSeconds, 900)
+  eq('fresh minutes', pk && freshMinutes(pk), 15)
+  eq('fresh no method', freshNeed({ signin: '/auth/oidc/start' }), null)
+  eq('fresh unknown method', freshNeed({ method: 'token', signin: '/auth/oidc/start' }), null)
+  eq('fresh other place', freshNeed({ method: 'sso', signin: 'https://evil.example/auth/oidc/start' }), null)
+  eq('fresh wrong path for method', freshNeed({ method: 'local', signin: '/auth/oidc/start' }), null)
+  eq('fresh prefix lookalike', freshNeed({ method: 'passkey', signin: '/auth/passkey/fresh-evil' }), null)
+  eq('fresh nothing', freshNeed(null), null)
+  eq('fresh return of another site', safeReturnPath('//evil.example'), '/')
+  eq('fresh return of the auth pages', safeReturnPath('/auth/login'), '/')
+  eq('fresh return of a page', safeReturnPath('/infra/hosts/a'), '/infra/hosts/a')
 }
 
 if (failed) process.exit(1)

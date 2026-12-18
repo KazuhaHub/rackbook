@@ -120,6 +120,11 @@ func Apply(cfg *config.Config, ch Change) (*edit.Result, error) {
 	if cm := chk.Modules[ch.Name]; cm == nil || cm.ParsedSettings() == nil || !reflect.DeepEqual(canon(modsettings.Map(cm.ParsedSettings())), canon(nextMap)) {
 		return nil, &InvalidError{"the edit would not give the settings you asked for; change modules." + ch.Name + ".settings in rackbook.yml by hand"}
 	}
+	// The editor owns the settings of this one module and nothing else: not the auth block, not another module, not the rest of
+	// the file. Checked on what would be written, before it is.
+	if err := confineToModule(src, out, ch.Name); err != nil {
+		return nil, err
+	}
 	rel := relConfig(cfg)
 	sc := cfg.SecretScanner()
 	if bad, _ := secretscan.Split(secretscan.Introduced(sc.ScanYAML(rel, src), sc.ScanYAML(rel, out))); len(bad) > 0 {
@@ -131,6 +136,19 @@ func Apply(cfg *config.Config, ch Change) (*edit.Result, error) {
 	res.Files = []string{rel}
 	res.SubjectText = fmt.Sprintf("modules(%s): change %s", ch.Name, strings.Join(changed, ", "))
 	return res, nil
+}
+
+// confineToModule refuses (an *InvalidError) a new rackbook.yml that differs from the old one anywhere but the settings of the
+// module name: not the auth block, not another module, not the module's own token or fields, not the rest of the file.
+func confineToModule(src, out []byte, name string) error {
+	if err := edit.Confined(src, out, []string{"modules", name, "settings"}); err != nil {
+		var ce *edit.ConfinementError
+		if errors.As(err, &ce) {
+			return &InvalidError{ce.Error()}
+		}
+		return &InvalidError{err.Error()}
+	}
+	return nil
 }
 
 func canon(v any) any {

@@ -274,41 +274,75 @@ func TestMyAccountIsForTheSignedInLocalAccountOnly(t *testing.T) {
 	}
 }
 
-// Every change needs a recent authentication: an administrator from single sign-on is sent through the provider, a local account to the
-// re-authentication page. Reading is free, and so is acknowledging the notices. The backend is not asked.
-func TestEveryChangeNeedsARecentAuthentication(t *testing.T) {
+// hdrPlus is a copy of h with more headers.
+func hdrPlus(h map[string]string, kv ...string) map[string]string {
+	out := map[string]string{}
+	for k, v := range h {
+		out[k] = v
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		out[kv[i]] = kv[i+1]
+	}
+	return out
+}
+
+// freshOnly are the routes of a local account's own page that need a fresh sign-in (adding a passkey); the others of its page need
+// the recent authentication of the account's window.
+var freshOnly = []string{"/api/account/local/passkeys/begin", "/api/account/local/passkeys/finish"}
+
+// Every change of the users, whatever the sign-in method, needs a fresh sign-in: a person from single sign-on, and a local account,
+// each told how to renew it. Adding a passkey to one's own account needs it too. Reading is free, and so is acknowledging the
+// notices. The backend is not asked.
+func TestEveryAccountChangeNeedsAFreshSignIn(t *testing.T) {
 	t.Parallel()
 	e := newAccountsEnv(t, rolesOpts{})
-	e.recent.Store(false)
-	mutating := func(r route) bool { return r.method != "GET" }
-	check := func(who map[string]string, rs []route, wantPath string, free ...string) {
+	// the recent authentication holds: it is the fresh sign-in that is missing
+	e.recent.Store(true)
+	check := func(who map[string]string, rs []route, method, signin string, only ...string) {
 		for _, r := range rs {
 			code, m, _ := e.do(t, r.method, r.path, bodyFor(r), who)
+			needs := r.method != "GET" && r.path != "/api/account/local/notices/seen" && (len(only) == 0 || slices.Contains(only, r.path))
 			switch {
-			case !mutating(r) || slices.Contains(free, r.path):
+			case !needs:
 				if code != 200 {
-					t.Errorf("%s %s should not need a fresh authentication: %d %v", r.method, r.path, code, m)
+					t.Errorf("%s %s should not need a fresh sign-in: %d %v", r.method, r.path, code, m)
 				}
-			case code != 403 || m["error"] != "reauth_required" || !strings.HasPrefix(fmt.Sprint(m["reauth"]), wantPath):
-				t.Errorf("%s %s: %d %v (want reauth_required through %s)", r.method, r.path, code, m, wantPath)
+			case code != 403 || m["error"] != "fresh_signin_required" || m["method"] != method || !strings.HasPrefix(fmt.Sprint(m["signin"]), signin) || m["maxAgeSeconds"] != float64(900):
+				t.Errorf("%s %s: %d %v (want fresh_signin_required, %s via %s)", r.method, r.path, code, m, method, signin)
 			}
 		}
 	}
-	check(as(adminU), adminRoutes, "/auth/oidc/start")
-	check(local("alice"), adminRoutes, "/auth/local/reauth")
-	check(local("vera"), selfRoutes, "/auth/local/reauth", "/api/account/local/notices/seen")
+	check(hdrPlus(as(adminU), "X-Fresh-Age", "none"), adminRoutes, "sso", "/auth/oidc/start")
+	check(hdrPlus(local("alice"), "X-Fresh-Age", "none"), adminRoutes, "local", "/auth/local/reauth")
+	check(hdrPlus(local("alice"), "X-Fresh-Age", "901"), adminRoutes, "local", "/auth/local/reauth") // sixteen minutes: too old
+	check(hdrPlus(local("vera"), "X-Fresh-Age", "none"), selfRoutes, "local", "/auth/local/reauth", freshOnly...)
 	for _, c := range e.fake.took() {
-		if strings.HasPrefix(c, "do ") || strings.Contains(c, "password") || strings.Contains(c, "remove") {
-			t.Errorf("a change was made without a recent authentication: %s", c)
+		if strings.HasPrefix(c, "do ") || strings.Contains(c, "passkey-begin") || strings.Contains(c, "passkey-finish") {
+			t.Errorf("a change was made without a fresh sign-in: %s", c)
 		}
 	}
-	// and with it, the same requests go through, with the administrator as the actor
-	e.recent.Store(true)
+	// a local account with no second factor is never fresh, however recently it signed in, and is not sent round in circles
+	for _, r := range adminRoutes[1:] {
+		code, m, _ := e.do(t, r.method, r.path, bodyFor(r), hdrPlus(local("alice"), "X-No-Second-Factor", "1"))
+		if code != 403 || m["error"] != "fresh_signin_unavailable" || m["reason"] != "no_second_factor" || m["signin"] != nil {
+			t.Errorf("no second factor, %s %s: %d %v", r.method, r.path, code, m)
+		}
+	}
+	// a token, a grant and MCPHub are never fresh: they are refused before, as not a person's session
+	for _, bearer := range []string{"token", "oauth", "mcphub"} {
+		if code, _, _ := e.do(t, "POST", "/api/admin/accounts", bodyFor(route{"POST", "/api/admin/accounts"}), map[string]string{"Authorization": "Bearer " + bearer}); code != 403 {
+			t.Errorf("%s: %d", bearer, code)
+		}
+	}
+	// with a fresh sign-in the same requests go through, with the administrator as the actor
+	e.fake.mu.Lock()
+	e.fake.calls = nil
+	e.fake.mu.Unlock()
 	for _, r := range adminRoutes {
 		if r.path == "/api/admin/accounts/dana/role" {
 			continue // saved to rackbook.yml: tested apart
 		}
-		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), as(adminU)); code != 200 && code != 201 {
+		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), hdrPlus(as(adminU), "X-Fresh-Age", "840")); code != 200 && code != 201 {
 			t.Errorf("%s %s: %d %v", r.method, r.path, code, m)
 		}
 	}
@@ -316,6 +350,61 @@ func TestEveryChangeNeedsARecentAuthentication(t *testing.T) {
 	for _, want := range []string{"do invite dana by=boss@example.com method=oidc", "do reset dana by=boss@example.com method=oidc scope=password", "do disable dana by=boss@example.com", "do end-sessions dana", "do revocations dana", "do unlock dana", "do enable dana", "do remove dana"} {
 		if !strings.Contains(did, want) {
 			t.Errorf("missing %q in\n%s", want, did)
+		}
+	}
+	// a passkey session is fresh by its assertion, and is told to renew it that way
+	if code, m, _ := e.do(t, "POST", "/api/admin/accounts", bodyFor(route{"POST", "/api/admin/accounts"}), hdrPlus(as(adminU), "X-Method", "passkey", "X-Fresh-Age", "none")); code != 403 || m["method"] != "passkey" || m["signin"] != "/auth/passkey/fresh" {
+		t.Errorf("a passkey session: %d %v", code, m)
+	}
+}
+
+// The changes of one's own page that are not adding a passkey keep the recent authentication of the account's window: a local
+// account is sent to the re-authentication page. A fresh sign-in is not what they ask, and an administrator's changes of other
+// accounts no longer use this check (see above).
+func TestOwnAccountChangesKeepTheRecentAuthentication(t *testing.T) {
+	t.Parallel()
+	e := newAccountsEnv(t, rolesOpts{})
+	e.recent.Store(false)
+	for _, r := range selfRoutes {
+		code, m, _ := e.do(t, r.method, r.path, bodyFor(r), local("vera"))
+		switch {
+		case r.method == "GET" || r.path == "/api/account/local/notices/seen" || slices.Contains(freshOnly, r.path):
+			if code != 200 {
+				t.Errorf("%s %s: %d %v (the window is not asked here)", r.method, r.path, code, m)
+			}
+		case code != 403 || m["error"] != "reauth_required" || !strings.HasPrefix(fmt.Sprint(m["reauth"]), "/auth/local/reauth"):
+			t.Errorf("%s %s: %d %v (want reauth_required)", r.method, r.path, code, m)
+		}
+	}
+	for _, c := range e.fake.took() {
+		if strings.Contains(c, "password") || strings.Contains(c, "remove") || strings.Contains(c, "totp") || strings.Contains(c, "sessions-end") || strings.Contains(c, "rename") {
+			t.Errorf("a change was made without a recent authentication: %s", c)
+		}
+	}
+}
+
+// An account with no second factor can never be fresh, and its first authenticator or passkey is how it becomes able to: for it,
+// adding a passkey keeps the recent authentication of the other changes of its own account, and nothing is asked that it cannot give.
+func TestFirstPasskeyOfAnAccountWithNoSecondFactor(t *testing.T) {
+	t.Parallel()
+	e := newAccountsEnv(t, rolesOpts{})
+	none := hdrPlus(local("vera"), "X-No-Second-Factor", "1")
+	for _, r := range selfRoutes {
+		if !slices.Contains(freshOnly, r.path) {
+			continue
+		}
+		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), none); code != 200 {
+			t.Errorf("%s %s with no second factor: %d %v", r.method, r.path, code, m)
+		}
+	}
+	// the window of the recent authentication still applies to it
+	e.recent.Store(false)
+	for _, r := range selfRoutes {
+		if !slices.Contains(freshOnly, r.path) {
+			continue
+		}
+		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), none); code != 403 || m["error"] != "reauth_required" {
+			t.Errorf("%s %s with no second factor, not recent: %d %v", r.method, r.path, code, m)
 		}
 	}
 }
@@ -492,18 +581,22 @@ func TestInviteStandsWhenTheRoleCannotBeSaved(t *testing.T) {
 	}
 }
 
-// Design 6: saving roles, saving the sign-in settings, starting a test sign-in and creating an API token need a recent sign-in of a
-// person from single sign-on too. The only exception is approving an MCP client (internal/oauthserver).
+// Design 6: starting a test sign-in and creating an API token need a recent sign-in of a person from single sign-on too (the only
+// exception is approving an MCP client, internal/oauthserver). Saving the roles and the sign-in settings need more: a fresh sign-in.
 func TestSensitiveActionsAskSingleSignOnAdministratorsToSignInAgain(t *testing.T) {
 	t.Parallel()
 	e := newAccountsEnv(t, rolesOpts{})
 	e.recent.Store(false)
 	head := sh(t, e.server, "rev-parse", "HEAD")
-	for _, r := range []route{
-		{"POST", "/api/admin/roles"}, {"POST", "/api/admin/signin"}, {"POST", "/api/admin/signin/sso/test"}, {"POST", "/api/admin/tokens"},
-	} {
+	for _, r := range []route{{"POST", "/api/admin/signin/sso/test"}, {"POST", "/api/admin/tokens"}} {
 		code, m, _ := e.do(t, r.method, r.path, map[string]any{"name": "ci", "scope": "read"}, as(adminU))
 		if code != 403 || m["error"] != "reauth_required" || !strings.HasPrefix(fmt.Sprint(m["reauth"]), "/auth/oidc/start") {
+			t.Errorf("%s %s: %d %v", r.method, r.path, code, m)
+		}
+	}
+	for _, r := range []route{{"POST", "/api/admin/roles"}, {"POST", "/api/admin/signin"}} {
+		code, m, _ := e.do(t, r.method, r.path, map[string]any{}, hdrPlus(as(adminU), "X-Fresh-Age", "none"))
+		if code != 403 || m["error"] != "fresh_signin_required" || m["method"] != "sso" || !strings.HasPrefix(fmt.Sprint(m["signin"]), "/auth/oidc/start?fresh=1") {
 			t.Errorf("%s %s: %d %v", r.method, r.path, code, m)
 		}
 	}

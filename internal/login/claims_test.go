@@ -868,7 +868,8 @@ func TestRoleEditorSaveIsFollowedByLazyRoleChanged(t *testing.T) {
 	eachStore(t, func(t *testing.T, o options) {
 		e := newEnv(t, o)
 		admin, ed, guest := e.browser(), e.browser(), e.browser()
-		admin.login("admin", "")
+		e.idp.Mutate = func(c map[string]any) { c["auth_time"] = time.Now().Unix() } // the roles are saved on a fresh sign-in
+		admin.loginFresh("admin", "")
 		ed.login("editor", "")
 		guest.login("viewer", "")
 		ed.meta()
@@ -921,7 +922,7 @@ func TestRoleEditorSaveIsFollowedByLazyRoleChanged(t *testing.T) {
 		// through it is refused (a token of theirs would have no role)
 		e.idp.Users["admin"]["groups"] = []string{"ops"}
 		grp := e.browser()
-		grp.login("admin", "")
+		grp.loginFresh("admin", "")
 		r = grp.get("/api/admin/roles")
 		_ = json.Unmarshal([]byte(r.Body), &cur)
 		bad := fmt.Sprintf(`{"version":%q,"roles":{"admin":["group:ops"],"editor":[],"viewer":[]},"auditors":[]}`, cur.Version)

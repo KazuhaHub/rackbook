@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -6,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { t } from '@/i18n'
 import { issueText, type FileDiff, type FlowState, type Issue } from '@/lib/infraEdit'
 import { shortHash } from '@/lib/infra'
+import { confirmWithPasskey, freshMinutes, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
 
 export function DiffView({ diffs }: { diffs: FileDiff[] }) {
   return (
@@ -56,18 +58,48 @@ export function IssueList({ issues }: { issues: Issue[] }) {
   )
 }
 
-/** A short sign-in to edit: a link back through the IdP, returning to this page. */
-export function ReauthNotice({ hours }: { hours: number }) {
-  const ret = window.location.pathname + window.location.search
+/**
+ * A fresh sign-in to edit, renewed the way the person signed in: single sign-on and a local account go to their page and come back to
+ * this one; a passkey is asked for here, and the page keeps what was typed.
+ */
+export function ReauthNotice({ need, reason }: { need: FreshNeed | null; reason?: string }) {
+  const qc = useQueryClient()
+  const [failed, setFailed] = useState(false)
+  if (!need) {
+    // the server did not say how this sign-in can be renewed: do not guess
+    return (
+      <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+        <p className="font-medium">{t.infra.edit.reauth.title}</p>
+        <p className="mt-1 text-muted-foreground">{reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable}</p>
+        {reason === 'no_second_factor' && (
+          <Link className="mt-2 inline-block" to="/account">
+            <Button size="sm" variant="outline">
+              {t.errors.freshAddFactor}
+            </Button>
+          </Link>
+        )}
+      </div>
+    )
+  }
+  const n = need
+  const how = t.infra.edit.reauth.how[n.method]
+  const renew = async () => {
+    setFailed(false)
+    if (!renewsInPlace(n)) return goRenew(n)
+    try {
+      if (await confirmWithPasskey(n)) await qc.invalidateQueries({ queryKey: ['rb', 'infra', 'write'] })
+    } catch {
+      setFailed(true)
+    }
+  }
   return (
     <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
       <p className="font-medium">{t.infra.edit.reauth.title}</p>
-      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.body(hours)}</p>
-      <a className="mt-2 inline-block" href={`/auth/oidc/start?return=${encodeURIComponent(ret)}`}>
-        <Button size="sm" variant="outline">
-          {t.infra.edit.reauth.action}
-        </Button>
-      </a>
+      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.body(freshMinutes(n), how)}</p>
+      {failed && <p className="mt-1 text-destructive">{t.infra.edit.reauth.passkeyFailed}</p>}
+      <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
+        {t.infra.edit.reauth.action}
+      </Button>
     </div>
   )
 }
@@ -108,7 +140,7 @@ export function EditResult({
   }
   return (
     <div className="mt-3 space-y-3">
-      {p?.kind === 'reauth' && <ReauthNotice hours={Math.round(p.maxAgeSeconds / 3600)} />}
+      {p?.kind === 'reauth' && <ReauthNotice need={p.need} />}
       {p?.kind === 'message' && (
         <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {t.infra.edit.failed}

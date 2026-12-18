@@ -766,6 +766,13 @@ func (s *server) acceptRemote(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden", "only administrators may accept the remote history")
 		return
 	}
+	if id := s.who(r); id == nil || humanOnly(id) != nil {
+		writeError(w, http.StatusForbidden, "forbidden", "only an administrator signed in on the console may accept the remote history")
+		return
+	}
+	if s.needFresh(w, r) { // accepting a rewritten history replaces what every record and the configuration say
+		return
+	}
 	var b struct {
 		Commit string `json:"commit"`
 	}

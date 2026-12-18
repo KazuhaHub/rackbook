@@ -140,7 +140,7 @@ func (l *revealLimiter) save() {
 }
 
 // infraSecretsGate admits a secrets request that changes or reveals something:
-// an infra administrator with a recent sign-in, and secrets set up. needWrite
+// an infra administrator with a fresh sign-in, and secrets set up. needWrite
 // also asks for the editors to be on (they commit).
 func (s *server) infraSecretsGate(w http.ResponseWriter, r *http.Request, needWrite bool) (*auth.Identity, bool) {
 	via, ok := s.infraAdminVia(w, r)
@@ -157,10 +157,8 @@ func (s *server) infraSecretsGate(w http.ResponseWriter, r *http.Request, needWr
 		return nil, false
 	}
 	who := stampInfra(s.who(r), via)
-	if !s.o.Infra.Admins.Fresh(who, s.now()) {
-		s.infraAudit(who, r.Method+" "+r.URL.Path, "reauth_required")
-		writeError(w, http.StatusForbidden, "reauth_required", "sign in again to use the secrets",
-			"maxAgeSeconds", int64(s.o.Infra.Admins.WriteAge()/time.Second))
+	if s.needFresh(w, r) {
+		s.infraAudit(who, r.Method+" "+r.URL.Path, "fresh_signin_required")
 		return nil, false
 	}
 	return who, true

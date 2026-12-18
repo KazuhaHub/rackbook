@@ -13,6 +13,11 @@ import (
 // loginFresh is login through /auth/oidc/start?fresh=1.
 func (b *browser) loginFresh(user, ret string) resp {
 	b.t.Helper()
+	b.user = user
+	if b.e.idp.Mutate == nil {
+		// the provider times a sign-in it was asked to force (a test provider says so only when told to)
+		b.e.idp.Mutate = func(c map[string]any) { c["auth_time"] = b.e.clk.Now().Unix() }
+	}
 	start := "/auth/oidc/start?fresh=1"
 	if ret != "" {
 		start += "&return=" + url.QueryEscape(ret)

@@ -14,7 +14,7 @@ import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
 import { t } from '@/i18n'
 import { ApiError } from '@/lib/api'
 import { useInfraHost } from '@/lib/infra'
-import { useEditFlow, useFeatureSpecs, useHostVars, useSecrets, useWriteState, type FeatureSpec, type SettingSpec } from '@/lib/infraEdit'
+import { useEditFlow, writeNeed, useFeatureSpecs, useHostVars, useSecrets, useWriteState, type FeatureSpec, type SettingSpec } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
@@ -183,7 +183,7 @@ export default function InfraHostEdit() {
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {stale && <ReauthNotice hours={Math.round(write.data.maxAgeSeconds / 3600)} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
 
           <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
             {vars.data.hidden > 0 ? (

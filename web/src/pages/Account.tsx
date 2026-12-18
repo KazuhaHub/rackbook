@@ -239,7 +239,7 @@ function OtherAccount() {
                 ) : (
                   <div className="flex flex-wrap items-center gap-3 rounded-lg bg-muted/60 px-4 py-3 text-sm">
                     <span className="flex-1 text-muted-foreground">{A.needRecent}</span>
-                    <Button variant="outline" size="sm" render={<a href="/auth/oidc/start?return=%2Faccount" />}>
+                    <Button variant="outline" size="sm" render={<a href="/auth/oidc/start?fresh=1&return=%2Faccount" />}>
                       {A.reauth}
                     </Button>
                   </div>
