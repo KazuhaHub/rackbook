@@ -628,7 +628,7 @@ func checkMCPName(s string) (string, error) {
 	}
 	for _, r := range s {
 		// ZWNJ and ZWJ are format characters that Persian spelling, Indic scripts and emoji sequences need
-		if r == '‌' || r == '‍' {
+		if r == '\u200c' || r == '\u200d' {
 			continue
 		}
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {

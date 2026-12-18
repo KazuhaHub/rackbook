@@ -56,7 +56,7 @@ func TestMCPName(t *testing.T) {
 		}
 	}
 	// ZWNJ (Persian spelling) and ZWJ (emoji sequences) are allowed
-	for _, n := range []string{"می‌خواهم MCP", "\U0001F469‍\U0001F4BB MCP"} {
+	for _, n := range []string{"می\u200cخواهم MCP", "\U0001F469\u200d\U0001F4BB MCP"} {
 		cfg, err := Parse([]byte("collections:\n  a: {file: a.yml, schema: a.json}\nauth:\n  mcp:\n    name: "+strconv.Quote(n)+"\n"), "/x/rackbook.yml")
 		if err != nil {
 			t.Fatalf("%q: %v", n, err)
