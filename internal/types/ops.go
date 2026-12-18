@@ -196,6 +196,11 @@ func Apply(cfg *config.Config, req Request) (*edit.Result, error) {
 		rels = append(rels, f)
 	}
 	sort.Strings(rels)
+	// rackbook.yml: the editor owns the entries of the types it changes under collections: and the rules: list, and nothing
+	// else (not the auth block, not another type). Checked on what would be written, before anything is.
+	if err := confineConfig(cfg, req, p); err != nil {
+		return nil, err
+	}
 	for _, rel := range rels {
 		abs, err := cfg.Resolve(rel)
 		if err != nil {
@@ -218,6 +223,25 @@ func Apply(cfg *config.Config, req Request) (*edit.Result, error) {
 	res.SubjectText = p.subject
 	res.RecordText = ""
 	return res, nil
+}
+
+// confineConfig refuses a plan whose new rackbook.yml differs from the old one anywhere but the collection entries of the types
+// the request names and the rules list (*edit.ConfinementError).
+func confineConfig(cfg *config.Config, req Request, p *Plan) error {
+	rel := configRel(cfg)
+	next, ok := p.files[rel]
+	if !ok || next == nil {
+		return nil
+	}
+	old, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		return err
+	}
+	allowed := [][]string{{"rules"}, {"collections", req.Name}}
+	if req.Type != nil && req.Type.Name != "" && req.Type.Name != req.Name {
+		allowed = append(allowed, []string{"collections", req.Type.Name})
+	}
+	return edit.Confined(old, next, allowed...)
 }
 
 // scanRequest scans what a type change would write: the defaults, examples,

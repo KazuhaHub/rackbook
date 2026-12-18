@@ -509,6 +509,7 @@ func TestRoleEditorWithLocalAdmins(t *testing.T) {
 	for n, st := range map[string]string{"alice": accounts.StateActive, "bob": accounts.StateActive, "erin": accounts.StateDisabled} {
 		e.addLocal(n, st)
 	}
+	e.addTOTP("alice") // the roles are saved on a fresh sign-in, which needs a second factor
 	b := e.localBrowser("alice")
 	r := b.get("/api/admin/roles")
 	if r.StatusCode != 200 {
@@ -600,12 +601,14 @@ func cookieMethod(v string) string {
 	return h.M
 }
 
-// Sensitive actions that make a credential (an API token, the roles, the approval of a client) need a local account that fully
-// authenticated within the window (auth.local.reauth_window, 10 minutes by default): 403 reauth_required, with the page that asks
-// again and brings the person back (design-local-accounts.md, 6).
+// Sensitive actions that make a credential (an API token, a test sign-in) need a local account that fully authenticated within the
+// window (auth.local.reauth_window, 10 minutes by default): 403 reauth_required, with the page that asks again and brings the person
+// back (design-local-accounts.md, 6). The roles and the sign-in settings ask more: a fresh sign-in (15 minutes, fixed), and an
+// account with no second factor can never have one.
 func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) {
 	e := newEnv(t, options{local: true, roles: localRoles})
 	e.addLocal("alice", accounts.StateActive)
+	e.addTOTP("alice")
 	b := e.localBrowser("alice") // authenticated now
 	if r := b.postJSON("/api/admin/tokens", `{"name":"fresh","scope":"read"}`); r.StatusCode != 201 {
 		t.Fatalf("a fresh authentication: %d %s", r.StatusCode, r.Body)
@@ -613,13 +616,29 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 	e.clk.Advance(11 * time.Minute)
 	for _, c := range []struct{ name, path, body string }{
 		{"a token", "/api/admin/tokens", `{"name":"stale","scope":"read"}`},
-		{"the roles", "/api/admin/roles", `{"version":"x","roles":{"admin":[],"editor":[],"viewer":[]},"auditors":[]}`},
-		{"the sign-in settings", "/api/admin/signin", `{"version":"x"}`},
 		{"a test sign-in", "/api/admin/signin/sso/test", `{}`},
 	} {
 		r := b.postJSON(c.path, c.body)
 		if r.StatusCode != 403 || !strings.Contains(r.Body, `"reauth_required"`) || !strings.Contains(r.Body, `"reauth":"/auth/local/reauth?return=`) {
 			t.Errorf("%s: %d %s", c.name, r.StatusCode, r.Body)
+		}
+	}
+	roles := []struct{ name, path, body string }{
+		{"the roles", "/api/admin/roles", `{"version":"x","roles":{"admin":[],"editor":[],"viewer":[]},"auditors":[]}`},
+		{"the sign-in settings", "/api/admin/signin", `{"version":"x"}`},
+	}
+	// eleven minutes in, the window of the others has passed but the fresh sign-in has not: the roles and the settings are not asked
+	for _, c := range roles {
+		if r := b.postJSON(c.path, c.body); strings.Contains(r.Body, "reauth_required") || strings.Contains(r.Body, "fresh_signin") {
+			t.Errorf("%s at 11 minutes: %d %s", c.name, r.StatusCode, r.Body)
+		}
+	}
+	// sixteen minutes in, they are: the fresh sign-in of a local account is its password and second factor again
+	e.clk.Advance(5 * time.Minute)
+	for _, c := range roles {
+		r := b.postJSON(c.path, c.body)
+		if r.StatusCode != 403 || !strings.Contains(r.Body, `"fresh_signin_required"`) || !strings.Contains(r.Body, `"method":"local"`) || !strings.Contains(r.Body, `"signin":"/auth/local/reauth?return=`) {
+			t.Errorf("%s at 16 minutes: %d %s", c.name, r.StatusCode, r.Body)
 		}
 	}
 	// looking at what a save would do changes nothing, and needs no fresh authentication
@@ -630,6 +649,25 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 	b2 := e.localBrowser("alice")
 	if r := b2.postJSON("/api/admin/tokens", `{"name":"again","scope":"read"}`); r.StatusCode != 201 {
 		t.Fatalf("after re-authenticating: %d %s", r.StatusCode, r.Body)
+	}
+	for _, c := range roles {
+		if r := b2.postJSON(c.path, c.body); strings.Contains(r.Body, "fresh_signin") {
+			t.Errorf("%s after re-authenticating: %d %s", c.name, r.StatusCode, r.Body)
+		}
+	}
+	// an administrator with no second factor is never fresh: the roles are refused however recently it signed in, with nothing to renew
+	e.addLocal("bob", accounts.StateActive)
+	b3 := e.localBrowser("bob")
+	if r := b3.postJSON("/api/admin/roles", roles[0].body); r.StatusCode != 403 {
+		t.Errorf("bob is not an admin: %d %s", r.StatusCode, r.Body)
+	}
+	e.changeLocal("alice", "factor_removed", func(a *accounts.Account) { a.TOTP = nil })
+	b4 := e.localBrowser("alice")
+	for _, c := range roles {
+		r := b4.postJSON(c.path, c.body)
+		if r.StatusCode != 403 || !strings.Contains(r.Body, `"fresh_signin_unavailable"`) || !strings.Contains(r.Body, `"no_second_factor"`) || strings.Contains(r.Body, `"signin"`) {
+			t.Errorf("%s without a second factor: %d %s", c.name, r.StatusCode, r.Body)
+		}
 	}
 }
 

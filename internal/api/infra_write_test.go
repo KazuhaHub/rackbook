@@ -224,18 +224,20 @@ func TestInfraWriteAuthorization(t *testing.T) {
 	}
 }
 
-func TestInfraWriteNeedsARecentSignIn(t *testing.T) {
+func TestInfraWriteNeedsAFreshSignIn(t *testing.T) {
 	t.Parallel()
 	e := newWEnv(t, nil)
 	path := "/api/infra/hosts/alpha/vars"
 	base := e.base(t, path)
-	old := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "46800"} // 13 hours
+	// an ordinary sign-in an hour ago is not fresh, and neither is one 16 minutes ago
+	old := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "3600"}
 	code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n"}, old)
-	if code != http.StatusForbidden || body["error"] != "reauth_required" || body["maxAgeSeconds"].(float64) != 43200 {
+	if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["maxAgeSeconds"].(float64) != 900 || body["method"] != "sso" ||
+		!strings.HasPrefix(body["signin"].(string), "/auth/oidc/start?fresh=1") {
 		t.Fatalf("%d %v", code, body)
 	}
 	// a preview is a write path too
-	if code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, old); code != http.StatusForbidden || body["error"] != "reauth_required" {
+	if code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, old); code != http.StatusForbidden || body["error"] != "fresh_signin_required" {
 		t.Fatalf("preview: %d %v", code, body)
 	}
 	// reading still works with the old session, and says what to do
@@ -243,17 +245,23 @@ func TestInfraWriteNeedsARecentSignIn(t *testing.T) {
 		t.Fatalf("read: %d", code)
 	}
 	code, st, _ := e.do(t, "GET", "/api/infra/write", nil, old)
-	if code != 200 || st["enabled"] != true || st["fresh"] != false {
+	if code != 200 || st["enabled"] != true || st["fresh"] != false || st["method"] != "sso" || st["maxAgeSeconds"].(float64) != 900 {
 		t.Fatalf("%d %v", code, st)
 	}
-	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, me); st["fresh"] != true {
+	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, me); st["fresh"] != true || st["method"] != nil {
 		t.Fatalf("%v", st)
 	}
-	// just inside the window
-	if code, _, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "43000"}); code != 200 {
-		t.Fatalf("%d", code)
+	// the sign-in is old but the last forced one is not: that is what counts
+	forced := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "43000", "X-Fresh-Age": "120"}
+	if code, _, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, forced); code != 200 {
+		t.Fatalf("a forced sign-in two minutes ago: %d", code)
 	}
-	if got := e.audit.outcomes(); len(got) != 2 || got[0] != "reauth_required" {
+	// just outside the window, by the second
+	edge := map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "901"}
+	if code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, edge); code != http.StatusForbidden || body["error"] != "fresh_signin_required" {
+		t.Fatalf("901 seconds: %d %v", code, body)
+	}
+	if got := e.audit.outcomes(); len(got) != 3 || got[0] != "fresh_signin_required" {
 		t.Fatalf("audit %v", got)
 	}
 	if e.remote(t, "%s") != "seed" {
@@ -513,7 +521,7 @@ func TestInfraHistoryAndRevert(t *testing.T) {
 	hash := top["hash"].(string)
 	// the revert is a write: not for a stale sign-in, not for others
 	rp := "/api/infra/commits/" + hash + "/revert"
-	if code, b, _ := e.do(t, "POST", rp, map[string]any{}, map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "90000"}); code != 403 || b["error"] != "reauth_required" {
+	if code, b, _ := e.do(t, "POST", rp, map[string]any{}, map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "90000"}); code != 403 || b["error"] != "fresh_signin_required" {
 		t.Fatalf("%d %v", code, b)
 	}
 	if code, _, _ := e.do(t, "POST", rp, map[string]any{}, map[string]string{"Authorization": "Bearer token"}); code != 403 {

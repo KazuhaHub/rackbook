@@ -275,7 +275,7 @@ func newEnv(t *testing.T, o options) *env {
 	}
 	authn.SetBearer(res)
 	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>console</title>")}, "favicon.svg": {Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")}}
-	e.apiOpts = api.Options{Store: st, Auth: authn, BaseURL: e.base, Web: web, Logger: logger, Login: e.svc, Prefs: ps, Audit: al, Tokens: reg, OAuth: oauthSrv}
+	e.apiOpts = api.Options{Store: st, Auth: authn, BaseURL: e.base, Web: web, Logger: logger, Login: e.svc, Prefs: ps, Audit: al, Tokens: reg, OAuth: oauthSrv, Now: e.clk.Now}
 	if e.local != nil {
 		e.apiOpts.Local = testRoster{e.local}
 	}

@@ -429,3 +429,37 @@ func TestApplyAsksForConfirmationOnARiskyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The editor owns the settings of one module. Whatever the splice produced, a result that also changes the auth block, another module
+// or anything else of rackbook.yml is refused before it is written.
+func TestApplyNeverTouchesAnythingButTheModulesSettings(t *testing.T) {
+	src := []byte(baseYAML + "auth:\n  roles:\n    admin: [me@example.com]\n")
+	good := strings.Replace(string(src), "    token: notify-read   # read only\n", "    token: notify-read   # read only\n    settings:\n      timezone: UTC\n", 1)
+	if err := confineToModule(src, []byte(good), "notify"); err != nil {
+		t.Fatalf("the module's own settings: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"a role":             strings.Replace(good, "admin: [me@example.com]", "admin: [me@example.com, intruder@example.com]", 1),
+		"the auth block":     strings.Replace(good, "auth:\n  roles:\n    admin: [me@example.com]\n", "", 1),
+		"another module":     strings.Replace(good, "token: entra-sync", "token: other", 1),
+		"the module token":   strings.Replace(good, "token: notify-read", "token: other", 1),
+		"a collection":       strings.Replace(good, "title: todo", "title: changed", 1),
+		"a new top-level":    good + "extra: 1\n",
+		"a different module": strings.Replace(good, "    settings:\n      timezone: UTC\n", "", 1) + "  third:\n    token: x\n",
+	} {
+		err := confineToModule(src, []byte(bad), "notify")
+		var ie *InvalidError
+		if !errors.As(err, &ie) || !strings.Contains(ie.Message, "rackbook.yml") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// and through Apply: what it writes is the module's block and nothing else
+	cfg := writeCfg(t, baseYAML+"auth:\n  roles:\n    admin: [me@example.com]\n")
+	got, err := apply(t, cfg, "notify", map[string]any{"timezone": "Asia/Shanghai"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "auth:\n  roles:\n    admin: [me@example.com]\n") || !strings.Contains(got, "timezone: Asia/Shanghai") {
+		t.Fatalf("auth changed:\n%s", got)
+	}
+}

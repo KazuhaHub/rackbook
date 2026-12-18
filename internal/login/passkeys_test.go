@@ -513,6 +513,8 @@ var loginRouteClass = map[string]string{
 	"POST /auth/logout":                 "self",
 	"POST /auth/passkey/begin":          "self",
 	"POST /auth/passkey/finish":         "self",
+	"POST /auth/passkey/fresh/begin":    "self",
+	"POST /auth/passkey/fresh/finish":   "self",
 	"POST /api/account/passkeys/begin":  "self",
 	"POST /api/account/passkeys/finish": "self",
 	"DELETE /api/account/passkeys/{id}": "own",
