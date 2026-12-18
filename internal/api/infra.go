@@ -174,25 +174,27 @@ func behindMain(applied string, repo ansiblerepo.State) bool {
 	return repo.Error == "" && behind(applied, repo.Head)
 }
 
-// behindFunc says whether a host is behind, for the hosts of one request. With --infra-dir the commits a host
-// applied are commits of the data repository, which moves on with every record edit: they are compared by the
-// tree of the infra directory, not by commit ID, and each distinct commit is looked up once.
-func (s *server) behindFunc(ctx context.Context, state ansiblerepo.State) func(applied string) bool {
+// behindFunc says whether a host is behind, and whether that is only because its applied commit is not in the clone
+// (unknown: the hub may have applied a commit of the former infra repository), for the hosts of one request. With
+// --infra-dir the commits a host applied are commits of the data repository, which moves on with every record edit:
+// they are compared by the tree of the infra directory, not by commit ID, and each distinct commit is looked up once.
+func (s *server) behindFunc(ctx context.Context, state ansiblerepo.State) func(applied string) (behind, unknown bool) {
 	repo := s.o.Infra.Repo
 	if !repo.Shared() {
-		return func(applied string) bool { return behindMain(applied, state) }
+		return func(applied string) (bool, bool) { return behindMain(applied, state), false }
 	}
-	memo := map[string]bool{}
-	return func(applied string) bool {
+	type verdict struct{ behind, unknown bool }
+	memo := map[string]verdict{}
+	return func(applied string) (bool, bool) {
 		if state.Error != "" || state.Head == "" {
-			return false
+			return false, false
 		}
 		v, ok := memo[applied]
 		if !ok {
-			v = repo.BehindTree(ctx, applied)
+			v.behind, v.unknown = repo.BehindTree(ctx, applied)
 			memo[applied] = v
 		}
-		return v
+		return v.behind, v.unknown
 	}
 }
 
@@ -201,6 +203,8 @@ type infraHostOut struct {
 	Features []string          `json:"features"`
 	Report   *hubstatus.Report `json:"report,omitempty"`
 	Behind   bool              `json:"behind"`
+	// CommitUnknown: Behind is true only because the applied commit is not in the clone (--infra-dir).
+	CommitUnknown bool `json:"commitUnknown,omitempty"`
 }
 
 func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +235,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		if rep := reports[h.Name]; rep != nil {
 			o.Report = rep
-			o.Behind = behindHost(rep.AppliedCommit)
+			o.Behind, o.CommitUnknown = behindHost(rep.AppliedCommit)
 		}
 		out = append(out, o)
 	}
@@ -258,7 +262,11 @@ func (s *server) infraHost(w http.ResponseWriter, r *http.Request) {
 		for _, h := range snap.Status.Hosts {
 			if h.Name == d.Name && h.Report != nil {
 				out["report"] = h.Report
-				out["behind"] = s.behindFunc(r.Context(), state)(h.Report.AppliedCommit)
+				b, unknown := s.behindFunc(r.Context(), state)(h.Report.AppliedCommit)
+				out["behind"] = b
+				if unknown {
+					out["commitUnknown"] = true
+				}
 			}
 		}
 	}

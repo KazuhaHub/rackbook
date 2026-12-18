@@ -117,6 +117,9 @@ type Cmd struct {
 	// false to stop: the process is killed and waited for, and Run returns
 	// ErrOutputLimit. Nothing is collected into the returned stdout.
 	Each func(chunk []byte) bool
+	// Reserved are the infra directories of the data repository, which ls-tree
+	// may not name (besides the literal one).
+	Reserved []string
 }
 
 // Runner runs git. It is the only place in rackbook that starts a git
@@ -135,7 +138,7 @@ func RealRunner() Runner { return defaultRunner }
 var defaultRunner Runner = execRunner{}
 
 func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
-	if err := refuseDestructive(c.Args); err != nil {
+	if err := refuseDestructive(c.Args, c.Reserved...); err != nil {
 		return "", "", err
 	}
 	if err := refuseEnv(c.Env); err != nil {
@@ -308,7 +311,7 @@ func (r *Repo) runRaw(ctx context.Context, env []string, stdin string, args ...s
 		}
 		env = append(append([]string{}, env...), aenv...)
 	}
-	out, errOut, err := rn.Run(ctx, Cmd{Dir: r.Dir, Args: args, Env: env, Stdin: stdin, IgnoreUserConfig: r.IgnoreUserConfig})
+	out, errOut, err := rn.Run(ctx, Cmd{Dir: r.Dir, Args: args, Env: env, Stdin: stdin, IgnoreUserConfig: r.IgnoreUserConfig, Reserved: r.Reserved})
 	if err != nil {
 		return "", &GitError{Args: args, Stderr: errOut, Err: err}
 	}
@@ -372,10 +375,13 @@ func (r *Repo) commit(ctx context.Context, files []string, message string, autho
 	if len(files) == 0 {
 		return "", errors.New("nothing to commit")
 	}
-	if _, err := r.git(ctx, append([]string{"add", "--"}, files...)...); err != nil {
+	// The files are names, not patterns: a name like "*.yml" or ":(top)infra/x"
+	// must not stage or commit anything but itself.
+	literal := []string{"GIT_LITERAL_PATHSPECS=1"}
+	if _, err := r.run(ctx, literal, "", append([]string{"add", "--"}, files...)...); err != nil {
 		return "", err
 	}
-	env := []string{
+	env := []string{"GIT_LITERAL_PATHSPECS=1",
 		"GIT_AUTHOR_NAME=" + author.Name, "GIT_AUTHOR_EMAIL=" + author.Email,
 		"GIT_COMMITTER_NAME=" + committer.Name, "GIT_COMMITTER_EMAIL=" + committer.Email,
 	}
@@ -450,13 +456,13 @@ func PushCurrent(ctx context.Context, dir string) error {
 // trailer: the editor confirmed that what looks like a secret in it is not one.
 // A record changed since by an unconfirmed commit is not in the result as true.
 // The error is nil with an empty map outside a Git repository.
-func ConfirmedRecords(ctx context.Context, dir string) (map[string]bool, error) {
+func ConfirmedRecords(ctx context.Context, dir string, reserved ...string) (map[string]bool, error) {
 	r := &Repo{Dir: dir}
 	out := map[string]bool{}
 	if !r.IsRepo(ctx) {
 		return out, nil
 	}
-	raw, err := r.git(ctx, append([]string{"log", "--format=%x1e%(trailers:key=Record,valueonly,separator=%x1f)%x1d%(trailers:key=Secret-scan,valueonly)", "--", ".", ":(exclude)" + config.StateDir}, excludeSpecs(nil)...)...)
+	raw, err := r.git(ctx, append([]string{"log", "--format=%x1e%(trailers:key=Record,valueonly,separator=%x1f)%x1d%(trailers:key=Secret-scan,valueonly)", "--", ".", ":(exclude)" + config.StateDir}, excludeSpecs(reserved)...)...)
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits") {
 			return out, nil

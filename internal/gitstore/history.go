@@ -657,6 +657,12 @@ func (s *Store) atCommit(ctx context.Context, collection, id, rev string) (full 
 	if full, err = resolveOnBranch(ctx, s.repo, tip, rev); err != nil {
 		return
 	}
+	// A commit that touched only the infra directory is no ledger commit: the
+	// log from it would name an older one, which must not stand in for it.
+	if !s.visibleCommit(ctx, full) {
+		err = fmt.Errorf("%w: %s", ErrNoCommit, rev)
+		return
+	}
 	rd = s.newSnapReader(ctx, collection)
 	if sn, err = rd.at(full); err != nil {
 		return
@@ -665,6 +671,18 @@ func (s *Store) atCommit(ctx context.Context, collection, id, rev string) (full 
 		err = fmt.Errorf("%w: %s", ErrNotInCommit, rev)
 	}
 	return
+}
+
+// visibleCommit reports whether the ledger's history lists the commit itself
+// (not a commit it would stand in for): false for one that touched only the
+// infra directory.
+func (s *Store) visibleCommit(ctx context.Context, full string) bool {
+	ok := false
+	err := activityLog(ctx, s.repo, full, ActivityQuery{Limit: 1}, nil, "", func(c ActivityCommit) bool {
+		ok = c.Hash == full
+		return false
+	})
+	return err == nil && ok
 }
 
 // dropHidden returns v without the entries that are hidden marks (a hidden
@@ -725,7 +743,7 @@ func (s *Store) VersionAt(ctx context.Context, collection, id, rev string) (*Ver
 	d.Data = scrubbed.(map[string]any)
 	found := false
 	if err := activityLog(ctx, s.repo, full, ActivityQuery{Limit: 1}, nil, "", func(c ActivityCommit) bool {
-		d.Commit, found = c, true
+		d.Commit, found = c, c.Hash == full
 		return false
 	}); err != nil {
 		return nil, err

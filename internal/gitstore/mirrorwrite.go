@@ -97,6 +97,28 @@ func (m *Mirror) TreeID(ctx context.Context, rev string) (string, error) {
 	return out, nil
 }
 
+// TrackedTreeID is TreeID of the remote-tracking branch (origin/<Branch>), the
+// tip the clone follows. It is "" when the clone has no such ref (nothing
+// fetched yet), and then the caller uses HEAD.
+func (m *Mirror) TrackedTreeID(ctx context.Context) (string, error) {
+	if err := validBranch(m.Branch); err != nil {
+		return "", err
+	}
+	spec := "refs/remotes/origin/" + m.Branch + "^{tree}"
+	if m.Scoped {
+		spec = "refs/remotes/origin/" + m.Branch + ":./"
+	}
+	out, err := m.repo().git(ctx, "rev-parse", "--verify", "--quiet", spec)
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) && ge.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", err
+	}
+	return out, nil
+}
+
 // ShowFile is the content of the file at path in rev (nil, nil when it does not exist there).
 func (m *Mirror) ShowFile(ctx context.Context, rev, path string) ([]byte, error) {
 	id, err := m.BlobID(ctx, rev, path)

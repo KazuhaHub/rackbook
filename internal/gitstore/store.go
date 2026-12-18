@@ -453,11 +453,17 @@ func (s *Store) WriteFunc(ctx context.Context, apply ApplyFunc, who *auth.Identi
 		if err := s.reload(); err != nil {
 			return nil, err
 		}
-		res, err := apply(s.cur.Load().Config)
+		// Nothing is written before the files it would write are known not to be
+		// in the infra directory (no commit exists to refuse them without Git).
+		cfg := s.cur.Load().Config
+		if err := s.checkReserved(cfg); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInfraPath, err)
+		}
+		res, err := apply(cfg)
 		if err != nil {
 			return nil, err
 		}
-		// There is no commit to refuse without Git; the write is reported as the failure it is.
+		// A file the change reports there after all is reported as the failure it is.
 		for _, f := range res.Files {
 			if ReservedPath(f, s.repo.Reserved...) {
 				return nil, fmt.Errorf("%w: %s", ErrInfraPath, f)

@@ -110,7 +110,7 @@ func optionAllowed(sub, opt string) bool {
 // refuseDestructive is a last line of defence in the real runner. A push must
 // be exactly what pushArgs builds, only the subcommands of allowedOptions may
 // run, and each may only use its own options.
-func refuseDestructive(args []string) error {
+func refuseDestructive(args []string, reserved ...string) error {
 	sub, rest := subcommand(args)
 	if _, ok := allowedOptions[sub]; !ok {
 		return fmt.Errorf("%w: git %s (only -C, -c <known key>, --no-pager may precede the subcommand; subcommands: see allowedOptions)", errDestructive, sub)
@@ -134,7 +134,7 @@ func refuseDestructive(args []string) error {
 			return fmt.Errorf("%w: ls-tree %s", errDestructive, strings.Join(rest, " "))
 		}
 		for _, p := range rest[3:] {
-			if _, err := safeHistPath(p); (err != nil && !plainStatePath(p)) || strings.HasPrefix(p, "-") || strings.HasPrefix(p, ":") {
+			if _, err := safeHistPath(p, reserved...); (err != nil && !plainStatePath(p)) || strings.HasPrefix(p, "-") || strings.HasPrefix(p, ":") {
 				return fmt.Errorf("%w: ls-tree path %q", errDestructive, p)
 			}
 		}
@@ -177,7 +177,7 @@ func refuseEnv(env []string) error {
 	for _, kv := range env {
 		name, val, _ := strings.Cut(kv, "=")
 		switch {
-		case name == "GIT_SSH_COMMAND", name == "GIT_CONFIG_COUNT",
+		case name == "GIT_SSH_COMMAND", name == "GIT_CONFIG_COUNT", name == "GIT_LITERAL_PATHSPECS",
 			name == "GIT_AUTHOR_NAME", name == "GIT_AUTHOR_EMAIL", name == "GIT_COMMITTER_NAME", name == "GIT_COMMITTER_EMAIL":
 		case envKeyRe.MatchString(name):
 			if strings.HasPrefix(name, "GIT_CONFIG_KEY_") {

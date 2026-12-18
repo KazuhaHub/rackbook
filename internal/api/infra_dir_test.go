@@ -257,6 +257,13 @@ func TestInfraDirBehindComparesTheInfraTree(t *testing.T) {
 	if behind() {
 		t.Fatal("a record edit after the applied commit makes the host behind")
 	}
+	// a commit the clone does not have is behind, and says it is unknown
+	writeStatus("0123456789abcdef0123456789abcdef01234567")
+	code, hosts, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": infraU})
+	if h := arr(t, hosts["hosts"])[0].(map[string]any); code != 200 || h["behind"] != true || h["commitUnknown"] != true {
+		t.Fatalf("%d %v", code, h)
+	}
+	writeStatus(sh(t, e.bare, "rev-parse", "main"))
 	// the single-host page agrees
 	code, out, _ := e.do(t, "GET", "/api/infra/hosts/alpha", nil, map[string]string{"X-User": infraU})
 	if code != http.StatusOK || out["behind"] != false {

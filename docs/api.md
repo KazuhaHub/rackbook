@@ -819,8 +819,8 @@ and the last successful and failed refresh.
 
 | Request | Answer |
 |---|---|
-| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind}]}`. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` |
-| `GET /api/infra/hosts/{name}` | `{repo, hub, host: {name, groups, hasVars, vars?, features: [{name, enabled, settings?}], hidden}, report?, behind}`. `vars` is the host_vars file as YAML with secret-looking values replaced by `(hidden)` (`hidden` counts them). `404` for a name that is not in the inventory |
+| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind, commitUnknown?}]}`. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` (with `--infra-dir`: when its `infra/` tree differs from the tip's; `commitUnknown` is then true when the applied commit is not in the clone at all) |
+| `GET /api/infra/hosts/{name}` | `{repo, hub, host: {name, groups, hasVars, vars?, features: [{name, enabled, settings?}], hidden}, report?, behind, commitUnknown?}`. `vars` is the host_vars file as YAML with secret-looking values replaced by `(hidden)` (`hidden` counts them). `404` for a name that is not in the inventory |
 | `GET /api/infra/certs` | `{hub, certs: [{name, owner, notAfter?, failing, lastError?}]}` |
 | `GET /api/infra/iplists` | `{hub, lists: [{name, version?, entries, warnings}]}` |
 | `GET /api/infra/commits` | `{repo, canRevert, commits: [{hash, author, time, subject, files, revertible, reason?, later?}]}`: the last 50, newest first. `reason` (when not revertible): `merge`, `root`, `not_editable`, `later_commits` (`later` lists them), `empty`, `not_on_branch` |

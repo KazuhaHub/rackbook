@@ -201,21 +201,30 @@ func (r *Repo) Run(ctx context.Context) {
 func (r *Repo) Shared() bool { return r.o.Shared != nil }
 
 // BehindTree reports whether the infra files at the commit a host applied
-// differ from those at the tip of the clone. Commit IDs would make every host
-// look behind after any record edit of the data repository: this compares the
-// tree of the infra directory instead. A commit the clone does not have (or an
-// abbreviation that is not unique) counts as behind, because nothing proves it
-// holds what the tip holds. Without a tip it is false.
-func (r *Repo) BehindTree(ctx context.Context, applied string) bool {
-	tip, err := r.mirror.TreeID(ctx, "HEAD")
+// differ from those at the tip the clone follows (origin/<branch>; HEAD when
+// nothing was fetched yet). Commit IDs would make every host look behind after
+// any record edit of the data repository: this compares the tree of the infra
+// directory instead. A commit the clone does not have (or an abbreviation that
+// is not unique) counts as behind, because nothing proves it holds what the tip
+// holds, and unknown says that is the reason: it may be a commit of another
+// repository (a host that applied before the move) rather than an old one.
+// Without a tip both are false.
+func (r *Repo) BehindTree(ctx context.Context, applied string) (behind, unknown bool) {
+	tip, err := r.mirror.TrackedTreeID(ctx)
+	if err == nil && tip == "" {
+		tip, err = r.mirror.TreeID(ctx, "HEAD")
+	}
 	if err != nil || tip == "" {
-		return false
+		return false, false
 	}
 	if !gitstore.ValidRev(applied) {
-		return true
+		return true, true
 	}
 	got, err := r.mirror.TreeID(ctx, applied)
-	return err != nil || got != tip
+	if err != nil || got == "" {
+		return true, true
+	}
+	return got != tip, false
 }
 
 // Commits returns the newest n commits of the branch.

@@ -25,10 +25,10 @@ var (
 // safeHistPath cleans rel (config-relative) for reading at a commit and refuses
 // anything that is not a plain relative path inside the data directory, or that
 // is in .git/, .rackbook/ or the infra directory.
-func safeHistPath(rel string) (string, error) {
+func safeHistPath(rel string, reserved ...string) (string, error) {
 	p := path.Clean(filepath.ToSlash(rel))
 	if rel == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") ||
-		strings.ContainsAny(p, "\x00\n\r") || config.IsStatePath(p) || config.IsInfraPath(p) || p == ".git" || strings.HasPrefix(p, ".git/") {
+		strings.ContainsAny(p, "\x00\n\r") || config.IsStatePath(p) || config.IsInfraPath(p) || ReservedPath(p, reserved...) || p == ".git" || strings.HasPrefix(p, ".git/") {
 		return "", fmt.Errorf("refusing to read %q at a commit", rel)
 	}
 	return p, nil
@@ -90,7 +90,7 @@ func (r *Repo) lsTree(ctx context.Context, commit string, files ...string) (map[
 		if f == "" {
 			continue
 		}
-		p, err := safeHistPath(f)
+		p, err := safeHistPath(f, r.Reserved...)
 		if err != nil {
 			continue // a path that cannot be read is a file the commit does not have
 		}

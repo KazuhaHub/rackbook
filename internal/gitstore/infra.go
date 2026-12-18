@@ -54,17 +54,10 @@ func (s *Store) notePull(err error) {
 	s.pullAt, s.pullErr = time.Now(), ""
 }
 
-// checkReserved refuses a config that names a data or schema file inside the
+// checkReserved refuses a config that names a file or directory inside the
 // infra directory (the literal one is also refused when the config loads).
 func (s *Store) checkReserved(cfg *config.Config) error {
-	for _, c := range cfg.Collections {
-		for _, p := range []string{c.File, c.Schema} {
-			if ReservedPath(p, s.repo.Reserved...) {
-				return fmt.Errorf("collection %q: %s is in the infra directory, which is written only by the infra editors", c.Name, p)
-			}
-		}
-	}
-	return nil
+	return cfg.ReserveDirs(s.repo.Reserved...)
 }
 
 // InfraChange is what an infra edit did to the work tree.

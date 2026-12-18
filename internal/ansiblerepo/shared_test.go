@@ -291,6 +291,9 @@ func TestSharedWritesPauseWhenTheConfigurationDoesNotLoad(t *testing.T) {
 	if !errors.Is(err, gitstore.ErrConfig) || git(t, f.bare, "rev-parse", "main") != before {
 		t.Fatalf("%v", err)
 	}
+	if got := f.audit.outcomes(); len(got) == 0 || got[len(got)-1] != "paused" {
+		t.Fatalf("audited as %v", got)
+	}
 }
 
 func TestSharedRevertRestoresTheFilesOfAnInfraCommit(t *testing.T) {
@@ -326,7 +329,8 @@ func TestSharedBehindComparesTheInfraTreeNotCommitIDs(t *testing.T) {
 	ctx := context.Background()
 	f := newSharedFix(t, false)
 	applied := git(t, f.server, "rev-parse", "HEAD")
-	if f.repo.BehindTree(ctx, applied) {
+	behindOf := func(a string) bool { b, _ := f.repo.BehindTree(ctx, a); return b }
+	if behindOf(applied) {
 		t.Fatal("behind at the tip")
 	}
 	// record edits move the tip, not the infra tree
@@ -336,26 +340,30 @@ func TestSharedBehindComparesTheInfraTreeNotCommitIDs(t *testing.T) {
 	if f.store.HeadCommit(ctx) == applied {
 		t.Fatal("the tip did not move")
 	}
-	if f.repo.BehindTree(ctx, applied) || f.repo.BehindTree(ctx, applied[:7]) {
+	if behindOf(applied) || behindOf(applied[:7]) {
 		t.Fatal("a record edit makes the host look behind")
 	}
 	// an infra edit does
 	f.push(t, "infra", map[string]string{"infra/inventory/host_vars/b.yml": "ip: 100.64.0.9\n"})
 	f.pull(t)
-	if !f.repo.BehindTree(ctx, applied) {
+	if !behindOf(applied) {
 		t.Fatal("an infra edit does not make the host behind")
 	}
 	// and the host that applied the newest tree is not behind, whatever came after
 	newest := git(t, f.server, "rev-parse", "HEAD")
 	f.push(t, "records 3", map[string]string{"notes.txt": "m\n"})
 	f.pull(t)
-	if f.repo.BehindTree(ctx, newest) {
+	if behindOf(newest) {
 		t.Fatal("a record edit after the applied commit makes the host behind")
 	}
 	// what cannot be shown equal is behind: an unknown commit, one that is not a hash, a short one
 	for _, a := range []string{"0123456789abcdef0123456789abcdef01234567", "nothex", "abc", ""} {
-		if !f.repo.BehindTree(ctx, a) {
-			t.Errorf("%q is not behind", a)
+		if b, unknown := f.repo.BehindTree(ctx, a); !b || !unknown {
+			t.Errorf("%q: behind %v, unknown %v", a, b, unknown)
 		}
+	}
+	// a known commit with another infra tree is behind, and not unknown
+	if b, unknown := f.repo.BehindTree(ctx, applied); !b || unknown {
+		t.Errorf("an old commit: behind %v, unknown %v", b, unknown)
 	}
 }

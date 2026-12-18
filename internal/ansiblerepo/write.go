@@ -343,6 +343,10 @@ func (r *Repo) runShared(ctx context.Context, who *auth.Identity, scope, action 
 	case errors.Is(err, gitstore.ErrRemoteBusy):
 		r.record(who, nil, scope, action, "busy", nil, nil)
 		return nil, ErrBusy
+	case errors.Is(err, gitstore.ErrConfig):
+		// writes are paused while rackbook.yml does not load: nothing was tried, so not a push failure
+		r.record(who, nil, scope, action, "paused", nil, nil)
+		return nil, err
 	}
 	r.record(who, nil, scope, action, "push_failed", nil, nil)
 	return nil, fmt.Errorf("committing to the data repository: %w", err)
