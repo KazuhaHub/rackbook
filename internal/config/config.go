@@ -616,8 +616,8 @@ const maxMCPName = 100
 const defaultMCPName = "Rackbook MCP"
 
 // checkMCPName trims a display name and rejects an empty one, one over
-// maxMCPName characters, and one with control, format (zero-width, bidi
-// override) or line and paragraph separator characters.
+// maxMCPName characters, and one with control, format (zero-width space, bidi
+// override; ZWNJ and ZWJ are allowed) or line and paragraph separator characters.
 func checkMCPName(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -627,6 +627,10 @@ func checkMCPName(s string) (string, error) {
 		return "", fmt.Errorf("must not exceed %d characters", maxMCPName)
 	}
 	for _, r := range s {
+		// ZWNJ and ZWJ are format characters that Persian spelling, Indic scripts and emoji sequences need
+		if r == '‌' || r == '‍' {
+			continue
+		}
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return "", errors.New("must not contain control, invisible or line-separator characters")
 		}
