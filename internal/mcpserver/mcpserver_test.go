@@ -31,20 +31,20 @@ func connect(t *testing.T) *mcp.ClientSession {
 }
 
 func TestServerTitle(t *testing.T) {
+	t.Parallel()
 	l := ledger.Load(testutil.LoadConfig(t, testutil.CopyExample(t)), nil)
 	srv := NewWithOptions(Options{Source: func() *ledger.Ledger { return l }, Version: "test", Title: "Kazuha Hub RackBook MCP"})
-	ct, st := mcp.NewInMemoryTransports()
-	ctx := context.Background()
-	if _, err := srv.Connect(ctx, st, nil); err != nil {
-		t.Fatal(err)
-	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(ctx, ct, nil)
+	ts := httptest.NewServer(Handler(srv, false))
+	defer ts.Close()
+	// Over HTTP, as a connector reaches it: the initialize result carries the title.
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: ts.URL}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	if si := cs.InitializeResult().ServerInfo; si.Name != "rackbook" || si.Title != "Kazuha Hub RackBook MCP" {
-		t.Fatalf("serverInfo %+v", si)
+	res := cs.InitializeResult()
+	if res == nil || res.ServerInfo == nil || res.ServerInfo.Name != "rackbook" || res.ServerInfo.Title != "Kazuha Hub RackBook MCP" {
+		t.Fatalf("initialize result %+v", res)
 	}
 }
 

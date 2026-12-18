@@ -362,9 +362,9 @@ type AuthMCP struct {
 	// Resource is the public URL of /mcp, the OAuth protected resource
 	// (RFC 9728). Required with trusted_issuers.
 	Resource string `yaml:"resource"`
-	// Name is the name MCP clients show for this server (the MCP server title
+	// Name is the name offered to MCP clients (the MCP server title
 	// and resource_name in the protected resource metadata). Optional; the
-	// default is the site title plus " MCP", or "Rackbook MCP" without a title.
+	// default is branding.name plus " MCP", or "Rackbook MCP" (never the title).
 	Name string `yaml:"name"`
 	// TrustedIssuers are the authorization servers (MCPHub) whose RFC 9068
 	// access tokens /mcp accepts.
@@ -609,26 +609,59 @@ func ValidURL(raw string, allowQuery bool) error {
 
 var aliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
-// maxMCPName is the longest auth.mcp.name, in characters.
+// maxMCPName is the longest MCP display name, in characters.
 const maxMCPName = 100
 
-// MCPDisplayName is the name MCP clients show for this server: auth.mcp.name,
-// else the site title plus " MCP", else "Rackbook MCP".
+// defaultMCPName is the display name when nothing better is configured.
+const defaultMCPName = "Rackbook MCP"
+
+// checkMCPName trims a display name and rejects an empty one, one over
+// maxMCPName characters, and one with control, format (zero-width, bidi
+// override) or line and paragraph separator characters.
+func checkMCPName(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", errors.New("must not be empty")
+	}
+	if utf8.RuneCountInString(s) > maxMCPName {
+		return "", fmt.Errorf("must not exceed %d characters", maxMCPName)
+	}
+	for _, r := range s {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return "", errors.New("must not contain control, invisible or line-separator characters")
+		}
+	}
+	return s, nil
+}
+
+// MCPDisplayName is the name offered to MCP clients: auth.mcp.name, else
+// branding.name plus " MCP" (the name the sign-in page shows), else
+// "Rackbook MCP". The site title is never used by default, because this name is
+// published before login. A default that is not a valid name falls back to
+// "Rackbook MCP".
 func (c *Config) MCPDisplayName() string {
-	if n := strings.TrimSpace(c.Auth.MCP.Name); n != "" {
-		return n
+	if c == nil {
+		return defaultMCPName
 	}
-	if t := strings.TrimSpace(c.Title); t != "" {
-		return t + " MCP"
+	if strings.TrimSpace(c.Auth.MCP.Name) != "" {
+		if n, err := checkMCPName(c.Auth.MCP.Name); err == nil {
+			return n
+		}
+		return defaultMCPName
 	}
-	return "Rackbook MCP"
+	if strings.TrimSpace(c.Branding.Name) != "" {
+		if n, err := checkMCPName(c.Branding.Name + " MCP"); err == nil {
+			return n
+		}
+	}
+	return defaultMCPName
 }
 
 func (m AuthMCP) validate() error {
-	if n := strings.TrimSpace(m.Name); utf8.RuneCountInString(n) > maxMCPName {
-		return fmt.Errorf("auth.mcp.name must not exceed %d characters", maxMCPName)
-	} else if strings.IndexFunc(n, unicode.IsControl) >= 0 {
-		return errors.New("auth.mcp.name must not contain control characters")
+	if m.Name != "" {
+		if _, err := checkMCPName(m.Name); err != nil {
+			return fmt.Errorf("auth.mcp.name %w", err)
+		}
 	}
 	if m.Resource != "" {
 		if err := ValidURL(m.Resource, false); err != nil {

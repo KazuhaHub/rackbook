@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kazuhahub/rackbook/internal/auth/oauth/oauthtest"
+	"github.com/kazuhahub/rackbook/internal/config"
 )
 
 func TestProtectedResourceMetadataAndChallenges(t *testing.T) {
@@ -20,13 +21,30 @@ func TestProtectedResourceMetadataAndChallenges(t *testing.T) {
 			t.Fatalf("%s: %d %v", p, code, m)
 		}
 	}
-	// resource_name defaults to the site title plus " MCP"; auth.mcp.name overrides it.
-	if _, m, _ := h.do("GET", "/.well-known/oauth-protected-resource", "", nil); !strings.HasSuffix(m["resource_name"].(string), " MCP") {
-		t.Fatalf("default resource_name: %v", m)
+	// resource_name is "Rackbook MCP" by default (the example has a title but no
+	// branding, and the title must not leak), and auth.mcp.name overrides it.
+	name := func(h *harness, p string) string {
+		t.Helper()
+		_, m, _ := h.do("GET", p, "", nil)
+		n, ok := m["resource_name"].(string)
+		if !ok {
+			t.Fatalf("no resource_name: %v", m)
+		}
+		return n
+	}
+	if n := name(h, "/.well-known/oauth-protected-resource"); n != "Rackbook MCP" {
+		t.Fatalf("default resource_name %q", n)
 	}
 	hn := newHarness(t, hopts{mcpYAML: "    name: Kazuha Hub RackBook MCP\n"})
-	if _, m, _ := hn.do("GET", "/.well-known/oauth-protected-resource/mcp", "", nil); m["resource_name"] != "Kazuha Hub RackBook MCP" {
-		t.Fatalf("resource_name: %v", m)
+	if n := name(hn, "/.well-known/oauth-protected-resource/mcp"); n != "Kazuha Hub RackBook MCP" {
+		t.Fatalf("resource_name %q", n)
+	}
+	// A reload changes it without a restart.
+	cfg := *h.store.Config()
+	cfg.Branding.Name = "Kazuha Hub"
+	h.resource.Config = func() *config.Config { return &cfg }
+	if n := name(h, "/.well-known/oauth-protected-resource"); n != "Kazuha Hub MCP" {
+		t.Fatalf("after reload %q", n)
 	}
 	// A bad token on /mcp: 401 with the resource metadata in the challenge.
 	code, m, hdr := h.do("POST", "/mcp", "garbage", map[string]any{})

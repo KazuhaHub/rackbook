@@ -1,36 +1,57 @@
 package config
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestMCPName(t *testing.T) {
-	mk := func(title, name string) (*Config, error) {
-		y := "collections:\n  a: {file: a.yml, schema: a.json}\n"
-		if title != "" {
-			y = "title: " + title + "\n" + y
+	parse := func(extra string) *Config {
+		t.Helper()
+		cfg, err := Parse([]byte("title: Secret Site Title\ncollections:\n  a: {file: a.yml, schema: a.json}\n"+extra), "/x/rackbook.yml")
+		if err != nil {
+			t.Fatal(err)
 		}
-		return Parse([]byte(y+"auth:\n  mcp:\n    name: "+name+"\n"), "/x/rackbook.yml")
+		return cfg
 	}
-	for name, c := range map[string]struct{ title, name, want string }{
-		"set":        {"Hub", `"  Kazuha Hub RackBook MCP "`, "Kazuha Hub RackBook MCP"},
-		"from title": {"Hub", `""`, "Hub MCP"},
-		"no title":   {"", `""`, "Rackbook MCP"},
-		"100 chars":  {"Hub", `"` + strings.Repeat("x", 100) + `"`, strings.Repeat("x", 100)},
+	for name, c := range map[string]struct{ yaml, want string }{
+		"explicit, trimmed": {"auth:\n  mcp:\n    name: \"  Kazuha Hub RackBook MCP \"\n", "Kazuha Hub RackBook MCP"},
+		"explicit title":    {"auth:\n  mcp:\n    name: Secret Site Title\n", "Secret Site Title"},
+		"from branding":     {"branding:\n  name: Kazuha Hub\n", "Kazuha Hub MCP"},
+		"title alone":       {"", "Rackbook MCP"},
+		"100 multibyte":     {"auth:\n  mcp:\n    name: \"" + strings.Repeat("网", 100) + "\"\n", strings.Repeat("网", 100)},
 	} {
-		cfg, err := mk(c.title, c.name)
-		if err != nil || cfg.MCPDisplayName() != c.want {
-			t.Errorf("%s: %q, %v", name, cfg.MCPDisplayName(), err)
+		if got := parse(c.yaml).MCPDisplayName(); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+	if got := (*Config)(nil).MCPDisplayName(); got != "Rackbook MCP" {
+		t.Errorf("nil config: %q", got)
+	}
+	// A default that is not a valid name falls back instead of refusing the config.
+	cfg := parse("")
+	cfg.Branding.Name = "bad\u202ename"
+	if got := cfg.MCPDisplayName(); got != "Rackbook MCP" {
+		t.Errorf("bad branding: %q", got)
+	}
+	cfg.Branding.Name = strings.Repeat("网", 98) // 98 + " MCP" = 102 runes
+	if got := cfg.MCPDisplayName(); got != "Rackbook MCP" {
+		t.Errorf("long branding: %q", got)
 	}
 	for name, c := range map[string]struct{ name, want string }{
-		"too long":     {`"` + strings.Repeat("x", 101) + `"`, "100 characters"},
-		"control char": {`"a\tb"`, "control characters"},
-		"newline":      {`"a\nb"`, "control characters"},
+		"too long":   {strings.Repeat("网", 101), "100 characters"},
+		"tab":        {"a\tb", "control"},
+		"newline":    {"a\nb", "control"},
+		"whitespace": {"   ", "empty"},
+		"bidi":       {"a\u202eb", "invisible"},
+		"zero width": {"a\u200bb", "invisible"},
+		"line sep":   {"a\u2028b", "invisible"},
+		"paragraph":  {"a\u2029b", "invisible"},
 	} {
-		if _, err := mk("Hub", c.name); err == nil || !strings.Contains(err.Error(), c.want) {
+		_, err := Parse([]byte("collections:\n  a: {file: a.yml, schema: a.json}\nauth:\n  mcp:\n    name: "+strconv.Quote(c.name)+"\n"), "/x/rackbook.yml")
+		if err == nil || !strings.Contains(err.Error(), "auth.mcp.name") || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

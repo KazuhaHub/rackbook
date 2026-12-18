@@ -17,8 +17,9 @@ listed below. Design decisions: `design-v0.2.md`, decisions 7-12 and round 7.
 auth:
   mcp:
     resource: https://ledger.example.com/mcp     # the public URL of /mcp (required)
-    name: Kazuha Hub RackBook MCP                # optional: the name MCP clients show (default: title + " MCP");
-                                                 # resource_name follows a reload, the server title needs a restart
+    name: Kazuha Hub RackBook MCP                # optional: offered as serverInfo.title and resource_name
+                                                 # (default: branding.name + " MCP", else "Rackbook MCP"); the
+                                                 # metadata is cached up to 5 min after a reload, the title needs a restart
     builtin_issuer:
       enabled: true
       # Everything below is optional; these are the defaults.
