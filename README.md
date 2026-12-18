@@ -366,6 +366,7 @@ auth:
     viewer: ["mcphub:*"]
   mcp:
     resource: https://ledger.example.com/mcp      # the public URL of /mcp
+    name: Kazuha Hub RackBook MCP                 # optional: the name MCP clients show (see below)
     trusted_issuers:
       - issuer: https://mcp.example.com            # MCPHub
         kind: mcphub                               # alias defaults to "mcphub"
@@ -426,7 +427,15 @@ without the write scope the write tools are refused; viewers never write.
 a valid token that grants no role gets `403` with `error="insufficient_scope"`.
 The metadata (`/.well-known/oauth-protected-resource`, also under `/mcp`
 as RFC 9728 asks) lists the resource, the issuers, the scopes and
-`bearer_methods_supported: ["header"]`.
+`bearer_methods_supported: ["header"]` and `resource_name`.
+
+`auth.mcp.name` (optional, at most 100 characters, no control characters) is the
+name MCP clients such as Claude's custom connectors or ChatGPT show for this
+server. It is `resource_name` in that metadata and the title of the MCP server
+(`serverInfo.title`; the machine name stays `rackbook`). Without it the name is
+the site `title` plus " MCP", or "Rackbook MCP" when there is no title. The
+metadata follows a config reload; the server title is read at start, so
+restart after changing it.
 
 #### MCPHub
 
@@ -2492,6 +2501,10 @@ Authentik、Google 等）。在 IdP 注册应用，重定向地址为 `<base-url
 （不能由用户自行修改），否则改用 `identity: subject`。服务器用带写权限的 deploy key 克隆数据仓库，
 前面放反向代理或 Cloudflare 终结 TLS，并用 `--trusted-proxy` 指明代理地址；compose 示例见上文 “Deployment”。
 `/mcp` 与 `/.well-known/oauth-protected-resource*` 使用各自的 Bearer 令牌，不需要在前面加登录。
+
+`auth.mcp.name`（可选，最多 100 个字符，不含控制字符）是 MCP 客户端（Claude 自定义连接器、ChatGPT 等）显示的服务器名称，
+对应受保护资源元数据里的 `resource_name` 和 MCP 服务器标题（`serverInfo.title`，机器名仍是 `rackbook`）；
+不填则为站点 `title` 加 " MCP"，没有 `title` 时为 "Rackbook MCP"。元数据随配置重载生效，服务器标题只在启动时读取，改后需重启。
 
 没有 MCPHub、Entra、Keycloak 时，Rackbook 可以自己当授权服务器（`auth.mcp.builtin_issuer`，v0.6.0）：
 符合 MCP 授权规范（OAuth 2.1，PKCE S256，`resource` 绑定，客户端元数据文档或动态注册，刷新令牌每次轮换）。

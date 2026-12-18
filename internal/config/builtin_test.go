@@ -6,6 +6,36 @@ import (
 	"time"
 )
 
+func TestMCPName(t *testing.T) {
+	mk := func(title, name string) (*Config, error) {
+		y := "collections:\n  a: {file: a.yml, schema: a.json}\n"
+		if title != "" {
+			y = "title: " + title + "\n" + y
+		}
+		return Parse([]byte(y+"auth:\n  mcp:\n    name: "+name+"\n"), "/x/rackbook.yml")
+	}
+	for name, c := range map[string]struct{ title, name, want string }{
+		"set":        {"Hub", `"  Kazuha Hub RackBook MCP "`, "Kazuha Hub RackBook MCP"},
+		"from title": {"Hub", `""`, "Hub MCP"},
+		"no title":   {"", `""`, "Rackbook MCP"},
+		"100 chars":  {"Hub", `"` + strings.Repeat("x", 100) + `"`, strings.Repeat("x", 100)},
+	} {
+		cfg, err := mk(c.title, c.name)
+		if err != nil || cfg.MCPDisplayName() != c.want {
+			t.Errorf("%s: %q, %v", name, cfg.MCPDisplayName(), err)
+		}
+	}
+	for name, c := range map[string]struct{ name, want string }{
+		"too long":     {`"` + strings.Repeat("x", 101) + `"`, "100 characters"},
+		"control char": {`"a\tb"`, "control characters"},
+		"newline":      {`"a\nb"`, "control characters"},
+	} {
+		if _, err := mk("Hub", c.name); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestBuiltinIssuerConfig(t *testing.T) {
 	base := "title: t\ncollections:\n  a: {file: a.yml, schema: a.json}\nauth:\n  mcp:\n"
 	for name, c := range map[string]struct{ yaml, want string }{

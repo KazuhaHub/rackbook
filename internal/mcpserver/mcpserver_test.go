@@ -30,6 +30,24 @@ func connect(t *testing.T) *mcp.ClientSession {
 	return cs
 }
 
+func TestServerTitle(t *testing.T) {
+	l := ledger.Load(testutil.LoadConfig(t, testutil.CopyExample(t)), nil)
+	srv := NewWithOptions(Options{Source: func() *ledger.Ledger { return l }, Version: "test", Title: "Kazuha Hub RackBook MCP"})
+	ct, st := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	if _, err := srv.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if si := cs.InitializeResult().ServerInfo; si.Name != "rackbook" || si.Title != "Kazuha Hub RackBook MCP" {
+		t.Fatalf("serverInfo %+v", si)
+	}
+}
+
 func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {
 	t.Helper()
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})

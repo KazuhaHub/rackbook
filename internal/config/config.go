@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -360,6 +362,10 @@ type AuthMCP struct {
 	// Resource is the public URL of /mcp, the OAuth protected resource
 	// (RFC 9728). Required with trusted_issuers.
 	Resource string `yaml:"resource"`
+	// Name is the name MCP clients show for this server (the MCP server title
+	// and resource_name in the protected resource metadata). Optional; the
+	// default is the site title plus " MCP", or "Rackbook MCP" without a title.
+	Name string `yaml:"name"`
 	// TrustedIssuers are the authorization servers (MCPHub) whose RFC 9068
 	// access tokens /mcp accepts.
 	TrustedIssuers []TrustedIssuer `yaml:"trusted_issuers"`
@@ -603,7 +609,27 @@ func ValidURL(raw string, allowQuery bool) error {
 
 var aliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
+// maxMCPName is the longest auth.mcp.name, in characters.
+const maxMCPName = 100
+
+// MCPDisplayName is the name MCP clients show for this server: auth.mcp.name,
+// else the site title plus " MCP", else "Rackbook MCP".
+func (c *Config) MCPDisplayName() string {
+	if n := strings.TrimSpace(c.Auth.MCP.Name); n != "" {
+		return n
+	}
+	if t := strings.TrimSpace(c.Title); t != "" {
+		return t + " MCP"
+	}
+	return "Rackbook MCP"
+}
+
 func (m AuthMCP) validate() error {
+	if n := strings.TrimSpace(m.Name); utf8.RuneCountInString(n) > maxMCPName {
+		return fmt.Errorf("auth.mcp.name must not exceed %d characters", maxMCPName)
+	} else if strings.IndexFunc(n, unicode.IsControl) >= 0 {
+		return errors.New("auth.mcp.name must not contain control characters")
+	}
 	if m.Resource != "" {
 		if err := ValidURL(m.Resource, false); err != nil {
 			return fmt.Errorf("auth.mcp.resource: %w", err)

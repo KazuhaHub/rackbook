@@ -20,6 +20,14 @@ func TestProtectedResourceMetadataAndChallenges(t *testing.T) {
 			t.Fatalf("%s: %d %v", p, code, m)
 		}
 	}
+	// resource_name defaults to the site title plus " MCP"; auth.mcp.name overrides it.
+	if _, m, _ := h.do("GET", "/.well-known/oauth-protected-resource", "", nil); !strings.HasSuffix(m["resource_name"].(string), " MCP") {
+		t.Fatalf("default resource_name: %v", m)
+	}
+	hn := newHarness(t, hopts{mcpYAML: "    name: Kazuha Hub RackBook MCP\n"})
+	if _, m, _ := hn.do("GET", "/.well-known/oauth-protected-resource/mcp", "", nil); m["resource_name"] != "Kazuha Hub RackBook MCP" {
+		t.Fatalf("resource_name: %v", m)
+	}
 	// A bad token on /mcp: 401 with the resource metadata in the challenge.
 	code, m, hdr := h.do("POST", "/mcp", "garbage", map[string]any{})
 	if code != 401 || m["error"] != "invalid_token" || !strings.Contains(hdr.Get("WWW-Authenticate"), `resource_metadata="http://localhost:9999/.well-known/oauth-protected-resource"`) ||
