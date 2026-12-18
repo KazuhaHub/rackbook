@@ -90,7 +90,7 @@ func ValidInfraDir(dir string) (string, error) {
 	for _, seg := range strings.Split(p, "/") {
 		l := strings.ToLower(seg)
 		if l == ".git" || l == ".rackbook" || strings.HasPrefix(seg, "-") || strings.HasPrefix(seg, ":") {
-			return "", errors.New("must not be inside .git/ or .rackbook/ or start with - or :")
+			return "", errors.New("must not be inside .git/ or .rackbook/ or start with \"-\" or \":\" (it is a path, not an option)")
 		}
 	}
 	return p, nil
