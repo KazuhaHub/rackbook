@@ -181,6 +181,9 @@ func (a *Agent) verifySigstore(ctx context.Context, files bundle.Files) error {
 	if st, err := bundle.ParseStatement(files.Statement); err == nil {
 		s, ok := a.Cfg.sourceNamed(st.Repo)
 		if !ok {
+			if s, ok := a.Cfg.sourceFold(st.Repo); ok {
+				return rejectf("statement repo %q is not one of the trusted sources (%s): it matches %q only without regard to case, and names are compared exactly", st.Repo, a.Cfg.sourceNames(), s.Repo)
+			}
 			return rejectf("statement repo %q is not one of the trusted sources (%s)", st.Repo, a.Cfg.sourceNames())
 		}
 		src = s

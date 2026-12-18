@@ -72,12 +72,20 @@ func TestConfigSources(t *testing.T) {
 	if got := c.TrustedSources(); len(got) != 1 || got[0] != (Source{DefaultRepo, "1462297697"}) {
 		t.Fatalf("%+v", got)
 	}
+	// The single ID next to the list is ignored, with a warning, when it is one of the listed IDs.
+	c, err = load(base + owner + "INFRA_AGENT_SOURCES=a/b=1,c/d=2\nINFRA_AGENT_SIGSTORE_REPO_ID=2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.TrustedSources(); len(got) != 2 || len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "SIGSTORE_REPO_ID is ignored") {
+		t.Fatalf("%+v", c)
+	}
 	for name, c := range map[string]struct{ content, want string }{
-		"both settings":  {base + owner + "INFRA_AGENT_SOURCES=a/b=1\nINFRA_AGENT_SIGSTORE_REPO_ID=1\n", "both set"},
-		"bad list":       {base + owner + "INFRA_AGENT_SOURCES=a/b\n", "INFRA_AGENT_SOURCES"},
-		"duplicate":      {base + owner + "INFRA_AGENT_SOURCES=a/b=1,a/b=2\n", "listed twice"},
-		"neither":        {base + owner, "SIGSTORE_REPO_ID is required"},
-		"owner required": {base + "INFRA_AGENT_SOURCES=a/b=1\n", "SIGSTORE_OWNER_ID is required"},
+		"both settings, different ID": {base + owner + "INFRA_AGENT_SOURCES=a/b=1\nINFRA_AGENT_SIGSTORE_REPO_ID=2\n", "none of the repository IDs"},
+		"bad list":                    {base + owner + "INFRA_AGENT_SOURCES=a/b\n", "INFRA_AGENT_SOURCES"},
+		"duplicate":                   {base + owner + "INFRA_AGENT_SOURCES=a/b=1,a/b=2\n", "listed twice"},
+		"neither":                     {base + owner, "SIGSTORE_REPO_ID is required"},
+		"owner required":              {base + "INFRA_AGENT_SOURCES=a/b=1\n", "SIGSTORE_OWNER_ID is required"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(c.content)
@@ -152,7 +160,7 @@ func TestStatementAndCertificateMustBeTheSameSource(t *testing.T) {
 			w := agenttest.NewWorld(t)
 			a := sourcesAgent(t, w)
 			publishFrom(w, c.statement, c.cert, 1790000100)
-			if o := cycle(t, a); o.Result != ResultRejected {
+			if o := cycle(t, a); o.Result != ResultRejected || !strings.Contains(o.Message, "does not verify") {
 				t.Fatalf("%+v", o)
 			}
 			if st := mustState(t, w); st.Verified != nil {
@@ -167,7 +175,7 @@ func TestAnUnlistedSourceIsRejected(t *testing.T) {
 	a := sourcesAgent(t, w)
 	// A valid statement and certificate of a repository that is not on the list.
 	publishFrom(w, "Org/other", "Org/other", 1790000100)
-	if o := cycle(t, a); o.Result != ResultRejected {
+	if o := cycle(t, a); o.Result != ResultRejected || !strings.Contains(o.Message, "not one of the trusted sources") {
 		t.Fatalf("%+v", o)
 	}
 	stmt := "infra-bundle v1\nrepo Org/other\nref refs/heads/main\ncommit " + strings.Repeat("a", 40) + "\ntime 1\nsha256 " + strings.Repeat("0", 64) + "\nsize 1\n"
@@ -183,7 +191,7 @@ func TestTheDefaultRepositoryIsNotTrustedWhenAListIsSet(t *testing.T) {
 	w := agenttest.NewWorld(t)
 	a := sourcesAgent(t, w)
 	w.Publish(agenttest.Options{})
-	if o := cycle(t, a); o.Result != ResultRejected {
+	if o := cycle(t, a); o.Result != ResultRejected || !strings.Contains(o.Message, "not one of the trusted sources") {
 		t.Fatalf("%+v", o)
 	}
 }
@@ -196,7 +204,7 @@ func TestWithoutSourcesOneSourceIsTrusted(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	publishFrom(w, srcB, srcB, 1790000100)
-	if o := cycle(t, a); o.Result != ResultRejected {
+	if o := cycle(t, a); o.Result != ResultRejected || !strings.Contains(o.Message, "not one of the trusted sources") {
 		t.Fatalf("another repository: %+v", o)
 	}
 	w.Publish(agenttest.Options{Time: 1790000200})
@@ -228,5 +236,39 @@ func TestRealCIBundleWithSources(t *testing.T) {
 	var rj *RejectError
 	if !errors.As(err, &rj) || !strings.Contains(rj.Reason, "Identifier") {
 		t.Fatalf("wrong ID: %v", err)
+	}
+}
+
+// The right ID on the wrong name does not pass: the real bundle is KazuhaHub/infra's, and a source that carries its ID
+// under another name is not it.
+func TestRealCIBundleWithItsIDOnTheWrongName(t *testing.T) {
+	read := func(n string) []byte {
+		b, err := os.ReadFile(filepath.Join("..", "sigstorever", "testdata", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	files := bundle.Files{Statement: read("bundle"), Sigstore: read("bundle.sigstore.json")}
+	w := agenttest.NewWorld(t)
+	a, _ := newAgentURLs(t, w, ModeVerify, []string{agenttest.DeadURL(t)}, []string{testPin})
+	a.SigstoreRoot = nil
+	a.Cfg.SigstoreRepoID = ""
+	a.Cfg.Sources = []Source{{DefaultRepo, "1"}, {"Org/x", "1462297697"}}
+	_, err := a.verifyFiles(context.Background(), files)
+	var rj *RejectError
+	if !errors.As(err, &rj) || !strings.Contains(rj.Reason, "Identifier") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestACaseOnlyMismatchSaysSo(t *testing.T) {
+	w := agenttest.NewWorld(t)
+	a := sourcesAgent(t, w)
+	stmt := "infra-bundle v1\nrepo org/INFRA\nref refs/heads/main\ncommit " + strings.Repeat("a", 40) + "\ntime 1\nsha256 " + strings.Repeat("0", 64) + "\nsize 1\n"
+	_, err := a.verifyFiles(context.Background(), bundle.Files{Statement: []byte(stmt), Sigstore: []byte("{}")})
+	var rj *RejectError
+	if !errors.As(err, &rj) || !strings.Contains(rj.Reason, "without regard to case") {
+		t.Fatalf("%v", err)
 	}
 }

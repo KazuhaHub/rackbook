@@ -156,6 +156,16 @@ func (c Config) sourceNamed(repo string) (Source, bool) {
 	return Source{}, false
 }
 
+// sourceFold is the trusted source whose name equals repo apart from case.
+func (c Config) sourceFold(repo string) (Source, bool) {
+	for _, s := range c.TrustedSources() {
+		if strings.EqualFold(s.Repo, repo) {
+			return s, true
+		}
+	}
+	return Source{}, false
+}
+
 func (c Config) sourceNames() string {
 	var names []string
 	for _, s := range c.TrustedSources() {
@@ -284,15 +294,19 @@ func FromValues(vals map[string]string, environ func(string) (string, bool)) (Co
 		dst *string
 	}{{"SIGSTORE_REPO_ID", &c.SigstoreRepoID}, {"SIGSTORE_OWNER_ID", &c.SigstoreOwnerID}}
 	if v := get("SOURCES"); v != "" {
-		// The list carries the repository IDs, so the single ID next to it would be a second, possibly different, truth.
-		if get("SIGSTORE_REPO_ID") != "" {
-			return c, configErrorf("%sSOURCES and %sSIGSTORE_REPO_ID are both set: the list carries the repository IDs, remove %sSIGSTORE_REPO_ID", EnvPrefix, EnvPrefix, EnvPrefix)
-		}
 		srcs, err := ParseSources(v)
 		if err != nil {
 			return c, configErrorf("%sSOURCES: %v", EnvPrefix, err)
 		}
 		c.Sources = srcs
+		// A SIGSTORE_REPO_ID left from before is harmless when it is one of the listed IDs (an agent that stops on its
+		// own new agent.env could not fetch the bundle that fixes it); a different one is two truths, so an error.
+		if old := get("SIGSTORE_REPO_ID"); old != "" {
+			if !slices.ContainsFunc(srcs, func(s Source) bool { return s.RepoID == old }) {
+				return c, configErrorf("%sSIGSTORE_REPO_ID %s is none of the repository IDs in %sSOURCES: remove %sSIGSTORE_REPO_ID", EnvPrefix, old, EnvPrefix, EnvPrefix)
+			}
+			c.Warnings = append(c.Warnings, EnvPrefix+"SIGSTORE_REPO_ID is ignored because "+EnvPrefix+"SOURCES is set")
+		}
 		ids = ids[1:]
 	}
 	for _, k := range ids {
