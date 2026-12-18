@@ -12,11 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
 // CanWrite reports whether the mirror has a write credential.
-func (m *Mirror) CanWrite() bool { return m.WriteAuth != nil }
+func (m *Mirror) CanWrite() bool { return m.WriteAuth != nil && !m.Scoped }
 
 func (m *Mirror) writeRepo() *Repo {
 	return &Repo{Dir: m.Dir, Runner: m.Runner, IgnoreUserConfig: true, Auth: m.WriteAuth}
@@ -24,6 +25,9 @@ func (m *Mirror) writeRepo() *Repo {
 
 // FetchForWrite fetches origin with the write credential.
 func (m *Mirror) FetchForWrite(ctx context.Context) error {
+	if m.Scoped {
+		return ErrScoped
+	}
 	if !m.CanWrite() {
 		return errors.New("the repository has no write credential")
 	}
@@ -54,7 +58,35 @@ func (m *Mirror) BlobID(ctx context.Context, rev, path string) (string, error) {
 	if err := validRevOrHead(rev); err != nil {
 		return "", err
 	}
-	out, err := m.repo().git(ctx, "rev-parse", "--verify", "--quiet", rev+":"+path)
+	spec := rev + ":" + path
+	if m.Scoped {
+		spec = rev + ":./" + path // relative to the directory, not to the root of the clone
+	}
+	out, err := m.repo().git(ctx, "rev-parse", "--verify", "--quiet", spec)
+	if err != nil {
+		var ge *GitError
+		if errors.As(err, &ge) && ge.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", err
+	}
+	return out, nil
+}
+
+// TreeID is the object ID of the directory the mirror follows as it is in rev
+// (HEAD or a commit hash): the whole tree of a clone of its own, the directory's
+// subtree of a scoped one. It is "" when rev is no commit of the clone (an
+// unknown or ambiguous hash). Two commits with the same ID have the same files
+// in that directory, whatever else they changed.
+func (m *Mirror) TreeID(ctx context.Context, rev string) (string, error) {
+	if err := validRevOrHead(rev); err != nil {
+		return "", err
+	}
+	spec := rev + "^{tree}"
+	if m.Scoped {
+		spec = rev + ":./"
+	}
+	out, err := m.repo().git(ctx, "rev-parse", "--verify", "--quiet", spec)
 	if err != nil {
 		var ge *GitError
 		if errors.As(err, &ge) && ge.ExitCode() == 1 {
@@ -125,14 +157,23 @@ func (m *Mirror) Touched(ctx context.Context, commit string) ([]FileChange, erro
 	if !ValidRev(commit) {
 		return nil, fmt.Errorf("unusable commit %q", commit)
 	}
-	out, err := m.repo().runRaw(ctx, nil, "", "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--root", "--no-renames", commit)
+	args := []string{"diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--root", "--no-renames", commit}
+	prefix := ""
+	if m.Scoped {
+		var err error
+		if prefix, err = m.repo().git(ctx, "rev-parse", "--show-prefix"); err != nil {
+			return nil, err
+		}
+		args = append(args, "--", ".")
+	}
+	out, err := m.repo().runRaw(ctx, nil, "", args...)
 	if err != nil {
 		return nil, err
 	}
 	f := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
 	var res []FileChange
 	for i := 0; i+1 < len(f); i += 2 {
-		res = append(res, FileChange{Status: f[i], Path: f[i+1]})
+		res = append(res, FileChange{Status: f[i], Path: strings.TrimPrefix(f[i+1], prefix)})
 	}
 	return res, nil
 }
@@ -175,6 +216,9 @@ func safeRel(p string) error {
 // those paths and returns the new commit. It does not push. The clone must be at
 // the branch tip with a clean work tree.
 func (m *Mirror) CommitChanges(ctx context.Context, files map[string][]byte, message string, author, committer Identity) (string, error) {
+	if m.Scoped {
+		return "", ErrScoped
+	}
 	if !m.CanWrite() {
 		return "", errors.New("the repository has no write credential")
 	}
@@ -182,37 +226,49 @@ func (m *Mirror) CommitChanges(ctx context.Context, files map[string][]byte, mes
 	if err != nil {
 		return "", err
 	}
-	root, err := filepath.EvalSymlinks(m.Dir)
+	paths, err := WriteFiles(m.Dir, files)
 	if err != nil {
 		return "", err
+	}
+	if _, err := r.commit(ctx, paths, message, author, committer); err != nil {
+		return "", err
+	}
+	return r.Head(ctx)
+}
+
+// WriteFiles writes the files (paths relative to dir, a nil value removes the
+// file) and returns their paths. A path must be a plain relative one, and none
+// of its existing parts may be a symbolic link.
+func WriteFiles(dir string, files map[string][]byte) ([]string, error) {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
 	}
 	var paths []string
 	for rel, content := range files {
 		if err := safeRel(rel); err != nil {
-			return "", err
+			return nil, err
 		}
 		p := filepath.Join(root, filepath.FromSlash(rel))
 		if err := noSymlinkOnTheWay(root, p); err != nil {
-			return "", err
+			return nil, err
 		}
 		if content == nil {
 			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-				return "", err
+				return nil, err
 			}
 		} else {
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				return "", err
+				return nil, err
 			}
 			if err := os.WriteFile(p, content, 0o644); err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 		paths = append(paths, rel)
 	}
-	if _, err := r.Commit(ctx, paths, message, author, committer); err != nil {
-		return "", err
-	}
-	return r.Head(ctx)
+	sort.Strings(paths)
+	return paths, nil
 }
 
 // noSymlinkOnTheWay refuses a path whose existing parts are symlinks.
@@ -241,6 +297,9 @@ func noSymlinkOnTheWay(root, p string) error {
 // PushCommits pushes HEAD to the branch (a fast-forward; the remote refuses it
 // when the branch moved).
 func (m *Mirror) PushCommits(ctx context.Context) error {
+	if m.Scoped {
+		return ErrScoped
+	}
 	if !m.CanWrite() {
 		return errors.New("the repository has no write credential")
 	}

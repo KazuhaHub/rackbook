@@ -798,9 +798,9 @@ area is decided in one place (`canSee` in `internal/api/activity.go`):
 An auditor never gets a success from any write route (`403`), and the only write open to every signed-in person is
 `PUT /api/account/preferences` (their own language).
 
-## Infra (`--infra-repo`)
+## Infra (`--infra-repo` or `--infra-dir`)
 
-Only with `--infra-repo` (README, *Infrastructure view and editors*); without it every path below is `404`.
+Only with `--infra-repo` or `--infra-dir` (README, *Infrastructure view and editors*); without it every path below is `404`.
 Each call needs a person listed in `--infra-admins`, or, for the read class below, in `--infra-auditors` (by exact identity, or through the one `group:<id>` or `app-role:<value>` entry either flag may also have: the group or app role must be among the values their OIDC session kept, and counts only until `--infra-claims-absolute` (1h to 24h, default 24h, a deploy flag) after the sign-in; an overage that dropped or cut it matches nobody; see README, *Infra administrators by one group or app role*), who signed in with the OIDC login **under the issuer and
 client ID pinned by `--infra-oidc-issuer` and `--infra-oidc-client-id`, with the identity claim and tenant of `--infra-oidc-identity-claim` and `--infra-oidc-tenant`**: any other caller, a token of the
 listed person included, gets `403 forbidden`. None is on `/mcp`. `/api/meta` tells such a person with

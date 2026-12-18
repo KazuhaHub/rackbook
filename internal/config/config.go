@@ -31,6 +31,11 @@ const FileName = "rackbook.yml"
 // collection, note or export source.
 const StateDir = ".rackbook"
 
+// InfraDir is the directory of the data repository that holds the hosts'
+// infrastructure (docs/design-infra-roles.md). It is never a ledger data file:
+// only the infra editors write there.
+const InfraDir = "infra"
+
 // Config is a parsed rackbook.yml.
 type Config struct {
 	Title       string `yaml:"title"`
@@ -778,6 +783,13 @@ func IsStatePath(rel string) bool {
 	return p == StateDir || strings.HasPrefix(p, StateDir+"/")
 }
 
+// IsInfraPath reports whether a config-relative path is InfraDir or inside it,
+// ignoring case.
+func IsInfraPath(rel string) bool {
+	p := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./"))
+	return p == InfraDir || strings.HasPrefix(p, InfraDir+"/")
+}
+
 // Collection returns the collection with the given name, or nil.
 func (c *Config) Collection(name string) *Collection {
 	for _, col := range c.Collections {
@@ -996,6 +1008,9 @@ func (c *Config) finish() error {
 			}
 			if IsStatePath(p) {
 				return fmt.Errorf("collection %q: %s is Rackbook's own state (.rackbook/), not a data file", col.Name, p)
+			}
+			if IsInfraPath(p) {
+				return fmt.Errorf("collection %q: %s is in %s/, which holds the hosts' infrastructure and is written only by the infra editors", col.Name, p, InfraDir)
 			}
 		}
 		if err := col.I18n.check("collections."+col.Name+".i18n", "title", "description", "group"); err != nil {

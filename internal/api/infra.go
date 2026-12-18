@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -155,7 +156,7 @@ func (s *server) hubSnapshot() (hubstatus.Snapshot, hubOut) {
 	return snap, out
 }
 
-// behind: the host's applied commit is not the commit the clone follows.
+// behind: the host's applied commit is not the commit the clone follows (without --infra-dir; see behindFunc).
 // A short hash counts only from seven characters, so "a" is not "any commit".
 func behind(applied, head string) bool {
 	if head == "" {
@@ -171,6 +172,28 @@ func behind(applied, head string) bool {
 // what the hosts applied.
 func behindMain(applied string, repo ansiblerepo.State) bool {
 	return repo.Error == "" && behind(applied, repo.Head)
+}
+
+// behindFunc says whether a host is behind, for the hosts of one request. With --infra-dir the commits a host
+// applied are commits of the data repository, which moves on with every record edit: they are compared by the
+// tree of the infra directory, not by commit ID, and each distinct commit is looked up once.
+func (s *server) behindFunc(ctx context.Context, state ansiblerepo.State) func(applied string) bool {
+	repo := s.o.Infra.Repo
+	if !repo.Shared() {
+		return func(applied string) bool { return behindMain(applied, state) }
+	}
+	memo := map[string]bool{}
+	return func(applied string) bool {
+		if state.Error != "" || state.Head == "" {
+			return false
+		}
+		v, ok := memo[applied]
+		if !ok {
+			v = repo.BehindTree(ctx, applied)
+			memo[applied] = v
+		}
+		return v
+	}
 }
 
 type infraHostOut struct {
@@ -190,6 +213,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := s.o.Infra.Repo.State()
+	behindHost := s.behindFunc(r.Context(), state)
 	snap, hub := s.hubSnapshot()
 	reports := map[string]*hubstatus.Report{}
 	if snap.Available() {
@@ -207,7 +231,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		if rep := reports[h.Name]; rep != nil {
 			o.Report = rep
-			o.Behind = behindMain(rep.AppliedCommit, state)
+			o.Behind = behindHost(rep.AppliedCommit)
 		}
 		out = append(out, o)
 	}
@@ -234,7 +258,7 @@ func (s *server) infraHost(w http.ResponseWriter, r *http.Request) {
 		for _, h := range snap.Status.Hosts {
 			if h.Name == d.Name && h.Report != nil {
 				out["report"] = h.Report
-				out["behind"] = behindMain(h.Report.AppliedCommit, state)
+				out["behind"] = s.behindFunc(r.Context(), state)(h.Report.AppliedCommit)
 			}
 		}
 	}

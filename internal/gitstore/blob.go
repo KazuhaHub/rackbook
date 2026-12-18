@@ -24,11 +24,11 @@ var (
 
 // safeHistPath cleans rel (config-relative) for reading at a commit and refuses
 // anything that is not a plain relative path inside the data directory, or that
-// is in .git/ or .rackbook/.
+// is in .git/, .rackbook/ or the infra directory.
 func safeHistPath(rel string) (string, error) {
 	p := path.Clean(filepath.ToSlash(rel))
 	if rel == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") ||
-		strings.ContainsAny(p, "\x00\n\r") || config.IsStatePath(p) || p == ".git" || strings.HasPrefix(p, ".git/") {
+		strings.ContainsAny(p, "\x00\n\r") || config.IsStatePath(p) || config.IsInfraPath(p) || p == ".git" || strings.HasPrefix(p, ".git/") {
 		return "", fmt.Errorf("refusing to read %q at a commit", rel)
 	}
 	return p, nil

@@ -23,8 +23,25 @@ import (
 
 const maxFile = 1 << 20
 
+// Shared is the data repository's own store, for a Repo that is a directory of
+// it (Options.Shared, --infra-dir): the store fetches, resets and commits; the
+// Repo only reads the files and plans edits. *gitstore.Store is one.
+type Shared interface {
+	// Branch is the branch the clone follows.
+	Branch() string
+	// CanWriteInfra reports whether infra edits can be committed and pushed.
+	CanWriteInfra() bool
+	// InfraState says where the clone is: its commit, when it last synced with
+	// origin and why the latest sync failed ("" = it did not).
+	InfraState(ctx context.Context) (head string, syncedAt time.Time, errText string)
+	// WriteInfra makes one infra commit (see gitstore.Store.WriteInfra).
+	WriteInfra(ctx context.Context, who *auth.Identity, apply func() (*gitstore.InfraChange, error), after func(full string)) error
+}
+
 // Options configures a Repo.
 type Options struct {
+	// Dir is the clone, or with Shared the infra directory inside the data
+	// repository's clone.
 	Dir        string
 	Branch     string
 	SSHKey     string
@@ -56,6 +73,14 @@ type Options struct {
 	// Sops edits the hosts' SOPS files with Rackbook's own age key (nil = the
 	// secrets editor is off).
 	Sops Sopser
+
+	// Shared makes Dir a directory of the data repository (--infra-dir). The
+	// Repo then never fetches, resets or pushes: the store of the data
+	// repository does, and commits the edits (WriteInfra). Branch, SSHKey,
+	// KnownHosts, Auth and WriteAuth are not used.
+	Shared Shared
+	// SharedWrite turns the editors on for a Shared repository (--infra-write).
+	SharedWrite bool
 }
 
 // Repo is the read-only clone.
@@ -73,6 +98,9 @@ type Repo struct {
 
 // New prepares a Repo. It does not touch the disk.
 func New(o Options) (*Repo, error) {
+	if o.Shared != nil && o.Branch == "" {
+		o.Branch = o.Shared.Branch()
+	}
 	if o.Dir == "" || o.Branch == "" {
 		return nil, errors.New("the repository needs a directory and a branch")
 	}
@@ -88,6 +116,9 @@ func New(o Options) (*Repo, error) {
 	if o.Rules == (Rules{}) {
 		o.Rules = DefaultRules()
 	}
+	if o.Shared != nil {
+		return &Repo{o: o, log: o.Logger, mirror: &gitstore.Mirror{Dir: o.Dir, Branch: o.Branch, Runner: o.Runner, Scoped: true}}, nil
+	}
 	return &Repo{o: o, log: o.Logger, mirror: &gitstore.Mirror{Dir: o.Dir, Branch: o.Branch, SSHKey: o.SSHKey, KnownHosts: o.KnownHosts, Auth: o.Auth, WriteAuth: o.WriteAuth, Runner: o.Runner}}, nil
 }
 
@@ -101,6 +132,10 @@ type State struct {
 
 // State returns the current freshness.
 func (r *Repo) State() State {
+	if r.o.Shared != nil {
+		head, at, errText := r.o.Shared.InfraState(context.Background())
+		return State{Branch: r.o.Branch, Head: head, SyncedAt: at, Error: errText}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return State{Branch: r.o.Branch, Head: r.head, SyncedAt: r.syncedAt, Error: r.syncErr}
@@ -109,6 +144,9 @@ func (r *Repo) State() State {
 // Refresh fetches origin and resets the work tree to it. The fetch (the slow
 // part) runs without blocking readers.
 func (r *Repo) Refresh(ctx context.Context) error {
+	if r.o.Shared != nil {
+		return nil // the data repository's store keeps the clone fresh
+	}
 	err := r.mirror.Fetch(ctx)
 	var head string
 	if err == nil {
@@ -129,6 +167,9 @@ func (r *Repo) Refresh(ctx context.Context) error {
 // Run refreshes now and then every Interval until ctx ends. A failure is
 // logged (once per change) and retried at the next tick.
 func (r *Repo) Run(ctx context.Context) {
+	if r.o.Shared != nil {
+		return
+	}
 	last := ""
 	tick := func() {
 		if err := r.Refresh(ctx); err != nil {
@@ -154,6 +195,27 @@ func (r *Repo) Run(ctx context.Context) {
 			tick()
 		}
 	}
+}
+
+// Shared reports whether the Repo is a directory of the data repository (--infra-dir).
+func (r *Repo) Shared() bool { return r.o.Shared != nil }
+
+// BehindTree reports whether the infra files at the commit a host applied
+// differ from those at the tip of the clone. Commit IDs would make every host
+// look behind after any record edit of the data repository: this compares the
+// tree of the infra directory instead. A commit the clone does not have (or an
+// abbreviation that is not unique) counts as behind, because nothing proves it
+// holds what the tip holds. Without a tip it is false.
+func (r *Repo) BehindTree(ctx context.Context, applied string) bool {
+	tip, err := r.mirror.TreeID(ctx, "HEAD")
+	if err != nil || tip == "" {
+		return false
+	}
+	if !gitstore.ValidRev(applied) {
+		return true
+	}
+	got, err := r.mirror.TreeID(ctx, applied)
+	return err != nil || got != tip
 }
 
 // Commits returns the newest n commits of the branch.

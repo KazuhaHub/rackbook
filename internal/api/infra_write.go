@@ -11,6 +11,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/gitstore"
 )
 
 // The infra editors (README, "Editing the infra repository"). Every write is
@@ -110,6 +111,8 @@ func (s *server) writeInfraError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "no_change", "nothing changed")
 	case errors.Is(err, ansiblerepo.ErrBusy):
 		writeError(w, http.StatusConflict, "busy", err.Error())
+	case errors.Is(err, gitstore.ErrConfig):
+		writeError(w, http.StatusConflict, "paused", err.Error())
 	case errors.Is(err, ansiblerepo.ErrReadOnly), errors.Is(err, ansiblerepo.ErrNoAuthor):
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, ansiblerepo.ErrNoHost):
