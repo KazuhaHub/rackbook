@@ -1798,8 +1798,16 @@ const messages = {
       commitNote: '每次保存就是一个直接提交到 main 的提交，没有别的东西先检查它：下面的检查在提交之前就在这里运行。',
       reauth: {
         title: '请重新登录后再编辑',
-        body: (hours: number) => `编辑需要最近 ${hours} 小时内登录过。你在这个页面上的改动会保留到离开页面为止。`,
+        body: (minutes: number, how: string) => `编辑需要最近 ${minutes} 分钟内登录过。${how}你在这个页面上的改动会保留到离开页面为止。`,
+        how: {
+          sso: '将回到你所在组织的身份提供方重新登录。',
+          passkey: '浏览器会请你验证通行密钥。',
+          local: '需要再次输入密码和验证码确认。',
+        },
         action: '重新登录',
+        passkeyFailed: '通行密钥未通过验证，请重试。',
+        noSecondFactor: '这个本地账号没有第二重验证，无法进行此类修改。请先添加验证器或通行密钥，再重新登录。',
+        unavailable: '无法从这里刷新登录。请退出后重新登录。',
       },
       review: '查看改动',
       reviewTitle: '将要提交的改动',

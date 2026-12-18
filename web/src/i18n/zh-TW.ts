@@ -1796,8 +1796,16 @@ const messages = {
       commitNote: '每次儲存就是一個直接提交到 main 的提交，沒有別的東西先檢查它：下面的檢查在提交之前就在這裡執行。',
       reauth: {
         title: '請重新登入後再編輯',
-        body: (hours: number) => `編輯需要最近 ${hours} 小時內登入過。你在這個頁面上的改動會保留到離開頁面為止。`,
+        body: (minutes: number, how: string) => `編輯需要最近 ${minutes} 分鐘內登入過。${how}你在這個頁面上的改動會保留到離開頁面為止。`,
+        how: {
+          sso: '將回到你所在組織的身分提供者重新登入。',
+          passkey: '瀏覽器會請你驗證通行金鑰。',
+          local: '需要再次輸入密碼與驗證碼確認。',
+        },
         action: '重新登入',
+        passkeyFailed: '通行金鑰未通過驗證，請重試。',
+        noSecondFactor: '這個本機帳號沒有第二重驗證，無法進行此類修改。請先新增驗證器或通行金鑰，再重新登入。',
+        unavailable: '無法從這裡更新登入。請登出後重新登入。',
       },
       review: '檢視改動',
       reviewTitle: '將要提交的改動',

@@ -12,6 +12,9 @@ export type ConsoleInfo = {
   freshUntil?: string
   signedInAt?: string
   maxAgeSeconds: number
+  /** how a fresh sign-in is renewed: sso, passkey or local, and where (internal/auth/reauth.go) */
+  method?: string
+  signin?: string
   actions?: (ConsoleCatalogEntry | string)[]
 }
 

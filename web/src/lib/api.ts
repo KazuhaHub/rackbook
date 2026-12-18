@@ -2,6 +2,7 @@ import { t } from '@/i18n'
 import { loginUrl } from './loginurl'
 import type { CheckError, LedgerRecord } from './types'
 import { issueText } from './issues'
+import { freshNeed, renewsInPlace } from './freshSignInLogic.ts'
 
 export class ApiError extends Error {
   statusCode: number
@@ -35,7 +36,7 @@ export class ApiError extends Error {
 
 export const API_BASE = '/api'
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   let res: Response
   try {
     res = await fetch(API_BASE + path, {
@@ -70,6 +71,17 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
         // a local account must confirm its password and second factor again, a person from single sign-on signs in at the provider again; the page comes back to this one
         window.location.assign(body.reauth)
       }
+    }
+    // A change that needs a fresh sign-in (internal/auth/reauth.go): a passkey is asked for in place and the request is tried once more;
+    // single sign-on and a local account go to the page that renews it and come back here. The infra pages show their own notice instead.
+    const need = res.status === 403 && body?.error === 'fresh_signin_required' ? freshNeed(body) : null
+    if (need && renewsInPlace(need) && !retried) {
+      const { confirmWithPasskey } = await import('./freshSignIn')
+      const renewed = await confirmWithPasskey(need).catch(() => false)
+      if (renewed) return apiFetch<T>(path, init, true)
+    } else if (need && !renewsInPlace(need) && !path.startsWith('/infra') && !window.location.pathname.startsWith('/auth/')) {
+      const { goRenew } = await import('./freshSignIn')
+      goRenew(need)
     }
     // A refused secret is shown like a validation error, on the field it was found in.
     const findings: CheckError[] | undefined =

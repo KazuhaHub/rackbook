@@ -9,6 +9,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { t } from '@/i18n'
 import { ApiError, errorMessage } from '@/lib/api'
+import { confirmWithPasskey, freshNeed, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
 import {
   ACTION_GROUPS,
   ACTION_INFO,
@@ -18,7 +19,6 @@ import {
   errorDetail,
   errorKey,
   failureKey,
-  freshSignInUrl,
   isCancellable,
   journalArgs,
   linesError,
@@ -53,18 +53,28 @@ function Detail({ children }: { children: React.ReactNode }) {
   return <p className="mt-1 text-xs break-words text-muted-foreground">{children}</p>
 }
 
-/** The prompt for a sign-in from the last minutes: a link through the identity provider that comes back to this page. */
-function SignInNotice({ minutes, alert }: { minutes: number; alert: boolean }) {
-  const ret = window.location.pathname + window.location.search
+/** The prompt for a sign-in from the last minutes, renewed the way the person signed in: at the provider or the password page, or by passkey here. */
+function SignInNotice({ minutes, alert, need, onRenewed }: { minutes: number; alert: boolean; need: FreshNeed | null; onRenewed: () => void }) {
+  const [failed, setFailed] = useState(false)
+  const n = need ?? { method: 'sso' as const, signin: '/auth/oidc/start?fresh=1', maxAgeSeconds: 900 }
+  const renew = async () => {
+    setFailed(false)
+    if (!renewsInPlace(n)) return goRenew(n)
+    try {
+      if (await confirmWithPasskey(n)) onRenewed()
+    } catch {
+      setFailed(true)
+    }
+  }
   return (
     <div role={alert ? 'alert' : 'status'} className={amberBox}>
       <p className="font-medium">{t.infra.console.signin.title}</p>
       <p className="mt-1 text-muted-foreground">{t.infra.console.signin.body(minutes)}</p>
-      <a className="mt-2 inline-block" href={freshSignInUrl(ret)}>
-        <Button size="sm" variant="outline">
-          {t.infra.console.signin.action}
-        </Button>
-      </a>
+      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.how[n.method]}</p>
+      {failed && <p className="mt-1 text-destructive">{t.infra.edit.reauth.passkeyFailed}</p>}
+      <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
+        {t.infra.console.signin.action}
+      </Button>
     </div>
   )
 }
@@ -286,7 +296,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
         <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${dotColor}`} />
         <span>{c.state[stateKey] ?? stateKey}</span>
       </p>
-      {stale && <div className="mb-4"><SignInNotice minutes={minutes} alert={runKey === 'fresh_signin_required'} /></div>}
+      {stale && <div className="mb-4"><SignInNotice minutes={minutes} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
       {run?.phase === 'error' && run.error && !['busy', 'not_listening', 'hub_unavailable', 'fresh_signin_required'].includes(runKey) && (
         <div role="alert" className={`mb-4 ${redBox}`}>
           <p>{c.errors[runKey] ?? c.errors.other}</p>

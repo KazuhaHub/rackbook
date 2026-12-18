@@ -1802,8 +1802,17 @@ const messages = {
       commitNote: 'Each save is one commit straight to main. Nothing else checks it first: the checks below run here, before the commit.',
       reauth: {
         title: 'Sign in again to edit',
-        body: (hours: number) => `Editing needs a sign-in from the last ${hours} ${pick(hours, 'hour', 'hours')}. Your changes on this page are kept until you leave it.`,
+        body: (minutes: number, how: string) =>
+          `Editing needs a sign-in from the last ${minutes} ${pick(minutes, 'minute', 'minutes')}. ${how} Your changes on this page are kept until you leave it.`,
+        how: {
+          sso: 'You will sign in again at your organisation’s provider.',
+          passkey: 'You will be asked for your passkey.',
+          local: 'You will confirm your password and second factor again.',
+        },
         action: 'Sign in again',
+        passkeyFailed: 'The passkey was not accepted. Try again.',
+        noSecondFactor: 'This local account has no second factor, so it can never make this change. Add an authenticator or a passkey, then sign in again.',
+        unavailable: 'This sign-in cannot be renewed from here. Sign out and sign in again.',
       },
       review: 'Review changes',
       reviewTitle: 'Changes to commit',

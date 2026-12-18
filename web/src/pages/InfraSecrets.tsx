@@ -14,7 +14,7 @@ import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { ApiError, apiFetch } from '@/lib/api'
-import { problemOf, useSecrets, useWriteState, type FlowState, type Outcome, type SecretKey } from '@/lib/infraEdit'
+import { problemOf, writeNeed, useSecrets, useWriteState, type FlowState, type Outcome, type SecretKey } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 /** A shown value goes away after this long, and with the page. */
@@ -214,7 +214,7 @@ export default function InfraSecrets() {
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.secrets.note}</p>
-          {stale && <ReauthNotice hours={Math.round((write.data?.maxAgeSeconds ?? 43200) / 3600)} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} />}
 
           <Section title={t.infra.secrets.fileTitle} hint={file.path}>
             <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
