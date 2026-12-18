@@ -735,7 +735,10 @@ anything else makes writes fail with `repo_dirty` rather than risk overwriting i
 Rackbook can also show a repository of Ansible code with SOPS-encrypted secrets, and the status
 of the infra hub that applies it, on its own pages under `/infra`. With `--infra-write` the same
 people can also edit parts of that repository from the console (see *Editing the infra
-repository* below). It is off unless `--infra-repo` is given.
+repository* below). It is off unless `--infra-repo` or `--infra-dir` is given.
+
+The infra tree is read from a clone of its own (`--infra-repo`), or, when the ledger carries it, from a directory of the
+data repository (`--infra-dir`, see *Infra inside the data repository* below).
 
 ```
 rackbook serve --auth oidc … \
@@ -750,6 +753,7 @@ rackbook serve --auth oidc … \
 
 | Flag | Meaning |
 |---|---|
+| `--infra-dir` | A directory inside the data repository (for example `infra`), instead of `--infra-repo`: one clone, one GitHub App installation. Rackbook reads `/infra` from that directory of the ledger clone (kept fresh by the ledger's own pull) and, with `--infra-write`, commits the infra edits there, **only under that directory**, through the same commit path as every other write and with the data repository's credential. It cannot be combined with `--infra-repo`, and `--infra-branch` and `--infra-ssh-key` do not apply (the ledger's branch and credential are used). It needs the data repository to be a Git clone (not `--no-git`); `--infra-write` also needs an origin and `--github-app-id`. The other `--infra-*` flags, the pins and the editors work as for `--infra-repo`. See *Infra inside the data repository* |
 | `--infra-repo` | A git clone of the repository, made once by you (Rackbook does not clone). Every `--pull-interval` Rackbook runs `git fetch` and resets the clone to `origin/<branch>`; local changes in it are discarded. It pushes only with `--infra-write`, and then only commits made by the editors. It must not be, or sit inside, the ledger clone |
 | `--infra-branch` | The branch followed, and the branch the editors commit to (default `main`) |
 | `--infra-ssh-key` | (Or use the [GitHub App](#github-app-instead-of-deploy-keys): its token for this clone is `contents: read`, and `contents: write` only for an edit.) The private key (give it a read-only deploy key) used to fetch this clone, and only this clone. It cannot be combined with `--infra-write`. It reaches git in `GIT_SSH_COMMAND` in the environment of the git process, not on a command line; a `known_hosts` file beside the key is used with strict host key checking when it exists |
@@ -770,7 +774,8 @@ What the pages show:
 - **Hosts**: the hosts of `inventory/hosts.yml` with their groups (also through parent groups) and
   whether `inventory/host_vars/<host>.yml` exists, joined with the hub's latest report per host
   (result, applied commit, time, message). A host whose applied commit is not the commit of the
-  followed branch is marked *Behind main*. A host page adds that host's `host_vars` file, copied
+  followed branch is marked *Behind main* (with `--infra-dir`: whose applied commit has a different
+  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page adds that host's `host_vars` file, copied
   as read-only YAML (comments kept; values under secret-looking keys such as `token` or
   `password`, and private keys, are replaced by `(hidden)`; SOPS files are never opened), and the
   switches under `features:`.
@@ -783,6 +788,29 @@ three minutes the pages say *Status unavailable* with the reason and show none o
 stale report is never read as current. The repository's last sync time and error are shown too.
 `/infra` is not part of the ledger and is never offered on `/mcp`. The API is under `/api/infra`
 (docs/api.md). The Git runner is the ledger's guarded one (see *Rackbook never force-pushes*).
+
+### Infra inside the data repository
+
+The ledger repository can carry the hosts' Ansible tree under `infra/` (docs/design-infra-roles.md). Rackbook
+treats `infra/` as infra **by path, whatever the flags say**, and the configured `--infra-dir` the same way:
+
+- **Reading.** The ledger's activity, record history and change lists, the history and diff endpoints, the activity
+  export and the MCP history tools never list a file under `infra/`. A commit that touches only `infra/` does not
+  exist for them (`404` on its diff, absent from every list). A commit that touches records **and** `infra/` is shown
+  with its record files only: the infra part of the diff is hidden from everybody there. (The commit itself, its
+  subject and author, is still listed, because it changed records; the people who write such commits write them
+  by hand, Rackbook never makes one.) Infra administrators and auditors see the infra files in the *infra* area of the
+  activity, from `GET /api/activity/commit/infra/<hash>`, and on the `/infra` pages, when `--infra-dir` is set. With
+  `--infra-repo` a data repository's `infra/` is not shown anywhere in Rackbook (only in git).
+- **Writing.** No writer of the data repository may commit a file under `infra/` or `--infra-dir`: record edits,
+  data types, the settings pages, the account and token files, the audit anchors, the command-line `rackbook` commands
+  and anything else that commits go through one commit function that refuses it (`the infra directory is written
+  only by the infra editors`). The paths are compared without regard to case. A collection whose `file` or `schema` is
+  under `infra/` is refused when `rackbook.yml` loads. The infra editors (with `--infra-dir` and `--infra-write`) are
+  the only exception, and only below the configured directory. `accept-remote` writes nothing: it only moves the
+  clone to a tip an administrator checked.
+- **Pausing.** With `--infra-dir` the infra editors pause with every other write while `rackbook.yml` does not
+  load (`409 paused`); reading continues from the last good state.
 
 ### Infra administrators by one group or app role
 
@@ -1766,10 +1794,10 @@ to) are in the URL, so a link reproduces the view; "Load more" pages through old
 
 | Area | What it holds | Who sees it |
 |---|---|---|
-| `ledger` | commits of the data repository that touch ledger files | every role |
+| `ledger` | commits of the data repository that touch ledger files (never a file under `infra/` or `--infra-dir`) | every role |
 | `ledger`, state | commits that touch `.rackbook/` (tokens, passkeys, audit anchors) | admins, auditors |
 | `audit` | sign-ins, refusals, `role_changed`, `write_refused`, acknowledgements, chain problems | admins, auditors |
-| `infra` | commits of the infra repository and the infra audit events (secret reveals, re-encryption) | `--infra-admins` and `--infra-auditors`, signed in with the console login |
+| `infra` | commits of the infra repository (with `--infra-dir`: the commits of that directory of the data repository) and the infra audit events (secret reveals, re-encryption) | `--infra-admins` and `--infra-auditors`, signed in with the console login |
 
 Without `area`, a request returns every area its caller may see. Naming an area the caller may not see is a `403`.
 The client address of an audit event is shown to admins and auditors only. The JSONL export is for admins and
@@ -2547,6 +2575,14 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 并修改发送/同步时间、阈值、收件人、排除的应用等设置；每次保存是一次 Git 提交，写入 `rackbook.yml` 的
 `modules.<名称>.settings`。模块每小时由定时器启动一次，向服务器取设置，到点才运行，所以定时器要改成
 `OnCalendar=hourly`。运行记录保存在 `--state-dir`。详见 [docs/modules.md](docs/modules.md) 第 7 节。
+
+基础设施放在台账仓库里（`--infra-dir`）：台账仓库可以把 Ansible 目录放在 `infra/` 下，用 `--infra-dir=infra`（数据仓库内的一个目录）代替单独的 `--infra-repo`，
+只用一份克隆、一个 GitHub App 安装；不能与 `--infra-repo` 同时使用，也不需要 `--infra-branch`、`--infra-ssh-key`，需要数据仓库是 Git 克隆（不是 `--no-git`）。
+加上 `--infra-write` 后，基础设施编辑器只在该目录下提交，走和其他写入相同的提交路径与同一个 GitHub App。
+无论是否设置参数，数据仓库里 `infra/` 与 `--infra-dir` 下的提交和差异都按路径算作基础设施内容：台账的活动、记录历史与变更列表、导出和 MCP 历史工具都不会列出其中的文件；
+只改 `infra/` 的提交对它们不存在，同时改了记录和 `infra/` 的提交只显示记录部分的差异（基础设施部分隐藏），仅基础设施管理员和审计员能在“基础设施”区域和 `/infra` 页面看到。
+记录编辑、数据类型、设置页、令牌与账号文件、审计锚点、命令行等任何数据仓库的写入者都不能提交 `infra/`（或 `--infra-dir`）下的文件，提交函数会拒绝（比较不区分大小写）；唯一的例外是设置了 `--infra-dir` 与 `--infra-write` 的基础设施编辑器，且只限该目录。
+“落后于 main”在使用 `--infra-dir` 时比较主机已应用提交与最新提交各自 `infra/` 目录的树哈希，而不是提交 ID，因此记录编辑不会让主机显示为落后。
 
 基础设施视图与编辑（v0.7.3）：给 `serve` 加 `--infra-repo`（一个 Ansible + SOPS 仓库的 git 克隆）后，管理员可在 `/infra`
 查看主机清单与各机器的 host_vars、功能开关、基础设施中心（infra-hub）上报的应用状态、证书、IP 列表和最近

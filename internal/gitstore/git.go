@@ -66,6 +66,13 @@ type Repo struct {
 	// Auth, when set, attaches a GitHub App installation token to fetches and
 	// pushes (see gitauth.go).
 	Auth *GitAuth
+	// Reserved lists directories besides ReservedDir that only the infra editors
+	// may commit to (see reserved.go). Commit refuses them in any clone.
+	Reserved []string
+	// DataRepo marks the clone of the data repository: its history walks leave
+	// ReservedDir and Reserved out. Another clone (the infra repository of
+	// --infra-repo) has no such directory.
+	DataRepo bool
 }
 
 // GitError is a failed git command.
@@ -110,6 +117,9 @@ type Cmd struct {
 	// false to stop: the process is killed and waited for, and Run returns
 	// ErrOutputLimit. Nothing is collected into the returned stdout.
 	Each func(chunk []byte) bool
+	// Reserved are the infra directories of the data repository, which ls-tree
+	// may not name (besides the literal one).
+	Reserved []string
 }
 
 // Runner runs git. It is the only place in rackbook that starts a git
@@ -128,7 +138,7 @@ func RealRunner() Runner { return defaultRunner }
 var defaultRunner Runner = execRunner{}
 
 func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
-	if err := refuseDestructive(c.Args); err != nil {
+	if err := refuseDestructive(c.Args, c.Reserved...); err != nil {
 		return "", "", err
 	}
 	if err := refuseEnv(c.Env); err != nil {
@@ -301,7 +311,7 @@ func (r *Repo) runRaw(ctx context.Context, env []string, stdin string, args ...s
 		}
 		env = append(append([]string{}, env...), aenv...)
 	}
-	out, errOut, err := rn.Run(ctx, Cmd{Dir: r.Dir, Args: args, Env: env, Stdin: stdin, IgnoreUserConfig: r.IgnoreUserConfig})
+	out, errOut, err := rn.Run(ctx, Cmd{Dir: r.Dir, Args: args, Env: env, Stdin: stdin, IgnoreUserConfig: r.IgnoreUserConfig, Reserved: r.Reserved})
 	if err != nil {
 		return "", &GitError{Args: args, Stderr: errOut, Err: err}
 	}
@@ -346,14 +356,32 @@ func (r *Repo) ConfigIdentity(ctx context.Context) Identity {
 
 // Commit stages files and commits only them. author and committer are set
 // through the environment; the commit never runs hooks or signing.
+//
+// A file under the infra directory is refused (ErrInfraPath): this is the one
+// place every writer of the data repository passes, and only WriteInfra
+// commits there.
 func (r *Repo) Commit(ctx context.Context, files []string, message string, author, committer Identity) (string, error) {
+	for _, f := range files {
+		if ReservedPath(f, r.Reserved...) {
+			return "", fmt.Errorf("%w: %s", ErrInfraPath, f)
+		}
+	}
+	return r.commit(ctx, files, message, author, committer)
+}
+
+// commit is Commit without the infra check, for the infra editors and for
+// clones that are not the data repository.
+func (r *Repo) commit(ctx context.Context, files []string, message string, author, committer Identity) (string, error) {
 	if len(files) == 0 {
 		return "", errors.New("nothing to commit")
 	}
-	if _, err := r.git(ctx, append([]string{"add", "--"}, files...)...); err != nil {
+	// The files are names, not patterns: a name like "*.yml" or ":(top)infra/x"
+	// must not stage or commit anything but itself.
+	literal := []string{"GIT_LITERAL_PATHSPECS=1"}
+	if _, err := r.run(ctx, literal, "", append([]string{"add", "--"}, files...)...); err != nil {
 		return "", err
 	}
-	env := []string{
+	env := []string{"GIT_LITERAL_PATHSPECS=1",
 		"GIT_AUTHOR_NAME=" + author.Name, "GIT_AUTHOR_EMAIL=" + author.Email,
 		"GIT_COMMITTER_NAME=" + committer.Name, "GIT_COMMITTER_EMAIL=" + committer.Email,
 	}
@@ -428,13 +456,13 @@ func PushCurrent(ctx context.Context, dir string) error {
 // trailer: the editor confirmed that what looks like a secret in it is not one.
 // A record changed since by an unconfirmed commit is not in the result as true.
 // The error is nil with an empty map outside a Git repository.
-func ConfirmedRecords(ctx context.Context, dir string) (map[string]bool, error) {
+func ConfirmedRecords(ctx context.Context, dir string, reserved ...string) (map[string]bool, error) {
 	r := &Repo{Dir: dir}
 	out := map[string]bool{}
 	if !r.IsRepo(ctx) {
 		return out, nil
 	}
-	raw, err := r.git(ctx, "log", "--format=%x1e%(trailers:key=Record,valueonly,separator=%x1f)%x1d%(trailers:key=Secret-scan,valueonly)", "--", ".", ":(exclude)"+config.StateDir)
+	raw, err := r.git(ctx, append([]string{"log", "--format=%x1e%(trailers:key=Record,valueonly,separator=%x1f)%x1d%(trailers:key=Secret-scan,valueonly)", "--", ".", ":(exclude)" + config.StateDir}, excludeSpecs(reserved)...)...)
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits") {
 			return out, nil

@@ -25,12 +25,23 @@ func newCheck() *cobra.Command {
 			out := cmd.OutOrStdout()
 			var issues []ledger.Issue
 			collections, records := 0, 0
+			infraDir, _ := cmd.Flags().GetString("infra-dir")
+			if infraDir != "" {
+				d, err := gitstore.ValidInfraDir(infraDir)
+				if err != nil {
+					return fmt.Errorf("--infra-dir: %w", err)
+				}
+				infraDir = d
+			}
 			cfg, err := loadConfig(cmd)
+			if err == nil && infraDir != "" {
+				err = cfg.ReserveDirs(infraDir)
+			}
 			if err != nil {
 				issues = []ledger.Issue{{Rule: ledger.RuleConfig, Message: err.Error()}}
 			} else {
 				l := ledger.Load(cfg, nil)
-				confirmed, _ := gitstore.ConfirmedRecords(cmd.Context(), cfg.Dir)
+				confirmed, _ := gitstore.ConfirmedRecords(cmd.Context(), cfg.Dir, infraDir)
 				issues = validate.RunWith(l, validate.Options{Confirmed: func(coll, id string) bool { return confirmed[edit.RecordRef(coll, id)] }})
 				for _, w := range cfg.Warnings {
 					issues = append(issues, ledger.Issue{Rule: ledger.RuleConfig, Severity: "warning", Message: w})
@@ -69,5 +80,6 @@ func newCheck() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("format", "text", "output format: text or json")
+	cmd.Flags().String("infra-dir", "", "the server's --infra-dir (a directory of the data repository): no path of the configuration may name or lead into it")
 	return cmd
 }

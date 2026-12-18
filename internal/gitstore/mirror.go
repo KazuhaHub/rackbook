@@ -31,7 +31,15 @@ type Mirror struct {
 	// plain push of the branch, see mirrorwrite.go) and the fetches of a write
 	// use this credential too. It carries contents: write. Nil = read only.
 	WriteAuth *GitAuth
+	// Scoped says Dir is a directory inside a clone that someone else owns (the
+	// data repository, with --infra-dir): the mirror follows only the history of
+	// that directory, reads paths relative to it, and never fetches, resets,
+	// commits or pushes, which stay with the owner of the clone.
+	Scoped bool
 }
+
+// ErrScoped is returned for what a scoped mirror leaves to the owner of the clone.
+var ErrScoped = errors.New("the directory is part of the data repository: its clone is fetched and written by the data repository's own code")
 
 // MirrorCommit is one commit of the log.
 type MirrorCommit struct {
@@ -75,6 +83,9 @@ func (m *Mirror) check(ctx context.Context) (*Repo, error) {
 
 // Fetch fetches origin. It does not touch the work tree.
 func (m *Mirror) Fetch(ctx context.Context) error {
+	if m.Scoped {
+		return ErrScoped
+	}
 	r, err := m.check(ctx)
 	if err != nil {
 		return err
@@ -86,6 +97,9 @@ func (m *Mirror) Fetch(ctx context.Context) error {
 // Checkout moves the work tree to the fetched origin/<Branch>, discarding
 // anything local, and returns the commit it is now at.
 func (m *Mirror) Checkout(ctx context.Context) (string, error) {
+	if m.Scoped {
+		return "", ErrScoped
+	}
 	r, err := m.check(ctx)
 	if err != nil {
 		return "", err
@@ -119,7 +133,11 @@ func (m *Mirror) Log(ctx context.Context, n int) ([]MirrorCommit, error) {
 	if n < 1 {
 		n = 1
 	}
-	out, err := m.repo().git(ctx, "log", "-n", strconv.Itoa(n), "--format=%H%x1f%an%x1f%aI%x1f%s")
+	args := []string{"log", "-n", strconv.Itoa(n), "--format=%H%x1f%an%x1f%aI%x1f%s"}
+	if m.Scoped {
+		args = append(args, "--", ".")
+	}
+	out, err := m.repo().git(ctx, args...)
 	if err != nil {
 		return nil, err
 	}

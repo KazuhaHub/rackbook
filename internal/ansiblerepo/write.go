@@ -107,7 +107,12 @@ func editable(p string) bool {
 }
 
 // CanWrite reports whether edits can be committed.
-func (r *Repo) CanWrite() bool { return r.mirror.CanWrite() }
+func (r *Repo) CanWrite() bool {
+	if r.o.Shared != nil {
+		return r.o.SharedWrite && r.o.Shared.CanWriteInfra()
+	}
+	return r.mirror.CanWrite()
+}
 
 // plan is a computed edit, ready to validate and commit.
 type plan struct {
@@ -202,6 +207,9 @@ func (r *Repo) run(ctx context.Context, who *auth.Identity, scope, action string
 	}
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
+	if r.o.Shared != nil {
+		return r.runShared(ctx, who, scope, action, confirm, pl)
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		out, retry, err := r.attempt(ctx, who, scope, action, confirm, pl)
 		if !retry {
@@ -227,30 +235,9 @@ func (r *Repo) attempt(ctx context.Context, who *auth.Identity, scope, action st
 	}
 	r.head, r.syncedAt, r.syncErr = head, r.o.Now(), ""
 
-	p, err := pl(ctx)
+	p, res, err := r.planChecked(ctx, who, scope, action, confirm, pl)
 	if err != nil {
-		var ce *ConflictError
-		switch {
-		case errors.As(err, &ce):
-			r.record(who, nil, scope, action, "conflict", ce.Files, ce.Later)
-		case errors.Is(err, ErrNoChange):
-			r.record(who, nil, scope, action, "no_change", nil, nil)
-		default:
-			var ref *RefusedError
-			var ee *EditError
-			if errors.As(err, &ref) {
-				r.record(who, nil, scope, action, "revert_refused", ref.Files, []string{ref.Code})
-			} else if errors.As(err, &ee) {
-				r.record(who, nil, scope, action, "edit_failed", nil, nil)
-			}
-		}
 		return nil, false, err
-	}
-	p.confirm = confirm
-	res := r.evaluate(p)
-	if bl := blocking(res.Issues, confirm); len(bl) > 0 {
-		r.record(who, p, "", "", "validation_failed", nil, issueCodes(bl))
-		return nil, false, &ValidationError{Issues: res.Issues}
 	}
 	extra := append([]string{"Files: " + strings.Join(filesOf(p), ", ")}, p.extra...)
 	if confirm && hasConfirm(res.Issues) {
@@ -281,6 +268,88 @@ func (r *Repo) attempt(ctx context.Context, who *auth.Identity, scope, action st
 		r.o.OnCommit(hash, who, scope)
 	}
 	return res, false, nil
+}
+
+// planChecked computes the plan against the work tree, as it is now, and runs
+// the checks on it; an edit that cannot be made, or that the checks refuse, is
+// recorded and returned as its error. The caller holds the lock.
+func (r *Repo) planChecked(ctx context.Context, who *auth.Identity, scope, action string, confirm bool, pl planner) (*plan, *Outcome, error) {
+	p, err := pl(ctx)
+	if err != nil {
+		var ce *ConflictError
+		switch {
+		case errors.As(err, &ce):
+			r.record(who, nil, scope, action, "conflict", ce.Files, ce.Later)
+		case errors.Is(err, ErrNoChange):
+			r.record(who, nil, scope, action, "no_change", nil, nil)
+		default:
+			var ref *RefusedError
+			var ee *EditError
+			if errors.As(err, &ref) {
+				r.record(who, nil, scope, action, "revert_refused", ref.Files, []string{ref.Code})
+			} else if errors.As(err, &ee) {
+				r.record(who, nil, scope, action, "edit_failed", nil, nil)
+			}
+		}
+		return nil, nil, err
+	}
+	p.confirm = confirm
+	res := r.evaluate(p)
+	if bl := blocking(res.Issues, confirm); len(bl) > 0 {
+		r.record(who, p, "", "", "validation_failed", nil, issueCodes(bl))
+		return nil, nil, &ValidationError{Issues: res.Issues}
+	}
+	return p, res, nil
+}
+
+// runShared is the flow of an edit when the infra directory is part of the data
+// repository: the data repository's store syncs the clone, calls the closure
+// below on the tip (again on a moved remote), commits the files it reports and
+// pushes. The checks and the audit are those of attempt.
+func (r *Repo) runShared(ctx context.Context, who *auth.Identity, scope, action string, confirm bool, pl planner) (*Outcome, error) {
+	var out *Outcome
+	var ours error // what the closure itself refused with, as opposed to a failure of the store
+	err := r.o.Shared.WriteInfra(ctx, who, func() (*gitstore.InfraChange, error) {
+		p, res, err := r.planChecked(ctx, who, scope, action, confirm, pl)
+		if err != nil {
+			ours = err
+			return nil, err
+		}
+		extra := append([]string{"Files: " + strings.Join(filesOf(p), ", ")}, p.extra...)
+		if confirm && hasConfirm(res.Issues) {
+			extra = append(extra, "Secret-scan: confirmed-not-secret")
+		}
+		if _, err := gitstore.WriteFiles(r.o.Dir, p.files); err != nil {
+			ours = err
+			// whatever was written is taken back by the store, which knows these files
+			return &gitstore.InfraChange{Files: filesOf(p)}, err
+		}
+		out = res
+		return &gitstore.InfraChange{Files: filesOf(p), Subject: p.subject(), Trailers: extra}, nil
+	}, func(full string) {
+		if out == nil {
+			return
+		}
+		out.Commit = full
+		if r.o.OnCommit != nil {
+			r.o.OnCommit(full, who, scope)
+		}
+	})
+	switch {
+	case err == nil:
+		return out, nil
+	case ours != nil && err == ours:
+		return nil, err
+	case errors.Is(err, gitstore.ErrRemoteBusy):
+		r.record(who, nil, scope, action, "busy", nil, nil)
+		return nil, ErrBusy
+	case errors.Is(err, gitstore.ErrConfig):
+		// writes are paused while rackbook.yml does not load: nothing was tried, so not a push failure
+		r.record(who, nil, scope, action, "paused", nil, nil)
+		return nil, err
+	}
+	r.record(who, nil, scope, action, "push_failed", nil, nil)
+	return nil, fmt.Errorf("committing to the data repository: %w", err)
 }
 
 func hasConfirm(is []Issue) bool {

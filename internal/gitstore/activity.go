@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -162,6 +163,14 @@ func activityLog(ctx context.Context, r *Repo, tip string, q ActivityQuery, path
 		args = append(args, "--fixed-strings", "--grep=Record: "+record)
 	}
 	args = append(args, tip)
+	if r.DataRepo {
+		// the infra directory is not ledger history: commits that touch only it are not listed, and the
+		// files of a mixed commit are the record files alone (reserved.go)
+		if len(paths) == 0 {
+			paths = []string{"."}
+		}
+		paths = append(slices.Clone(paths), excludeSpecs(r.Reserved)...)
+	}
 	if q.Exclude != "" {
 		if !ValidRev(q.Exclude) {
 			return ErrBadTip
@@ -169,7 +178,10 @@ func activityLog(ctx context.Context, r *Repo, tip string, q ActivityQuery, path
 		args = append(args, "^"+q.Exclude)
 	}
 	if len(paths) > 0 {
-		args = append(append(args, "--"), paths...)
+		// With a pathspec git simplifies history and may skip a merged side branch; every commit that
+		// touched the paths is wanted, as in a walk without one.
+		args = append(slices.Insert(args, 1, "--full-history"), "--")
+		args = append(args, paths...)
 	}
 	prefix, err := r.git(ctx, "rev-parse", "--show-prefix")
 	if err != nil {
@@ -366,7 +378,11 @@ func (m *Mirror) ActivityWalk(ctx context.Context, q ActivityQuery, onStart func
 		return err
 	}
 	onStart(tip)
-	return activityLog(ctx, r, tip, q, nil, "", each)
+	var paths []string
+	if m.Scoped {
+		paths = []string{"."} // the history of the directory, not of the whole clone
+	}
+	return activityLog(ctx, r, tip, q, paths, "", each)
 }
 
 // Activity is ActivityWalk collected.
@@ -590,7 +606,8 @@ func trimPartialRune(s string) string {
 // directory. A commit that is not on the tracked branch's accepted history, or
 // changed nothing the caller may see, is ErrNoCommit (one error for every
 // refusal, so it is no oracle). Without includeState the files under .rackbook/
-// are dropped, and a commit that touches only them does not exist.
+// are dropped, and a commit that touches only them does not exist. The same holds for the
+// infra directory (reserved.go), whoever asks: the infra pages show it.
 func (s *Store) CommitDiff(ctx context.Context, hash string, includeState bool) (*CommitDiff, error) {
 	if !s.git {
 		return nil, errors.New("history needs the data directory to be a repository")
@@ -601,7 +618,7 @@ func (s *Store) CommitDiff(ctx context.Context, hash string, includeState bool) 
 		return nil, notFound
 	}
 	d, err := diffCommit(ctx, s.repo, tip, hash, DiffOptions{Include: func(p string) bool {
-		return includeState || !config.IsStatePath(p)
+		return !ReservedPath(p, s.repo.Reserved...) && (includeState || !config.IsStatePath(p))
 	}})
 	if err != nil {
 		return nil, err

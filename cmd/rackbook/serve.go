@@ -95,6 +95,7 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.String("github-app-id", "", "GitHub App ID (or "+appIDEnv+"): fetch and push over https with installation tokens narrowed to each repository, for the data repository and --infra-repo, instead of SSH deploy keys; needs the private key from --github-app-key-file, "+appKeyEnv+" or a systemd credential (see README, Creating the GitHub App)")
 	f.String("github-app-key-file", "", "private key (PEM) of the GitHub App; never put the key itself on the command line")
 	f.String("infra-repo", "", "directory of a git clone of an Ansible + SOPS repository shown under /infra (needs --auth oidc, --infra-admins, --infra-oidc-issuer and --infra-oidc-client-id); Rackbook fetches and resets it to origin on --pull-interval, and writes to it only with --infra-write")
+	f.String("infra-dir", "", "directory inside the data repository (for example infra) that /infra reads, instead of a separate --infra-repo clone: one clone, one GitHub App installation, no --infra-branch or --infra-ssh-key. The infra editors (--infra-write) commit only under it, through the data repository's own commit path. Whatever the flags, commits and diffs under infra/ and under this directory are infra content: left out of the ledger's activity, history, exports and MCP tools, and refused to every writer but the infra editors. Needs --auth oidc, --infra-admins and the --infra-oidc-* pins like --infra-repo, and cannot be combined with it")
 	f.String("infra-branch", "main", "branch of --infra-repo to follow")
 	f.String("infra-ssh-key", "", "private key (read-only deploy key) Rackbook uses to fetch --infra-repo; only for that clone (a known_hosts file beside it is used when present)")
 	f.String("infra-oidc-issuer", "", "issuer URL of the identity provider the infra administrators sign in with; /infra refuses a session issued under any other (pinned here because auth.oidc in rackbook.yml lives in the ledger, which other people can edit); needs --infra-repo")
@@ -247,7 +248,16 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// The audit anchors are checked at start and after each pull; audit.anchor: daily also writes
 	// them (a loop started below). The hook runs only once the pull loop does.
 	anchors := &anchorWiring{log: auditLog, logger: logger}
-	store, err := gitstore.Open(ctx, gitstore.Options{GitHubApp: appSource, OnCommit: commitHook(auditLog, "ledger", filepath.Base(cfg.Dir)), StateDir: stateDir,
+	infraDirFlag, _ := f.GetString("infra-dir")
+	if infraDirFlag != "" {
+		if infraRepoFlag, _ := f.GetString("infra-repo"); infraRepoFlag != "" {
+			return errors.New("--infra-dir and --infra-repo are two places to read infra from: use one")
+		}
+		if infraDirFlag, err = gitstore.ValidInfraDir(infraDirFlag); err != nil {
+			return fmt.Errorf("--infra-dir: %w", err)
+		}
+	}
+	store, err := gitstore.Open(ctx, gitstore.Options{GitHubApp: appSource, InfraDir: infraDirFlag, OnCommit: commitHook(auditLog, "ledger", filepath.Base(cfg.Dir)), StateDir: stateDir,
 		AfterPull:   anchors.AfterPull,
 		ConfigCheck: configCheck,
 		ConfigPath:  path, NoGit: noGit, Committer: committer, PullInterval: interval,
@@ -268,7 +278,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	// auth.roles and auth.editors are read from the store's current config on every
 	// request, so a config reload on pull changes roles without a restart.
-	infra, err := newInfra(ctx, f, cfg, mode, interval, appSource, committer, readOnlyFlag(f), auditLog, logger)
+	infra, err := newInfra(ctx, f, cfg, store, mode, interval, appSource, committer, readOnlyFlag(f), auditLog, logger)
 	if err != nil {
 		return err
 	}
@@ -681,24 +691,41 @@ func orUnset(v string) string {
 	return v
 }
 
-// newInfra sets up the read-only /infra pages from the --infra-* flags: nil
-// when --infra-repo is not given (and then none of the others may be).
-func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode string, interval time.Duration, app gitstore.TokenSource, committer gitstore.Identity, readOnly bool, auditLog *audit.Log, logger *slog.Logger) (*api.InfraOptions, error) {
+// newInfra sets up the /infra pages from the --infra-* flags: nil when neither
+// --infra-repo nor --infra-dir is given (and then none of the others may be).
+func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *gitstore.Store, mode string, interval time.Duration, app gitstore.TokenSource, committer gitstore.Identity, readOnly bool, auditLog *audit.Log, logger *slog.Logger) (*api.InfraOptions, error) {
 	ledgerDir := cfg.Dir
 	dir, _ := f.GetString("infra-repo")
+	sharedDir := store.InfraDir() // --infra-dir, cleaned
+	if dir != "" && sharedDir != "" {
+		return nil, errors.New("--infra-dir and --infra-repo are two places to read infra from: use one")
+	}
+	flagName := "--infra-repo"
+	if sharedDir != "" {
+		flagName = "--infra-dir"
+		dir = filepath.Join(ledgerDir, filepath.FromSlash(sharedDir))
+		for _, name := range []string{"infra-branch", "infra-ssh-key"} {
+			if f.Changed(name) {
+				return nil, fmt.Errorf("--%s is for --infra-repo: with --infra-dir the data repository's own clone and credentials are used", name)
+			}
+		}
+		if !store.GitEnabled() {
+			return nil, errors.New("--infra-dir needs the data repository to be a Git clone (not --no-git): the infra pages read its history")
+		}
+	}
 	admins, _ := f.GetStringSlice("infra-admins")
 	status, _ := f.GetString("hub-status-file")
 	key, _ := f.GetString("infra-ssh-key")
 	if dir == "" {
 		for _, name := range []string{"infra-admins", "infra-auditors", "hub-status-file", "infra-ssh-key", "infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-write", "sops-age-key-file", "infra-write-max-age", "infra-claims-absolute", "infra-managed-group", "infra-agent-group"} {
 			if f.Changed(name) {
-				return nil, fmt.Errorf("--%s needs --infra-repo", name)
+				return nil, fmt.Errorf("--%s needs --infra-repo (or --infra-dir)", name)
 			}
 		}
 		return nil, nil
 	}
 	if mode != auth.ModeOIDC {
-		return nil, errors.New("--infra-repo needs --auth oidc (or its name login): /infra is open only to people who signed in with the console login")
+		return nil, errors.New(flagName + " needs --auth oidc (or its name login): /infra is open only to people who signed in with the console login")
 	}
 	ia, err := auth.NewInfraAdmins(admins)
 	if err != nil {
@@ -751,12 +778,15 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 	write, _ := f.GetBool("infra-write")
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, fmt.Errorf("--infra-repo: %w", err)
+		return nil, fmt.Errorf("%s: %w", flagName, err)
 	}
-	if inside(ledgerDir, absDir) || inside(absDir, ledgerDir) {
+	if sharedDir == "" && (inside(ledgerDir, absDir) || inside(absDir, ledgerDir)) {
 		return nil, fmt.Errorf("--infra-repo %s and the data repository %s must be separate directories", dir, ledgerDir)
 	}
 	branch, _ := f.GetString("infra-branch")
+	if sharedDir != "" {
+		branch = store.Branch()
+	}
 	managed, _ := f.GetString("infra-managed-group")
 	agentGroup, _ := f.GetString("infra-agent-group")
 	rules := ansiblerepo.DefaultRules()
@@ -773,7 +803,10 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 	if write && app == nil {
 		return nil, errors.New("--infra-write needs --github-app-id: the editors push with an installation token that has Contents: write")
 	}
-	if app != nil {
+	if sharedDir != "" {
+		// the data repository's own clone and credentials do the fetching and the pushing
+		opts.Shared, opts.SharedWrite = store, write
+	} else if app != nil {
 		if key != "" {
 			return nil, errors.New("--infra-ssh-key and --github-app-id are two ways to fetch --infra-repo: use one")
 		}
@@ -783,7 +816,7 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 			opts.WriteAuth = &gitstore.GitAuth{Source: app, Perms: githubapp.Permissions{Contents: "write"}}
 		}
 	}
-	if key != "" {
+	if key != "" && sharedDir == "" {
 		opts.SSHKey = key
 		if kh := filepath.Join(filepath.Dir(key), "known_hosts"); fileExists(kh) {
 			opts.KnownHosts = kh
@@ -808,6 +841,9 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, mode st
 		return nil, err
 	}
 	go func() {
+		if sharedDir != "" { // the data repository's store keeps the clone fresh
+			return
+		}
 		if interval <= 0 { // --pull-interval 0: refreshed once, at start
 			if err := repo.Refresh(ctx); err != nil {
 				logger.Warn("infra repository refresh failed", "err", err)

@@ -581,7 +581,7 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) check(w http.ResponseWriter, r *http.Request) {
-	confirmed, _ := gitstore.ConfirmedRecords(r.Context(), s.o.Store.Config().Dir)
+	confirmed, _ := gitstore.ConfirmedRecords(r.Context(), s.o.Store.Config().Dir, s.o.Store.InfraDir())
 	issues, warnings := validate.Split(validate.RunWith(s.o.Store.Ledger(), validate.Options{Confirmed: func(coll, id string) bool { return confirmed[edit.RecordRef(coll, id)] }}))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": len(issues) == 0, "errors": issues, "warnings": warnings})
 }
