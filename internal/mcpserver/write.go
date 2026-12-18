@@ -39,6 +39,9 @@ type Backend interface {
 type Options struct {
 	Source  Source
 	Version string
+	// Title is the display name shown by MCP clients (serverInfo.title); the
+	// machine name stays "rackbook". Empty leaves it out.
+	Title string
 	// Backend enables the history tools and, unless ReadOnly, the write tools.
 	// Leave it nil for a read-only server (stdio).
 	Backend  Backend

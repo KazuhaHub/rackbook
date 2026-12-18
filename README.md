@@ -366,6 +366,7 @@ auth:
     viewer: ["mcphub:*"]
   mcp:
     resource: https://ledger.example.com/mcp      # the public URL of /mcp
+    name: Kazuha Hub RackBook MCP                 # optional: display name offered to MCP clients (see below)
     trusted_issuers:
       - issuer: https://mcp.example.com            # MCPHub
         kind: mcphub                               # alias defaults to "mcphub"
@@ -426,7 +427,18 @@ without the write scope the write tools are refused; viewers never write.
 a valid token that grants no role gets `403` with `error="insufficient_scope"`.
 The metadata (`/.well-known/oauth-protected-resource`, also under `/mcp`
 as RFC 9728 asks) lists the resource, the issuers, the scopes and
-`bearer_methods_supported: ["header"]`.
+`bearer_methods_supported: ["header"]` and `resource_name`.
+
+`auth.mcp.name` (optional, at most 100 characters, no control, invisible or
+line-separator characters) is the display name Rackbook offers to MCP clients:
+as `resource_name` in that metadata and as the MCP server title
+(`serverInfo.title`; the machine name stays `rackbook`), for clients that
+display them. Without it the name is `branding.name` plus " MCP" (what the
+sign-in page shows), or "Rackbook MCP" when there is no branding name; the site
+`title` is not used unless you set it here yourself, because the metadata is
+public before login. After a config reload the metadata changes at once on the
+server but may be cached for up to 5 minutes (`Cache-Control: max-age=300`);
+`serverInfo.title` is read at start, so it changes at restart.
 
 #### MCPHub
 
@@ -2492,6 +2504,12 @@ Authentik、Google 等）。在 IdP 注册应用，重定向地址为 `<base-url
 （不能由用户自行修改），否则改用 `identity: subject`。服务器用带写权限的 deploy key 克隆数据仓库，
 前面放反向代理或 Cloudflare 终结 TLS，并用 `--trusted-proxy` 指明代理地址；compose 示例见上文 “Deployment”。
 `/mcp` 与 `/.well-known/oauth-protected-resource*` 使用各自的 Bearer 令牌，不需要在前面加登录。
+
+`auth.mcp.name`（可选，最多 100 个字符，不含控制字符、不可见字符和行分隔符）是 Rackbook 提供给 MCP 客户端的显示名称：
+作为受保护资源元数据里的 `resource_name` 和 MCP 服务器标题（`serverInfo.title`，机器名仍是 `rackbook`），由会显示它们的客户端使用。
+不填则为 `branding.name` 加 " MCP"（与登录页显示的一致），没有品牌名称时为 "Rackbook MCP"；除非你自己在这里填写，否则不会使用站点 `title`，
+因为元数据在登录前是公开的。配置重载后服务器上的元数据立即改变，但可能被缓存最多 5 分钟（`Cache-Control: max-age=300`）；
+`serverInfo.title` 只在启动时读取，重启后才改变。
 
 没有 MCPHub、Entra、Keycloak 时，Rackbook 可以自己当授权服务器（`auth.mcp.builtin_issuer`，v0.6.0）：
 符合 MCP 授权规范（OAuth 2.1，PKCE S256，`resource` 绑定，客户端元数据文档或动态注册，刷新令牌每次轮换）。

@@ -46,7 +46,7 @@ func NewWithOptions(o Options) *mcp.Server {
 	if writes {
 		ins += writeInstructionsV2
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "rackbook", Version: o.Version}, &mcp.ServerOptions{Instructions: ins})
+	s := mcp.NewServer(&mcp.Implementation{Name: "rackbook", Title: o.Title, Version: o.Version}, &mcp.ServerOptions{Instructions: ins})
 	t := &tools{src: o.Source, backend: o.Backend, readOnly: o.ReadOnly, log: o.Logger, version: o.Version, names: map[string]bool{},
 		idem: &idempotency{entries: map[string]idemEntry{}, now: time.Now}}
 	if t.log == nil {

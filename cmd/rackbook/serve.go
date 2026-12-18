@@ -382,7 +382,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	authn.SetBearer(resource)
 	meta := resource.MetadataHandler()
-	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: store.Ledger, Version: version, Backend: store, ReadOnly: readOnly, Logger: logger})
+	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: store.Ledger, Version: version, Title: cfg.MCPDisplayName(), Backend: store, ReadOnly: readOnly, Logger: logger})
 	// What a local account owns outside the account store is revoked with it: the pending revocations of every account are
 	// carried out now, before the server serves, and retried every minute (5.11).
 	if localSvc != nil {

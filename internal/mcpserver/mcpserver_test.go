@@ -30,6 +30,24 @@ func connect(t *testing.T) *mcp.ClientSession {
 	return cs
 }
 
+func TestServerTitle(t *testing.T) {
+	t.Parallel()
+	l := ledger.Load(testutil.LoadConfig(t, testutil.CopyExample(t)), nil)
+	srv := NewWithOptions(Options{Source: func() *ledger.Ledger { return l }, Version: "test", Title: "Kazuha Hub RackBook MCP"})
+	ts := httptest.NewServer(Handler(srv, false))
+	defer ts.Close()
+	// Over HTTP, as a connector reaches it: the initialize result carries the title.
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: ts.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res := cs.InitializeResult()
+	if res == nil || res.ServerInfo == nil || res.ServerInfo.Name != "rackbook" || res.ServerInfo.Title != "Kazuha Hub RackBook MCP" {
+		t.Fatalf("initialize result %+v", res)
+	}
+}
+
 func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {
 	t.Helper()
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
