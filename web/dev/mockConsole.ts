@@ -185,6 +185,7 @@ export function createConsoleMock(scenarios: Set<string>) {
       if (['system.reboot', 'apt.upgrade', 'packages.repair'].includes(action) && body.confirm !== true) {
         return json(res, 400, { error: 'confirm_required', message: `${action} needs confirm: true` })
       }
+      if (scenarios.has('toomany')) return json(res, 503, { error: 'too_many', message: 'too many console sessions are open' })
       if (state() === 'hub_unavailable') return json(res, 503, { error: 'hub_unavailable', detail: 'missing', message: 'the console hub cannot be reached' })
       if (state() === 'not_listening') return json(res, 409, { error: 'not_listening', hub: 'not_listening', message: 'the host is not listening' })
       if (scenarios.has('busy') || running) return json(res, 409, { error: 'busy', scope: 'host', message: 'another console session is open on this host' })

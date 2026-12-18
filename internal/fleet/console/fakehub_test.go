@@ -269,10 +269,11 @@ type pairedStream struct {
 	Session string
 	r       io.Reader
 	w       io.Writer
-	flush   func()
+	fl      *http.ResponseController
 	done    chan struct{}
 	once    sync.Once
-	wmu     sync.Mutex
+	wmu     sync.Mutex // serializes the writes and guards ended
+	ended   bool       // the hub's handler has returned
 	rdl     time.Time
 	mu      sync.Mutex
 }
@@ -286,12 +287,15 @@ func (h *fakeHub) pairWith(session string) <-chan *pairedStream {
 		w.WriteHeader(http.StatusOK)
 		fl := http.NewResponseController(w)
 		fl.Flush()
-		ps := &pairedStream{Session: session, r: r.Body, w: w, flush: func() { fl.Flush() }, done: make(chan struct{})}
+		ps := &pairedStream{Session: session, r: r.Body, w: w, fl: fl, done: make(chan struct{})}
 		ch <- ps
 		select {
 		case <-ps.done:
 		case <-r.Context().Done():
 		}
+		// The ResponseWriter must not be touched once the handler returns (the server flushes it then): from here on a write
+		// that is still on its way is refused.
+		ps.finish()
 	}
 	h.mu.Unlock()
 	return ch
@@ -299,6 +303,22 @@ func (h *fakeHub) pairWith(session string) <-chan *pairedStream {
 
 // Conn is the stream as a net.Conn (the Rackbook end of the hub's splice).
 func (p *pairedStream) Conn() net.Conn { return &pairedConn{p: p} }
+
+// finish is called by the hub's handler before it returns. It waits for a write in progress, and later writes fail.
+func (p *pairedStream) finish() {
+	p.wmu.Lock()
+	p.ended = true
+	p.wmu.Unlock()
+}
+
+// flush sends what was written, unless the handler has returned.
+func (p *pairedStream) flush() {
+	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	if !p.ended {
+		p.fl.Flush()
+	}
+}
 
 func (p *pairedStream) close() { p.once.Do(func() { close(p.done) }) }
 
@@ -333,8 +353,13 @@ func (c *pairedConn) Read(b []byte) (int, error) {
 func (c *pairedConn) Write(b []byte) (int, error) {
 	c.p.wmu.Lock()
 	defer c.p.wmu.Unlock()
+	if c.p.ended {
+		return 0, io.ErrClosedPipe
+	}
 	n, err := c.p.w.Write(b)
-	c.p.flush()
+	if err == nil {
+		err = c.p.fl.Flush()
+	}
 	return n, err
 }
 func (c *pairedConn) Close() error                  { c.p.close(); return nil }

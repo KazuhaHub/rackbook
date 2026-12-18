@@ -210,11 +210,12 @@ export function errorKey(e: ErrorLike): string {
     case 'not_found':
     case 'forbidden':
     case 'agent_refused':
+    case 'too_many':
       return e.code
     case 'hub_unavailable':
       return 'hub_unavailable'
     case 'host_key':
-      return reason === 'missing' || reason === 'not_in_sops_rule' ? `host_key_${reason}` : 'host_key'
+      return reason === 'missing' || reason === 'not_in_sops_rule' || reason === 'not_this_host' ? `host_key_${reason}` : 'host_key'
     default:
       return e.unreachable ? 'unreachable' : 'other'
   }

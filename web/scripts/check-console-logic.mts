@@ -510,6 +510,15 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
     ['sign-in with groups cut off', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc', groups: 'overage' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC)): the identity provider sent too many groups; the ones past the limit were not used' }],
     ['sign-in with both cut off', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc', groups: 'overage', app_roles: 'overage' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC)): the identity provider sent too many groups; the ones past the limit were not used; the identity provider sent too many app roles; the ones past the limit were not used' }],
     ['plain sign-in is unchanged', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC))' }],
+    ['console finished, cancelled before the run', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'journal.tail', outcome: 'cancelled' }, { 'en-US': 'the console action “Show logs” on alpha-host ended: cancelled before it started', 'zh-CN': 'alpha-host 上的远程控制台操作“查看日志”已结束：开始前已取消' }],
+    ['console finished, lost by a timeout', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'lost', code: 'timeout' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: connection lost (the machine did not answer in time)' }],
+    ['console finished, internal', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'internal', code: 'internal' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: internal error (Rackbook hit an internal error)' }],
+    ['console finished, refused for another reason', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'refused', code: 'other' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: refused by the machine (another reason)' }],
+    ['console refused, cancelled', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'cancelled' }, { 'en-US': 'was refused the console action “Status” on alpha-host: the browser left first', 'zh-CN': '在 alpha-host 上执行远程控制台操作“状态”被拒绝：浏览器先离开了' }],
+    ['console refused, too many sessions', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'too_many' }, { 'en-US': 'was refused the console action “Status” on alpha-host: too many sessions were open' }],
+    ['console refused, not listening with the hub reason', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'not_listening', reason: 'unknown_host' }, { 'en-US': 'was refused the console action “Status” on alpha-host: the machine was not listening (unknown_host)' }],
+    ['console refused, hub unavailable with its detail', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'hub_unavailable', reason: 'refused' }, { 'en-US': 'was refused the console action “Status” on alpha-host: the hub could not be reached (refused)' }],
+    ['console refused, key of another host', { time: '', area: 'infra', kind: 'console_refused', host: 'alpha-host', action: 'unit.status', code: 'host_key', reason: 'not_this_host' }, { 'en-US': 'was refused the console action “Status” on alpha-host: no usable age key for the machine (also another machine’s key)', 'zh-CN': '在 alpha-host 上执行远程控制台操作“状态”被拒绝：没有可用的机器 age 密钥（同时是另一台机器的密钥）' }],
   ]
   for (const loc of ['zh-CN', 'en-US', 'zh-TW'] as const) {
     await activateLocale(loc)
@@ -632,10 +641,11 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('no error object', failureKey(undefined), 'failed')
 
   const err = (code: string, body: Record<string, unknown> = {}, message = 'm', unreachable = false) => ({ code, message, body, unreachable })
-  const codes = ['fresh_signin_required', 'fresh_signin_unavailable', 'not_listening', 'busy', 'read_only', 'audit_unavailable', 'confirm_required', 'hub_unavailable']
+  const codes = ['fresh_signin_required', 'fresh_signin_unavailable', 'not_listening', 'busy', 'read_only', 'audit_unavailable', 'confirm_required', 'hub_unavailable', 'too_many']
   eq('error keys', codes.map((c) => errorKey(err(c))), codes)
   eq('host key missing', errorKey(err('host_key', { reason: 'missing' })), 'host_key_missing')
   eq('host key not in the rule', errorKey(err('host_key', { reason: 'not_in_sops_rule' })), 'host_key_not_in_sops_rule')
+  eq('host key of another host', errorKey(err('host_key', { reason: 'not_this_host' })), 'host_key_not_this_host')
   eq('host key, another reason', errorKey(err('host_key', { reason: 'x' })), 'host_key')
   eq('unknown error code', errorKey(err('strange')), 'other')
   eq('unreachable server', errorKey(err('unreachable', {}, 'm', true)), 'unreachable')
