@@ -26,8 +26,6 @@ const (
 
 	// refreshEvery bounds how often the cookie is re-issued for activity.
 	refreshEvery = 5 * time.Minute
-	// enrolWindow is how recent an OIDC login must be to add a passkey.
-	enrolWindow = 10 * time.Minute
 
 	// maxCookieBytes is the longest session cookie value the server reads.
 	maxCookieBytes = 4096

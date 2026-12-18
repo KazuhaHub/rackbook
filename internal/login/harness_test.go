@@ -291,6 +291,8 @@ type browser struct {
 	e   *env
 	c   *http.Client
 	jar http.CookieJar
+	// user is who signed in through single sign-on here last (the provider's name for them)
+	user string
 }
 
 func (e *env) browser() *browser {
@@ -363,6 +365,7 @@ func (b *browser) setCookie(name, value string) {
 // (the redirect issued by the callback).
 func (b *browser) login(user, ret string) resp {
 	b.t.Helper()
+	b.user = user
 	start := "/auth/oidc/start"
 	if ret != "" {
 		start += "?return=" + url.QueryEscape(ret)

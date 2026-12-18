@@ -65,7 +65,16 @@ export function IssueList({ issues }: { issues: Issue[] }) {
 export function ReauthNotice({ need }: { need: FreshNeed | null }) {
   const qc = useQueryClient()
   const [failed, setFailed] = useState(false)
-  const n = need ?? { method: 'sso' as const, signin: '/auth/oidc/start?fresh=1', maxAgeSeconds: 900 }
+  if (!need) {
+    // the server did not say how this sign-in can be renewed: do not guess
+    return (
+      <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+        <p className="font-medium">{t.infra.edit.reauth.title}</p>
+        <p className="mt-1 text-muted-foreground">{t.errors.freshUnavailable}</p>
+      </div>
+    )
+  }
+  const n = need
   const how = t.infra.edit.reauth.how[n.method]
   const renew = async () => {
     setFailed(false)

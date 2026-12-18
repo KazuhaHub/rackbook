@@ -56,8 +56,9 @@ function Detail({ children }: { children: React.ReactNode }) {
 /** The prompt for a sign-in from the last minutes, renewed the way the person signed in: at the provider or the password page, or by passkey here. */
 function SignInNotice({ minutes, alert, need, onRenewed }: { minutes: number; alert: boolean; need: FreshNeed | null; onRenewed: () => void }) {
   const [failed, setFailed] = useState(false)
-  const n = need ?? { method: 'sso' as const, signin: '/auth/oidc/start?fresh=1', maxAgeSeconds: 900 }
+  const n = need
   const renew = async () => {
+    if (!n) return
     setFailed(false)
     if (!renewsInPlace(n)) return goRenew(n)
     try {
@@ -70,11 +71,13 @@ function SignInNotice({ minutes, alert, need, onRenewed }: { minutes: number; al
     <div role={alert ? 'alert' : 'status'} className={amberBox}>
       <p className="font-medium">{t.infra.console.signin.title}</p>
       <p className="mt-1 text-muted-foreground">{t.infra.console.signin.body(minutes)}</p>
-      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.how[n.method]}</p>
+      <p className="mt-1 text-muted-foreground">{n ? t.infra.edit.reauth.how[n.method] : t.errors.freshUnavailable}</p>
       {failed && <p className="mt-1 text-destructive">{t.infra.edit.reauth.passkeyFailed}</p>}
-      <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
-        {t.infra.console.signin.action}
-      </Button>
+      {n && (
+        <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
+          {t.infra.console.signin.action}
+        </Button>
+      )}
     </div>
   )
 }

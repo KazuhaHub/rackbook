@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/edit"
 	"github.com/kazuhahub/rackbook/internal/ledger"
@@ -225,8 +227,9 @@ func Apply(cfg *config.Config, req Request) (*edit.Result, error) {
 	return res, nil
 }
 
-// confineConfig refuses a plan whose new rackbook.yml differs from the old one anywhere but the collection entries of the types
-// the request names and the rules list (*edit.ConfinementError).
+// confineConfig refuses a plan whose new rackbook.yml differs from the old one anywhere but the collection entry of the type being
+// changed and the rules that type owns (*edit.ConfinementError). A name in the body that differs from the one in the request counts
+// only when it is a real rename to a key that does not exist yet; any other name is a way to reach another type's entry.
 func confineConfig(cfg *config.Config, req Request, p *Plan) error {
 	rel := configRel(cfg)
 	next, ok := p.files[rel]
@@ -237,11 +240,56 @@ func confineConfig(cfg *config.Config, req Request, p *Plan) error {
 	if err != nil {
 		return err
 	}
-	allowed := [][]string{{"rules"}, {"collections", req.Name}}
+	names := []string{req.Name}
 	if req.Type != nil && req.Type.Name != "" && req.Type.Name != req.Name {
-		allowed = append(allowed, []string{"collections", req.Type.Name})
+		if cfg.Collection(req.Type.Name) != nil {
+			return &edit.ConfinementError{Path: "collections." + req.Type.Name}
+		}
+		names = append(names, req.Type.Name)
 	}
-	return edit.Confined(old, next, allowed...)
+	oldRest, err := withoutOwnedRules(old, names)
+	if err != nil {
+		return err
+	}
+	nextRest, err := withoutOwnedRules(next, names)
+	if err != nil {
+		return err
+	}
+	var allowed [][]string
+	for _, n := range names {
+		allowed = append(allowed, []string{"collections", n})
+	}
+	return edit.Confined(oldRest, nextRest, allowed...)
+}
+
+// withoutOwnedRules is the file with the rules the named types own (owns) taken out of its rules list: what is left of the list
+// is what a type change may not touch. The result is data, not the original text.
+func withoutOwnedRules(src []byte, names []string) ([]byte, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return nil, fmt.Errorf("rackbook.yml does not parse: %w", err)
+	}
+	list, _ := doc["rules"].([]any)
+	var rest []any
+	for _, item := range list {
+		var r config.Rule
+		if raw, err := yaml.Marshal(item); err == nil && yaml.Unmarshal(raw, &r) == nil {
+			owned := false
+			for _, n := range names {
+				owned = owned || owns(r, n)
+			}
+			if owned {
+				continue
+			}
+		}
+		rest = append(rest, item)
+	}
+	if len(rest) == 0 {
+		delete(doc, "rules")
+	} else {
+		doc["rules"] = rest
+	}
+	return yaml.Marshal(doc)
 }
 
 // scanRequest scans what a type change would write: the defaults, examples,

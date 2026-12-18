@@ -73,15 +73,16 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, retried 
       }
     }
     // A change that needs a fresh sign-in (internal/auth/reauth.go): a passkey is asked for in place and the request is tried once more;
-    // single sign-on and a local account go to the page that renews it and come back here. The infra pages show their own notice instead.
+    // single sign-on and a local account get a banner that renews it in a new tab. The infra pages show their own notice instead.
     const need = res.status === 403 && body?.error === 'fresh_signin_required' ? freshNeed(body) : null
     if (need && renewsInPlace(need) && !retried) {
       const { confirmWithPasskey } = await import('./freshSignIn')
       const renewed = await confirmWithPasskey(need).catch(() => false)
       if (renewed) return apiFetch<T>(path, init, true)
-    } else if (need && !renewsInPlace(need) && !path.startsWith('/infra') && !window.location.pathname.startsWith('/auth/')) {
-      const { goRenew } = await import('./freshSignIn')
-      goRenew(need)
+    } else if (need && !renewsInPlace(need) && !path.startsWith('/infra')) {
+      // not by leaving the page: what was typed in an editor would be lost. A banner offers the renewal in a new tab.
+      const { announceFresh } = await import('./freshSignIn')
+      announceFresh(need)
     }
     // A refused secret is shown like a validation error, on the field it was found in.
     const findings: CheckError[] | undefined =
@@ -107,6 +108,8 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, retried 
 export function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
     if (e.code === 'creator_role_from_claims') return t.errors.tokenCreatorClaims
+    if (e.code === 'fresh_signin_required') return t.errors.freshRequired
+    if (e.code === 'fresh_signin_unavailable') return e.body?.reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable
     if (e.statusCode === 403) return t.errors.readOnly
     if (e.code === 'history_rewritten') return t.errors.historyRewritten
     if (e.code === 'config_error') return t.errors.configError

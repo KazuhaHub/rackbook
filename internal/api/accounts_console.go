@@ -488,9 +488,13 @@ func (s *server) mineTOTPRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 // localFresh is local plus a fresh sign-in: adding a passkey to one's own account gives a way to sign in as the account, and so
-// is one of the actions that need it. The other changes of one's own account (password, authenticator, renaming and removing a
+// is one of the actions that need it. The exception is an account with no second factor yet: it can never be fresh, and its first
+// authenticator or passkey is how it becomes able to, so for it this keeps the recent authentication of localWrite. The other changes of one's own account (password, authenticator, renaming and removing a
 // passkey, ending sessions) keep the recent authentication of localWrite.
 func (s *server) localFresh(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if id := auth.FromContext(r.Context()); id != nil && id.NoSecondFactor {
+		return s.localWrite(w, r)
+	}
 	u, ok := s.local(w, r)
 	if !ok || s.needFresh(w, r) {
 		return "", false

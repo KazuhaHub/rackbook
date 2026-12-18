@@ -442,17 +442,20 @@ func (p *passkeys) freshGuard(w http.ResponseWriter, r *http.Request) (session, 
 
 // Enrolment --------------------------------------------------------------------
 
-// enrolGuard checks what adding a passkey needs: an editable server and an
-// OIDC login within the last 10 minutes.
+// enrolGuard checks what adding a passkey needs: an editable server and a
+// fresh sign-in (auth.FreshSignIn), the same check as every other change that gives a way to sign in as someone.
 func (p *passkeys) enrolGuard(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
 	if p.s.o.ReadOnly {
 		writeErr(w, http.StatusForbidden, "read_only", "the ledger is read-only")
 		return nil, false
 	}
 	who := auth.FromContext(r.Context())
-	sess, err := p.s.readSession(r)
-	if who == nil || err != nil || who.Method != auth.MethodOIDC || sess.OIDCAt == 0 || p.s.now().Sub(time.Unix(sess.OIDCAt, 0)) > enrolWindow {
+	if who == nil || who.Method != auth.MethodOIDC || who.Token != "" || who.Via != "" {
 		writeErr(w, http.StatusForbidden, "recent_login_required", "log in again with your organisation account to add a passkey")
+		return nil, false
+	}
+	if !auth.FreshSignIn(who, p.s.now()) {
+		writeJSON(w, http.StatusForbidden, auth.FreshBody(who))
 		return nil, false
 	}
 	return who, true
@@ -667,10 +670,10 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request) {
 		out["sessionEnds"] = time.Unix(sess.Issued, 0).Add(s.limitOf(sess)).UTC().Format(time.RFC3339)
 	}
 	if s.pk != nil {
-		if sess, err := s.readSession(r); err == nil && sess.Method == auth.MethodOIDC && sess.OIDCAt != 0 {
-			until := time.Unix(sess.OIDCAt, 0).Add(enrolWindow)
+		if who.Method == auth.MethodOIDC && !who.FreshAt.IsZero() {
+			until := who.FreshAt.Add(auth.FreshSignInWindow)
 			out["enrolUntil"] = until.UTC().Format(time.RFC3339)
-			out["canEnrol"] = !s.o.ReadOnly && s.now().Before(until)
+			out["canEnrol"] = !s.o.ReadOnly && auth.FreshSignIn(who, s.now())
 		}
 		if file, err := s.pk.store.load(); err != nil {
 			out["passkeyError"] = "the credential file does not load"

@@ -383,6 +383,32 @@ func TestOwnAccountChangesKeepTheRecentAuthentication(t *testing.T) {
 	}
 }
 
+// An account with no second factor can never be fresh, and its first authenticator or passkey is how it becomes able to: for it,
+// adding a passkey keeps the recent authentication of the other changes of its own account, and nothing is asked that it cannot give.
+func TestFirstPasskeyOfAnAccountWithNoSecondFactor(t *testing.T) {
+	t.Parallel()
+	e := newAccountsEnv(t, rolesOpts{})
+	none := hdrPlus(local("vera"), "X-No-Second-Factor", "1")
+	for _, r := range selfRoutes {
+		if !slices.Contains(freshOnly, r.path) {
+			continue
+		}
+		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), none); code != 200 {
+			t.Errorf("%s %s with no second factor: %d %v", r.method, r.path, code, m)
+		}
+	}
+	// the window of the recent authentication still applies to it
+	e.recent.Store(false)
+	for _, r := range selfRoutes {
+		if !slices.Contains(freshOnly, r.path) {
+			continue
+		}
+		if code, m, _ := e.do(t, r.method, r.path, bodyFor(r), none); code != 403 || m["error"] != "reauth_required" {
+			t.Errorf("%s %s with no second factor, not recent: %d %v", r.method, r.path, code, m)
+		}
+	}
+}
+
 func TestAccountsRequestsAreSameOriginJSON(t *testing.T) {
 	t.Parallel()
 	e := newAccountsEnv(t, rolesOpts{})

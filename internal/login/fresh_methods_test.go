@@ -134,7 +134,6 @@ func TestPasskeyFreshAssertionRenewsTheSession(t *testing.T) {
 	if ev := e.last(); ev.Event != "reauth" || ev.Method != auth.MethodPasskey || ev.Identity != "kazuha@kazuha.org" {
 		t.Fatalf("audit: %+v", ev)
 	}
-	// a ceremony is single-use
 	e.clk.Advance(20 * time.Minute)
 	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("it ages out again")
@@ -218,5 +217,69 @@ func TestLocalSessionIsFreshOnlyWithASecondFactor(t *testing.T) {
 	b = e.localBrowser("alice")
 	if id := e.identityOfBrowser(b); !id.NoSecondFactor || auth.FreshSignIn(id, e.clk.Now()) {
 		t.Fatalf("after removing the factor: %+v", id)
+	}
+}
+
+// assertion begins a ceremony at beginPath and answers it with the device, returning the ceremony and the body of the assertion.
+func (d *device) assertion(b *browser, beginPath string) (string, string) {
+	d.e.t.Helper()
+	begin := b.postJSON(beginPath, `{}`)
+	if begin.StatusCode != 200 {
+		d.e.t.Fatalf("begin %s: %d %s", beginPath, begin.StatusCode, begin.Body)
+	}
+	var c ceremony
+	if err := json.Unmarshal([]byte(begin.Body), &c); err != nil {
+		d.e.t.Fatal(err)
+	}
+	opts, err := virtualwebauthn.ParseAssertionOptions(string(c.Options))
+	if err != nil {
+		d.e.t.Fatal(err)
+	}
+	return c.Ceremony, virtualwebauthn.CreateAssertionResponse(d.rp, d.auth, d.cred, *opts)
+}
+
+// A sign-in ceremony only prefers user verification, so an assertion that did not verify the person completes it; finishing the
+// confirmation with it must fail, because the confirmation checks the flag itself and not only what the ceremony asked for.
+func TestPasskeyFreshRefusesASignInCeremonyWithoutUserVerification(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{passkeys: true, nogit: true})
+	dev := e.enrolled("admin")
+	b := e.browser()
+	if r := dev.login(b, ""); r.StatusCode != 200 {
+		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
+	}
+	e.clk.Advance(20 * time.Minute)
+	dev.auth.Options.UserNotVerified = true
+	cer, body := dev.assertion(b, "/auth/passkey/begin")
+	if fin := b.postJSON(auth.PasskeyFreshPath+"/finish?ceremony="+url.QueryEscape(cer), body); fin.StatusCode != 401 {
+		t.Fatalf("an unverified assertion of a sign-in ceremony: %d %s", fin.StatusCode, fin.Body)
+	}
+	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
+		t.Fatal("the session became fresh")
+	}
+}
+
+// A ceremony and its assertion are used once: sending the same pair again is refused, and does not move the fresh time.
+func TestPasskeyFreshAssertionCannotBeReplayed(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{passkeys: true, nogit: true})
+	dev := e.enrolled("admin")
+	b := e.browser()
+	if r := dev.login(b, ""); r.StatusCode != 200 {
+		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
+	}
+	e.clk.Advance(20 * time.Minute)
+	cer, body := dev.assertion(b, auth.PasskeyFreshPath+"/begin")
+	target := auth.PasskeyFreshPath + "/finish?ceremony=" + url.QueryEscape(cer)
+	if fin := b.postJSON(target, body); fin.StatusCode != 200 {
+		t.Fatalf("the first time: %d %s", fin.StatusCode, fin.Body)
+	}
+	at := e.identityOfBrowser(b).FreshAt
+	e.clk.Advance(5 * time.Minute)
+	if fin := b.postJSON(target, body); fin.StatusCode != 401 {
+		t.Fatalf("the same ceremony and assertion again: %d %s", fin.StatusCode, fin.Body)
+	}
+	if got := e.identityOfBrowser(b).FreshAt; !got.Equal(at) {
+		t.Fatalf("the replay moved the fresh time: %s -> %s", at, got)
 	}
 }

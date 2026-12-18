@@ -13,6 +13,7 @@ import (
 	"github.com/descope/virtualwebauthn"
 
 	"github.com/kazuhahub/rackbook/internal/api"
+	"github.com/kazuhahub/rackbook/internal/auth"
 )
 
 // device is a software authenticator.
@@ -38,8 +39,17 @@ type ceremony struct {
 	Options  json.RawMessage `json:"options"`
 }
 
-// enrol runs the registration ceremony from the account page.
+// enrol runs the registration ceremony from the account page. Adding a passkey needs a fresh sign-in, so a browser that signed in
+// the ordinary way first signs in again as the provider's forced sign-in does; enrolRaw does not.
 func (d *device) enrol(b *browser, name string) resp {
+	d.e.t.Helper()
+	if b.user != "" && !auth.FreshSignIn(d.e.identityOfBrowser(b), d.e.clk.Now()) {
+		b.loginFresh(b.user, "")
+	}
+	return d.enrolRaw(b, name)
+}
+
+func (d *device) enrolRaw(b *browser, name string) resp {
 	d.e.t.Helper()
 	begin := b.postJSON("/api/account/passkeys/begin", `{"name":`+jsonStr(name)+`}`)
 	if begin.StatusCode != 200 {
@@ -95,7 +105,7 @@ func TestPasskeyEnrolAndLogin(t *testing.T) {
 	if r := b.get("/auth/config"); !strings.Contains(r.Body, `"passkeys":true`) {
 		t.Fatalf("config: %s", r.Body)
 	}
-	b.login("admin", "")
+	b.loginFresh("admin", "")
 
 	r := b.get("/api/account")
 	var acc map[string]any
@@ -143,7 +153,7 @@ func TestPasskeyEnrolAndLogin(t *testing.T) {
 	}
 
 	// A passkey session cannot enrol (it needs a recent OIDC login) ...
-	if fin := e.newDevice().enrol(b2, "Another"); fin.StatusCode != 403 || !strings.Contains(fin.Body, "recent_login_required") {
+	if fin := e.newDevice().enrolRaw(b2, "Another"); fin.StatusCode != 403 || !strings.Contains(fin.Body, "recent_login_required") {
 		t.Fatalf("enrol from a passkey session: %d %s", fin.StatusCode, fin.Body)
 	}
 	// ... but it can open the account page.
@@ -154,13 +164,18 @@ func TestPasskeyEnrolAndLogin(t *testing.T) {
 	}
 }
 
-func TestPasskeyEnrolNeedsARecentOIDCLogin(t *testing.T) {
+func TestPasskeyEnrolNeedsAFreshSignIn(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, options{passkeys: true, nogit: true})
 	b := e.browser()
 	b.login("admin", "")
-	e.clk.Advance(enrolWindow - time.Minute)
-	if fin := e.newDevice().enrol(b, "ok"); fin.StatusCode != 201 {
+	// an ordinary sign-in is not a fresh one: the answer says how to make it one
+	if fin := e.newDevice().enrolRaw(b, "plain"); fin.StatusCode != 403 || !strings.Contains(fin.Body, `"fresh_signin_required"`) || !strings.Contains(fin.Body, `"method":"sso"`) {
+		t.Fatalf("after an ordinary sign-in: %d %s", fin.StatusCode, fin.Body)
+	}
+	b.loginFresh("admin", "")
+	e.clk.Advance(auth.FreshSignInWindow - time.Minute)
+	if fin := e.newDevice().enrolRaw(b, "ok"); fin.StatusCode != 201 {
 		t.Fatalf("within the window: %d %s", fin.StatusCode, fin.Body)
 	}
 	e.clk.Advance(2 * time.Minute)
@@ -169,13 +184,8 @@ func TestPasskeyEnrolNeedsARecentOIDCLogin(t *testing.T) {
 	if acc["canEnrol"] != false {
 		t.Fatalf("canEnrol after the window: %v", acc)
 	}
-	if fin := e.newDevice().enrol(b, "late"); fin.StatusCode != 403 || !strings.Contains(fin.Body, "recent_login_required") {
+	if fin := e.newDevice().enrolRaw(b, "late"); fin.StatusCode != 403 || !strings.Contains(fin.Body, `"fresh_signin_required"`) {
 		t.Fatalf("after the window: %d %s", fin.StatusCode, fin.Body)
-	}
-	// Logging in again with OIDC opens the window again.
-	b.login("admin", "")
-	if fin := e.newDevice().enrol(b, "again"); fin.StatusCode != 201 {
-		t.Fatalf("after a new login: %d %s", fin.StatusCode, fin.Body)
 	}
 }
 
@@ -343,7 +353,7 @@ func TestPasskeysReadOnlyAndCorruptFile(t *testing.T) {
 	e := newEnv(t, options{passkeys: true, nogit: true, readOnly: true})
 	b := e.browser()
 	b.login("admin", "")
-	if r := e.newDevice().enrol(b, "x"); r.StatusCode != 403 || !strings.Contains(r.Body, "read_only") {
+	if r := e.newDevice().enrolRaw(b, "x"); r.StatusCode != 403 || !strings.Contains(r.Body, "read_only") {
 		t.Fatalf("read-only enrol: %d %s", r.StatusCode, r.Body)
 	}
 

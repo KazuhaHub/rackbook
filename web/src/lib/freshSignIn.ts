@@ -27,6 +27,20 @@ export async function confirmWithPasskey(need: FreshNeed): Promise<boolean> {
   return true
 }
 
+const FRESH_EVENT = 'rackbook:fresh-signin-needed'
+
+/** Tells the page that a change was refused for want of a fresh sign-in, so the banner can offer to renew it without leaving the page. */
+export function announceFresh(need: FreshNeed): void {
+  window.dispatchEvent(new CustomEvent<FreshNeed>(FRESH_EVENT, { detail: need }))
+}
+
+/** Listens for announceFresh; returns the way to stop. */
+export function onFreshNeeded(cb: (need: FreshNeed) => void): () => void {
+  const h = (e: Event) => cb((e as CustomEvent<FreshNeed>).detail)
+  window.addEventListener(FRESH_EVENT, h)
+  return () => window.removeEventListener(FRESH_EVENT, h)
+}
+
 /** Goes to renew the sign-in (single sign-on, or a local account's password and second factor) and comes back to this page. */
 export function goRenew(need: FreshNeed, returnTo = currentPage()): void {
   window.location.assign(freshUrl(need, returnTo))
