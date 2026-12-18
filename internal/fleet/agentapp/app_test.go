@@ -509,3 +509,30 @@ func TestConsoleFlagsAreTestOnly(t *testing.T) {
 		t.Errorf("the environment redirected the console file:\n%s", out)
 	}
 }
+
+func TestCheckConfigSources(t *testing.T) {
+	old := sigstoreManager
+	sigstoreManager = func(cfg agent.Config) *sigstorever.Manager {
+		m := cfg.SigstoreManager()
+		m.Offline = true
+		return m
+	}
+	defer func() { sigstoreManager = old }()
+	w := agenttest.NewWorld(t)
+	hub := w.StartHub()
+	envFile := writeEnvFile(t, w, "verify", []string{hub.URL}, []string{hub.Pin})
+	data, _ := os.ReadFile(envFile)
+	content := strings.Replace(string(data), "INFRA_AGENT_SIGSTORE_REPO_ID=1462297697\n", "INFRA_AGENT_SOURCES=KazuhaHub/infra=1462297697,KazuhaHub/ledger=1462697883\n", 1)
+	p := filepath.Join(w.Dir, "sources.env")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runAgent(t, nil, "check-config", "--env-file", p)
+	if code != 0 || !strings.Contains(out, "source:    KazuhaHub/infra, identity ") || !strings.Contains(out, "repo ID 1462697883") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	// The hidden --repo flag next to the list would be two lists.
+	if code, _, errs := runAgent(t, nil, "check-config", "--env-file", p, "--repo", "Org/x"); code != 2 || !strings.Contains(errs, "SOURCES") {
+		t.Errorf("--repo with sources: exit %d %s", code, errs)
+	}
+}
