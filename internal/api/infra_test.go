@@ -72,6 +72,27 @@ func (ts testSessions) Identify(w http.ResponseWriter, r *http.Request) (*auth.I
 		}
 		id.OIDCAt = ts.now().Add(-time.Duration(age) * time.Second)
 	}
+	// the fresh sign-in of a person's session (auth.FreshSignIn): as old as the sign-in (X-Signed-In-Age, default a minute) unless
+	// X-Fresh-Age (seconds) says otherwise, and "none" for a session that never had one. Other methods are never fresh, whatever
+	// the header says.
+	switch m {
+	case auth.MethodOIDC, auth.MethodPasskey, auth.MethodLocal:
+		age := 60
+		if v := r.Header.Get("X-Signed-In-Age"); v != "" {
+			fmt.Sscan(v, &age)
+		}
+		if v := r.Header.Get("X-Fresh-Age"); v == "none" {
+			age = -1
+		} else if v != "" {
+			fmt.Sscan(v, &age)
+		}
+		if age >= 0 {
+			id.FreshAt = ts.now().Add(-time.Duration(age) * time.Second)
+		}
+		if r.Header.Get("X-No-Second-Factor") != "" {
+			id.NoSecondFactor = true
+		}
+	}
 	return id, nil
 }
 func (testSessions) Public(r *http.Request) bool { return false }

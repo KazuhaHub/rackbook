@@ -424,7 +424,7 @@ func nonNilNotes(n []signinedit.Note) []signinedit.Note {
 // the CAPTCHA secret first (harmless alone), then rackbook.yml, then the client secret (bound to the issuer and client id the
 // file now holds).
 func (s *server) signinSave(w http.ResponseWriter, r *http.Request) {
-	if !s.signinAdmin(w, r) || !s.writable(w, r, roles.Manage) || s.signinDegraded(w) || s.o.Auth.RequireRecentAuth(w, r) || !s.signinAuditUp(w) {
+	if !s.signinAdmin(w, r) || !s.writable(w, r, roles.Manage) || s.signinDegraded(w) || s.needFresh(w, r) || !s.signinAuditUp(w) {
 		return
 	}
 	sr, ok := s.signinRequest(w, r, s.o.Store.Config())

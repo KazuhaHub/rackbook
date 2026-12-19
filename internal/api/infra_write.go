@@ -45,7 +45,7 @@ func (s *server) infraAudit(who *auth.Identity, action, outcome string) {
 }
 
 // infraWriter admits a write: the caller is an infra administrator, the
-// editors are on, and the sign-in is recent.
+// editors are on, and the sign-in is fresh (auth.FreshSignInWindow, whatever the method).
 func (s *server) infraWriter(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
 	via, ok := s.infraAdminVia(w, r)
 	if !ok {
@@ -57,10 +57,8 @@ func (s *server) infraWriter(w http.ResponseWriter, r *http.Request) (*auth.Iden
 		return nil, false
 	}
 	who := stampInfra(s.who(r), via)
-	if !s.o.Infra.Admins.Fresh(who, s.now()) {
-		s.infraAudit(who, r.Method+" "+r.URL.Path, "reauth_required")
-		writeError(w, http.StatusForbidden, "reauth_required", "sign in again to edit the infra repository",
-			"maxAgeSeconds", int64(s.o.Infra.Admins.WriteAge()/time.Second))
+	if s.needFresh(w, r) { // a fresh sign-in, as for everything that can act as root (auth.RequireFreshSignIn)
+		s.infraAudit(who, r.Method+" "+r.URL.Path, "fresh_signin_required")
 		return nil, false
 	}
 	return who, true
@@ -73,13 +71,12 @@ func (s *server) infraWriteState(w http.ResponseWriter, r *http.Request) {
 	who := s.who(r)
 	if !s.canInfraAdmin(r) {
 		// an infra auditor: the editors and the secrets are off for them
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "secrets": false, "fresh": false, "auditor": true, "maxAgeSeconds": int64(s.o.Infra.Admins.WriteAge() / time.Second)})
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "secrets": false, "fresh": false, "auditor": true, "maxAgeSeconds": int64(auth.FreshSignInWindow / time.Second)})
 		return
 	}
-	out := map[string]any{"enabled": s.writesOn(), "secrets": s.secretsOn(), "fresh": s.o.Infra.Admins.Fresh(who, s.now()), "maxAgeSeconds": int64(s.o.Infra.Admins.WriteAge() / time.Second)}
-	if !who.OIDCAt.IsZero() {
-		out["signedInAt"] = who.OIDCAt.UTC().Format(time.RFC3339)
-	}
+	// how this person renews the sign-in, or why it cannot be, as a refused write says
+	out := auth.FreshState(who, s.now())
+	out["enabled"], out["secrets"] = s.writesOn(), s.secretsOn()
 	writeJSON(w, http.StatusOK, out)
 }
 

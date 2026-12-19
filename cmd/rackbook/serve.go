@@ -105,7 +105,7 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.Duration("infra-claims-absolute", auth.DefaultClaimsAbsolute, "how long after a sign-in the group: or app-role: entry of --infra-admins or --infra-auditors counts (1h to 24h); after that /infra needs a new sign-in. Set here, never read from rackbook.yml")
 	f.Bool("infra-write", false, "turn on the infra editors: one commit per edit on --infra-branch (needs --github-app-id with Contents: write on that repository, and --infra-repo)")
 	f.String("sops-age-key-file", "", "age identity file Rackbook edits the SOPS secrets of --infra-repo with (its own key, a recipient of every file; needs --infra-write, and the sops and age-keygen binaries); empty = the secrets editor is off")
-	f.Duration("infra-write-max-age", auth.DefaultInfraWriteAge, "how recent an administrator's sign-in must be for an infra write (older: sign in again)")
+	f.Duration("infra-write-max-age", auth.DefaultInfraWriteAge, "no longer used: an infra write needs a fresh sign-in, fixed at 12 hours in the code, for every sign-in method")
 	f.String("infra-managed-group", "managed", `inventory group whose hosts must each have host_vars and a SOPS file, and that holds every host of every group ("" = no such check)`)
 	f.String("infra-agent-group", "infra_agent", `inventory group that must list exactly the managed hosts, checked only when the inventory has it ("" = no such check)`)
 	f.StringSlice("infra-admins", nil, "exact identities (comma-separated) who may see /infra, and at most one group:<id> or app-role:<value> entry (the syntax of auth.roles; it needs the --infra-oidc-issuer, -client-id and -tenant pins, and counts for --infra-claims-absolute after the sign-in); they must sign in with --auth oidc (API tokens, MCP and OAuth tokens never count; not read from rackbook.yml)")
@@ -734,6 +734,9 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 	issuer, _ := f.GetString("infra-oidc-issuer")
 	clientID, _ := f.GetString("infra-oidc-client-id")
 	maxAge, _ := f.GetDuration("infra-write-max-age")
+	if f.Changed("infra-write-max-age") {
+		logger.Warn("--infra-write-max-age is ignored: infra writes need a fresh sign-in, fixed at 12 hours in the code")
+	}
 	claim, _ := f.GetString("infra-oidc-identity-claim")
 	tenant, _ := f.GetString("infra-oidc-tenant")
 	if err := ia.Pin(issuer, clientID, claim, tenant, maxAge); err != nil {

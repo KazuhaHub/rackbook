@@ -14,7 +14,7 @@ type AuditEntry struct {
 	Time    time.Time `json:"time"`
 	Who     string    `json:"who"`
 	Action  string    `json:"action"`  // what was tried, e.g. "infra(host_vars/alpha): edit"
-	Outcome string    `json:"outcome"` // validation_failed, conflict, no_change, push_failed, busy, revert_refused, reauth_required, forbidden, revealed, reveal_failed, rate_limited, no_such_key
+	Outcome string    `json:"outcome"` // validation_failed, conflict, no_change, push_failed, busy, revert_refused, fresh_signin_required, forbidden, revealed, reveal_failed, rate_limited, no_such_key
 	Files   []string  `json:"files,omitempty"`
 	Detail  []string  `json:"detail,omitempty"` // issue codes or conflicting commits; never values
 	Via     string    `json:"via,omitempty"`    // how Who is an infra administrator: identity, group or app_role

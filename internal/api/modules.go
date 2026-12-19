@@ -37,12 +37,32 @@ func (s *server) now() time.Time {
 	return time.Now()
 }
 
+// needFresh answers 403 fresh_signin_required (or fresh_signin_unavailable) and returns true when the caller's sign-in is not a
+// fresh one (auth.RequireFreshSignIn): the gate of everything that can make someone root or act as root. Call it after the role
+// gate.
+func (s *server) needFresh(w http.ResponseWriter, r *http.Request) bool {
+	return auth.RequireFreshSignIn(w, r, s.now())
+}
+
 // moduleAdmin answers 403 unless the caller is a signed-in administrator. An
 // API token never is, whatever its creator's role.
 func (s *server) moduleAdmin(w http.ResponseWriter, r *http.Request) bool {
 	id := s.who(r)
 	if id == nil || id.Method == auth.MethodToken || !auth.Can(r.Context(), roles.Manage) {
 		writeError(w, http.StatusForbidden, "forbidden", "only administrators may manage modules")
+		return false
+	}
+	return true
+}
+
+// moduleHuman is moduleAdmin for the editor of a module's settings, which rewrites rackbook.yml: a person's session only. A token,
+// an OAuth or MCPHub access token never edits settings, whatever role it carries.
+func (s *server) moduleHuman(w http.ResponseWriter, r *http.Request) bool {
+	if !s.moduleAdmin(w, r) {
+		return false
+	}
+	if humanOnly(s.who(r)) != nil {
+		writeError(w, http.StatusForbidden, "forbidden", "module settings are edited by a person signed in on the console, not by a token or a grant")
 		return false
 	}
 	return true
@@ -263,7 +283,7 @@ func (s *server) settingsBody(w http.ResponseWriter, r *http.Request) (settingsB
 }
 
 func (s *server) moduleSave(w http.ResponseWriter, r *http.Request) {
-	if !s.moduleAdmin(w, r) || !s.writable(w, r, roles.Manage) {
+	if !s.moduleHuman(w, r) || !s.writable(w, r, roles.Manage) {
 		return
 	}
 	name, _, ok := s.module(w, r)
@@ -314,7 +334,7 @@ func (s *server) moduleFailure(w http.ResponseWriter, err error) {
 // modulePreview says what a settings change would do to the module's records.
 // It writes nothing.
 func (s *server) modulePreview(w http.ResponseWriter, r *http.Request) {
-	if !s.moduleAdmin(w, r) {
+	if !s.moduleHuman(w, r) {
 		return
 	}
 	name, m, ok := s.module(w, r)

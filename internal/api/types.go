@@ -229,7 +229,10 @@ func nonNilStrings(s []string) []string {
 func (s *server) typeFailure(w http.ResponseWriter, err error) {
 	var pe *types.PlanError
 	var ve *types.VersionError
+	var ce *edit.ConfinementError
 	switch {
+	case errors.As(err, &ce):
+		writeError(w, http.StatusUnprocessableEntity, "refused", ce.Error())
 	case errors.As(err, &ve):
 		writeError(w, http.StatusConflict, "conflict", ve.Error(), "current", ve.Current)
 	case errors.As(err, &pe):

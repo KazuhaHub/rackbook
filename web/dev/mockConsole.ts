@@ -2,7 +2,7 @@
 // answered as the server does, as a text/event-stream with timers, with sample output for each action.
 import type { ServerResponse } from 'node:http'
 
-const FRESH_SECONDS = 900
+const FRESH_SECONDS = 43200
 const NON_CANCELLABLE = new Set(['apt.upgrade', 'packages.repair', 'system.reboot'])
 const NEEDS_LOCK = new Set(['unit.restart', 'apt.update', 'apt.upgrade', 'packages.repair', 'system.reboot'])
 const CATALOG = ['unit.status', 'unit.restart', 'journal.tail', 'apt.update', 'apt.upgradable', 'apt.upgrade', 'packages.repair', 'system.reboot']
@@ -47,16 +47,19 @@ function journal(n: number, host: string, unit: string): string[] {
   })
 }
 
-export function createConsoleMock(scenarios: Set<string>) {
+/** The fresh sign-in of MOCK_FRESH (dev/mockFresh.ts), when it is on it decides what the console says about it. */
+type FreshGate = { kind?: string; isFresh(): boolean; refusal(): Record<string, unknown> | null; state(): Record<string, unknown> }
+
+export function createConsoleMock(scenarios: Set<string>, gate?: FreshGate) {
   const enabled = !scenarios.has('off')
-  // a sign-in is fresh for 15 minutes; with "stale" it is not until the person signs in again (the link goes through /auth/oidc/start)
+  // a sign-in is fresh for 12 hours; with "stale" it is not until the person signs in again (the link goes through /auth/oidc/start)
   const alwaysFresh = !scenarios.has('stale')
   let freshAt = Date.now() - 60_000
   let rebootUntil = 0
   let seq = 1200
   let running = false
 
-  const fresh = () => alwaysFresh || Date.now() - freshAt < FRESH_SECONDS * 1000
+  const fresh = () => (gate?.kind ? gate.isFresh() : alwaysFresh || Date.now() - freshAt < FRESH_SECONDS * 1000)
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.statusCode = status
     res.setHeader('Content-Type', 'application/json; charset=utf-8')
@@ -71,6 +74,7 @@ export function createConsoleMock(scenarios: Set<string>) {
 
   function info() {
     const ok = fresh()
+    if (gate?.kind) return { state: state(), ...gate.state(), actions: CATALOG.map((name) => ({ name, cancellable: !NON_CANCELLABLE.has(name) })) }
     return {
       state: state(),
       fresh: ok,
@@ -177,6 +181,7 @@ export function createConsoleMock(scenarios: Set<string>) {
       const action = String(body?.action ?? '')
       const args = body?.args && typeof body.args === 'object' ? body.args : {}
       if (!fresh()) {
+        if (gate?.kind) return json(res, 403, gate.refusal())
         return json(res, 403, { error: 'fresh_signin_required', message: 'sign in again to use the console', signin: '/auth/oidc/start?fresh=1&return=/', maxAgeSeconds: FRESH_SECONDS })
       }
       if (!CATALOG.includes(action)) return json(res, 400, { error: 'bad_request', message: `unknown action ${action}` })

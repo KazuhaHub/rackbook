@@ -486,7 +486,7 @@ func TestSecretsAuthorizationMatrix(t *testing.T) {
 	stale := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "46800"}
 	for _, rn := range []string{"reveal", "set", "unset", "reencrypt"} {
 		r := reqs[rn]
-		if code, body, _ := s.do(t, r.method, r.path, r.body, stale); code != http.StatusForbidden || body["error"] != "reauth_required" {
+		if code, body, _ := s.do(t, r.method, r.path, r.body, stale); code != http.StatusForbidden || body["error"] != "fresh_signin_required" {
 			t.Errorf("%s with a stale session: %d %v", rn, code, body)
 		}
 	}
