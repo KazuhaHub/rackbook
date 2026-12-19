@@ -627,11 +627,20 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 		{"the roles", "/api/admin/roles", `{"version":"x","roles":{"admin":[],"editor":[],"viewer":[]},"auditors":[]}`},
 		{"the sign-in settings", "/api/admin/signin", `{"version":"x"}`},
 	}
-	// eleven minutes in, the window of the others has passed but the fresh sign-in (12 hours; a session ends with it) has not: the roles
+	// eleven minutes in, the window of the others has passed but the fresh sign-in (12 hours) has not: the roles
 	// and the settings are not asked
 	for _, c := range roles {
 		if r := b.postJSON(c.path, c.body); strings.Contains(r.Body, "reauth_required") || strings.Contains(r.Body, "fresh_signin") {
 			t.Errorf("%s at 11 minutes: %d %s", c.name, r.StatusCode, r.Body)
+		}
+	}
+	// twelve hours and a minute after the password and the second factor (the session kept alive by activity), the roles and the
+	// settings ask for them again
+	e.keepAlive(b, auth.FreshSignInWindow)
+	for _, c := range roles {
+		r := b.postJSON(c.path, c.body)
+		if r.StatusCode != 403 || !strings.Contains(r.Body, `"fresh_signin_required"`) || !strings.Contains(r.Body, `"method":"local"`) || !strings.Contains(r.Body, `"signin":"/auth/local/reauth?return=`) {
+			t.Errorf("%s after 12 hours: %d %s", c.name, r.StatusCode, r.Body)
 		}
 	}
 	// looking at what a save would do changes nothing, and needs no fresh authentication

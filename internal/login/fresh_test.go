@@ -184,20 +184,25 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		age  time.Duration // how long before now the provider says the person signed in; 0 with none = no auth_time
-		none bool
+		edit func(c map[string]any, now int64) // nil: no auth_time
 		want bool
 	}{
-		{"an hour ago", time.Hour, false, true},
-		{"just inside the window", auth.FreshSignInWindow - time.Minute, false, true},
-		{"13 hours ago", 13 * time.Hour, false, false},
-		{"no auth_time", 0, true, false},
+		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true},
+		{"just inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 60 }, true},
+		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false},
+		{"no auth_time", nil, false},
+		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true},
+		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false},
+		{"later than iat plus the skew", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now-100, now-39 }, false},
+		{"zero", func(c map[string]any, now int64) { c["auth_time"] = 0 }, false},
+		{"negative", func(c map[string]any, now int64) { c["auth_time"] = -5 }, false},
+		{"a string", func(c map[string]any, now int64) { c["auth_time"] = strconv.FormatInt(now, 10) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnv(t, options{})
-			if !tc.none {
-				e.idp.Mutate = func(c map[string]any) { c["auth_time"] = e.clk.Now().Add(-tc.age).Unix() }
+			if tc.edit != nil {
+				e.idp.Mutate = func(c map[string]any) { tc.edit(c, e.clk.Now().Unix()) }
 			}
 			b := e.browser()
 			if r := b.login("admin", ""); r.StatusCode != 303 {
@@ -206,7 +211,10 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 			if got := auth.FreshSignIn(identityOf(e.sessionOf(b)), e.clk.Now()); got != tc.want {
 				t.Fatalf("fresh = %v, want %v (fsh %d)", got, tc.want, e.sessionOf(b).Fresh)
 			}
-			if ev := e.last(); ev.Event != "login" || len(ev.Detail) != 0 {
+			// the audit says when the sign-in used the provider's auth_time (and it is not a forced one)
+			ev := e.last()
+			used := len(ev.Detail) == 1 && strings.HasPrefix(ev.Detail[0], "auth_time:")
+			if ev.Event != "login" || (e.sessionOf(b).Fresh != 0) != used {
 				t.Fatalf("%+v", ev)
 			}
 		})

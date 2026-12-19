@@ -694,6 +694,7 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('fresh default window', pk?.maxAgeSeconds, 43200)
   eq('fresh window in hours', pk && freshWindow(pk), { count: 12, unit: 'hour' })
   eq('fresh window in minutes', freshWindow({ maxAgeSeconds: 900 }), { count: 15, unit: 'minute' })
+  eq('fresh window, not a whole number of hours', freshWindow({ maxAgeSeconds: 5400 }), { count: 90, unit: 'minute' })
   eq('fresh window, at least a minute', freshWindow({ maxAgeSeconds: 10 }), { count: 1, unit: 'minute' })
   eq('fresh no method', freshNeed({ signin: '/auth/oidc/start' }), null)
   eq('fresh unknown method', freshNeed({ method: 'token', signin: '/auth/oidc/start' }), null)

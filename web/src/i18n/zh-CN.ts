@@ -228,7 +228,7 @@ const messages = {
       deleteConfirm: '确认删除',
       deleted: '已删除通行密钥',
       cancel: '取消',
-      needRecent: '添加通行密钥需要在 12 小时内重新用单点登录验证过身份。',
+      needRecent: '添加通行密钥需要在 12 小时内用单点登录验证过身份。',
       reauth: '重新登录',
       enrolUntil: (when: string) => `可添加至 ${when}`,
       unsupported: '此浏览器不支持通行密钥。',

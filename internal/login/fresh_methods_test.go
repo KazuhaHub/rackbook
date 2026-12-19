@@ -75,7 +75,6 @@ func TestPasskeyLoginIsFreshOnlyWithUserVerification(t *testing.T) {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
 	id := e.identityOfBrowser(b)
-	verified := id
 	if id.Method != auth.MethodPasskey || id.FreshAt.IsZero() || !auth.FreshSignIn(id, e.clk.Now()) {
 		t.Fatalf("a verified passkey login is a fresh sign-in: %+v", id)
 	}
@@ -90,12 +89,12 @@ func TestPasskeyLoginIsFreshOnlyWithUserVerification(t *testing.T) {
 		t.Fatalf("an unverified passkey login is not fresh: %+v", id)
 	}
 	// and it ages out like any other
-	e.clk.Advance(auth.FreshSignInWindow - time.Minute)
+	e.keepAlive(b, auth.FreshSignInWindow-time.Minute)
 	if !auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("still fresh just inside the window")
 	}
-	e.clk.Advance(2 * time.Minute) // the session itself ends with the window, so the identity read at sign-in is what is judged
-	if auth.FreshSignIn(verified, e.clk.Now()) {
+	e.keepAlive(b, 2*time.Minute)
+	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("no longer fresh after the window")
 	}
 }
@@ -134,10 +133,21 @@ func TestPasskeyFreshAssertionRenewsTheSession(t *testing.T) {
 	if ev := e.last(); ev.Event != "reauth" || ev.Method != auth.MethodPasskey || ev.Identity != "kazuha@kazuha.org" {
 		t.Fatalf("audit: %+v", ev)
 	}
-	// it ages out again: a session ends with the window, so the identity read now is what a later gate would see
-	e.clk.Advance(auth.FreshSignInWindow)
-	if auth.FreshSignIn(id, e.clk.Now()) {
+	// it ages out again, in a session kept alive by activity (which must not renew it)
+	e.keepAlive(b, auth.FreshSignInWindow+time.Minute)
+	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("it ages out again")
+	}
+	// and a stale fresh time is renewed by a new assertion with user verification
+	staleAt := e.identityOfBrowser(b).FreshAt
+	if staleAt.IsZero() || !staleAt.Equal(id.FreshAt) {
+		t.Fatalf("activity moved the fresh time: %s, was %s", staleAt, id.FreshAt)
+	}
+	if _, fin := dev.fresh(b); fin.StatusCode != 200 || !strings.Contains(fin.Body, `"ok":true`) {
+		t.Fatalf("renewing a stale fresh time: %d %s", fin.StatusCode, fin.Body)
+	}
+	if renewed := e.identityOfBrowser(b); !auth.FreshSignIn(renewed, e.clk.Now()) || !renewed.FreshAt.After(staleAt) {
+		t.Fatalf("fresh again after the assertion: %+v", renewed)
 	}
 }
 
@@ -186,7 +196,7 @@ func TestPasskeyFreshAssertionRefusals(t *testing.T) {
 // factor is never fresh, however recently it signed in.
 func TestLocalSessionIsFreshOnlyWithASecondFactor(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, options{local: true, nogit: true})
+	e := newEnv(t, options{local: true, nogit: true, roles: localRoles})
 	e.addLocal("alice", accounts.StateActive)
 	b := e.localBrowser("alice")
 	id := e.identityOfBrowser(b)
@@ -203,12 +213,12 @@ func TestLocalSessionIsFreshOnlyWithASecondFactor(t *testing.T) {
 		t.Fatalf("with an authenticator: %+v", id)
 	}
 	// it is the time of the last full authentication that counts
-	e.clk.Advance(auth.FreshSignInWindow - time.Minute)
+	e.keepAlive(b, auth.FreshSignInWindow-time.Minute)
 	if !auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("fresh just inside the window")
 	}
-	e.clk.Advance(2 * time.Minute)
-	if auth.FreshSignIn(id, e.clk.Now()) {
+	e.keepAlive(b, 2*time.Minute)
+	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("not fresh after the window")
 	}
 	// removing the last factor takes the freshness away at once, though the session goes on
@@ -279,5 +289,19 @@ func TestPasskeyFreshAssertionCannotBeReplayed(t *testing.T) {
 	}
 	if got := e.identityOfBrowser(b).FreshAt; !got.Equal(at) {
 		t.Fatalf("the replay moved the fresh time: %s -> %s", at, got)
+	}
+}
+
+// keepAlive moves the clock on by d in steps shorter than the idle limit, with a request to the app at each step, so that the session
+// stays alive the whole time. Activity re-seals the session; it must not renew the fresh sign-in.
+func (e *env) keepAlive(b *browser, d time.Duration) {
+	e.t.Helper()
+	for d > 0 {
+		step := min(d, 5*time.Hour)
+		e.clk.Advance(step)
+		d -= step
+		if status, _ := b.meta(); status != 200 {
+			e.t.Fatalf("the session ended while kept alive: %d", status)
+		}
 	}
 }

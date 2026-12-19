@@ -38,9 +38,9 @@ export function freshUrl(need: FreshNeed, returnTo: string): string {
   return u.pathname + u.search
 }
 
-/** The window as a count and a unit that read naturally: whole hours from one hour up (43200 -> 12 hours), else whole minutes, at least one. */
+/** The window as a count and a unit that read naturally: hours when it is a whole number of hours (43200 -> 12 hours), else minutes (5400 -> 90 minutes), at least one. */
 export function freshWindow(need: Pick<FreshNeed, 'maxAgeSeconds'>): { count: number; unit: 'hour' | 'minute' } {
-  if (need.maxAgeSeconds >= 3600) return { count: Math.round(need.maxAgeSeconds / 3600), unit: 'hour' }
+  if (need.maxAgeSeconds >= 3600 && need.maxAgeSeconds % 3600 === 0) return { count: need.maxAgeSeconds / 3600, unit: 'hour' }
   return { count: Math.max(1, Math.round(need.maxAgeSeconds / 60)), unit: 'minute' }
 }
 

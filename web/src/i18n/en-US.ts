@@ -232,7 +232,7 @@ const messages = {
       deleteConfirm: 'Delete',
       deleted: 'Passkey deleted',
       cancel: 'Cancel',
-      needRecent: 'To add a passkey, you must have signed in again with single sign-on within the last 12 hours.',
+      needRecent: 'To add a passkey, you must have signed in with single sign-on within the last 12 hours.',
       reauth: 'Sign in again',
       enrolUntil: (when: string) => `You can add one until ${when}`,
       unsupported: 'This browser does not support passkeys.',
