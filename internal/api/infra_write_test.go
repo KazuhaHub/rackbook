@@ -229,10 +229,10 @@ func TestInfraWriteNeedsAFreshSignIn(t *testing.T) {
 	e := newWEnv(t, nil)
 	path := "/api/infra/hosts/alpha/vars"
 	base := e.base(t, path)
-	// an ordinary sign-in an hour ago is not fresh, and neither is one 16 minutes ago
-	old := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "3600"}
+	// an ordinary sign-in 13 hours ago is not fresh
+	old := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "46800"}
 	code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n"}, old)
-	if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["maxAgeSeconds"].(float64) != 900 || body["method"] != "sso" ||
+	if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["maxAgeSeconds"].(float64) != 43200 || body["method"] != "sso" ||
 		!strings.HasPrefix(body["signin"].(string), "/auth/oidc/start?fresh=1") {
 		t.Fatalf("%d %v", code, body)
 	}
@@ -245,21 +245,21 @@ func TestInfraWriteNeedsAFreshSignIn(t *testing.T) {
 		t.Fatalf("read: %d", code)
 	}
 	code, st, _ := e.do(t, "GET", "/api/infra/write", nil, old)
-	if code != 200 || st["enabled"] != true || st["fresh"] != false || st["method"] != "sso" || st["maxAgeSeconds"].(float64) != 900 {
+	if code != 200 || st["enabled"] != true || st["fresh"] != false || st["method"] != "sso" || st["maxAgeSeconds"].(float64) != 43200 {
 		t.Fatalf("%d %v", code, st)
 	}
 	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, me); st["fresh"] != true || st["method"] != nil {
 		t.Fatalf("%v", st)
 	}
 	// the sign-in is old but the last forced one is not: that is what counts
-	forced := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "43000", "X-Fresh-Age": "120"}
+	forced := map[string]string{"X-User": "me@kazuha.org", "X-Signed-In-Age": "46800", "X-Fresh-Age": "120"}
 	if code, _, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, forced); code != 200 {
 		t.Fatalf("a forced sign-in two minutes ago: %d", code)
 	}
 	// just outside the window, by the second
-	edge := map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "901"}
+	edge := map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "43201"}
 	if code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, edge); code != http.StatusForbidden || body["error"] != "fresh_signin_required" {
-		t.Fatalf("901 seconds: %d %v", code, body)
+		t.Fatalf("43201 seconds: %d %v", code, body)
 	}
 	if got := e.audit.outcomes(); len(got) != 3 || got[0] != "fresh_signin_required" {
 		t.Fatalf("audit %v", got)

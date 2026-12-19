@@ -228,7 +228,7 @@ const messages = {
       deleteConfirm: '确认删除',
       deleted: '已删除通行密钥',
       cancel: '取消',
-      needRecent: '添加通行密钥需要在 15 分钟内重新用单点登录验证过身份。',
+      needRecent: '添加通行密钥需要在 12 小时内重新用单点登录验证过身份。',
       reauth: '重新登录',
       enrolUntil: (when: string) => `可添加至 ${when}`,
       unsupported: '此浏览器不支持通行密钥。',
@@ -1538,6 +1538,8 @@ const messages = {
   },
   // read-only view of the Ansible + SOPS repository and the infra hub status (/infra)
   infra: {
+    /** 新鲜登录时限在提示里的写法（“12 小时”）。 */
+    freshWindow: (w: { count: number; unit: 'hour' | 'minute' }) => `${w.count} ${w.unit === 'hour' ? '小时' : '分钟'}`,
     nav: '基础设施',
     title: '基础设施',
     subtitle: '只读：每台机器的配置与应用状态、证书、IP 列表和配置仓库的提交。这里不能改任何东西。',
@@ -1607,7 +1609,7 @@ const messages = {
       } as Record<string, string>,
       signin: {
         title: '请重新登录后使用远程控制台',
-        body: (minutes: number) => `在机器上执行操作需要最近 ${minutes} 分钟内登录过。`,
+        body: (span: string) => `在机器上执行操作需要最近 ${span}内登录过。`,
         action: '重新登录',
       },
       groups: {
@@ -1808,7 +1810,7 @@ const messages = {
       commitNote: '每次保存就是一个直接提交到 main 的提交，没有别的东西先检查它：下面的检查在提交之前就在这里运行。',
       reauth: {
         title: '请重新登录后再编辑',
-        body: (minutes: number, how: string) => `编辑需要最近 ${minutes} 分钟内登录过。${how}你在这个页面上的改动会保留到离开页面为止。`,
+        body: (span: string, how: string) => `编辑需要最近 ${span}内登录过。${how}你在这个页面上的改动会保留到离开页面为止。`,
         how: {
           sso: '将回到你所在组织的身份提供方重新登录。',
           passkey: '浏览器会请你验证通行密钥。',

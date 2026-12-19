@@ -307,14 +307,14 @@ func TestEveryAccountChangeNeedsAFreshSignIn(t *testing.T) {
 				if code != 200 {
 					t.Errorf("%s %s should not need a fresh sign-in: %d %v", r.method, r.path, code, m)
 				}
-			case code != 403 || m["error"] != "fresh_signin_required" || m["method"] != method || !strings.HasPrefix(fmt.Sprint(m["signin"]), signin) || m["maxAgeSeconds"] != float64(900):
+			case code != 403 || m["error"] != "fresh_signin_required" || m["method"] != method || !strings.HasPrefix(fmt.Sprint(m["signin"]), signin) || m["maxAgeSeconds"] != float64(43200):
 				t.Errorf("%s %s: %d %v (want fresh_signin_required, %s via %s)", r.method, r.path, code, m, method, signin)
 			}
 		}
 	}
 	check(hdrPlus(as(adminU), "X-Fresh-Age", "none"), adminRoutes, "sso", "/auth/oidc/start")
 	check(hdrPlus(local("alice"), "X-Fresh-Age", "none"), adminRoutes, "local", "/auth/local/reauth")
-	check(hdrPlus(local("alice"), "X-Fresh-Age", "901"), adminRoutes, "local", "/auth/local/reauth") // sixteen minutes: too old
+	check(hdrPlus(local("alice"), "X-Fresh-Age", "43201"), adminRoutes, "local", "/auth/local/reauth") // just past twelve hours: too old
 	check(hdrPlus(local("vera"), "X-Fresh-Age", "none"), selfRoutes, "local", "/auth/local/reauth", freshOnly...)
 	for _, c := range e.fake.took() {
 		if strings.HasPrefix(c, "do ") || strings.Contains(c, "passkey-begin") || strings.Contains(c, "passkey-finish") {

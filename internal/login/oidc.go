@@ -261,6 +261,15 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id.FreshAt = time.Unix(min(at, now), 0)
+	} else if at, ok := authTime(assertion); ok {
+		// An ordinary sign-in counts too, when the provider says when the person really signed in: signing in once in the
+		// morning is then enough. Without a sane auth_time it stays zero, and the person uses "sign in again" (which forces it).
+		now := s.now().Unix()
+		skew := int64(freshSkew.Seconds())
+		late := !assertion.IssuedAt.IsZero() && at > assertion.IssuedAt.Unix()+skew
+		if at <= now+skew && !late {
+			id.FreshAt = time.Unix(min(at, now), 0)
+		}
 	}
 	sess, cut, err := s.issueUnder(w, id, auth.MethodOIDC, "", &st.OIDC)
 	if err != nil {

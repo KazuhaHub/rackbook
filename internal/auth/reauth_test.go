@@ -55,7 +55,7 @@ func TestRecentSignInAlsoAsksSingleSignOnPeople(t *testing.T) {
 }
 
 // A fresh sign-in is a person's session (single sign-on, a passkey, a local account) whose last proof, by that method, is under
-// 15 minutes old. Nothing else is ever fresh.
+// 12 hours old. Nothing else is ever fresh.
 func TestFreshSignIn(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
@@ -66,18 +66,18 @@ func TestFreshSignIn(t *testing.T) {
 		{"nil", nil, false},
 		{"ordinary sign-in", &Identity{Method: MethodOIDC}, false},
 		{"just now", &Identity{Method: MethodOIDC, FreshAt: now}, true},
-		{"14 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-14 * time.Minute)}, true},
-		{"exactly 15 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-FreshSignInWindow)}, false},
-		{"16 minutes ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"11 hours ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-11 * time.Hour)}, true},
+		{"exactly 12 hours ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-FreshSignInWindow)}, false},
+		{"13 hours ago", &Identity{Method: MethodOIDC, FreshAt: now.Add(-13 * time.Hour)}, false},
 		{"30 seconds ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(30 * time.Second)}, true},
 		{"2 minutes ahead", &Identity{Method: MethodOIDC, FreshAt: now.Add(2 * time.Minute)}, false},
 		// the other methods that have a person behind them
 		{"passkey, just now", &Identity{Method: MethodPasskey, FreshAt: now}, true},
 		{"passkey, never verified", &Identity{Method: MethodPasskey}, false},
-		{"passkey, 16 minutes ago", &Identity{Method: MethodPasskey, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"passkey, 13 hours ago", &Identity{Method: MethodPasskey, FreshAt: now.Add(-13 * time.Hour)}, false},
 		{"local, just now", &Identity{Method: MethodLocal, FreshAt: now}, true},
-		{"local, 14 minutes ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-14 * time.Minute)}, true},
-		{"local, 16 minutes ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-16 * time.Minute)}, false},
+		{"local, 11 hours ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-11 * time.Hour)}, true},
+		{"local, 13 hours ago", &Identity{Method: MethodLocal, FreshAt: now.Add(-13 * time.Hour)}, false},
 		{"local, no second factor", &Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}, false},
 		// never fresh, whatever FreshAt says
 		{"a token", &Identity{Method: MethodToken, FreshAt: now}, false},
@@ -122,13 +122,13 @@ func TestRequireFreshSignIn(t *testing.T) {
 	} {
 		for name, id := range map[string]*Identity{
 			"ordinary": {Method: c.method},
-			"old":      {Method: c.method, FreshAt: now.Add(-time.Hour)},
+			"old":      {Method: c.method, FreshAt: now.Add(-13 * time.Hour)},
 		} {
 			refused, w := do(id)
 			body := w.Body.String()
 			if !refused || w.Code != 403 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "reauth_required") ||
 				!strings.Contains(body, `"error":"fresh_signin_required"`) || !strings.Contains(body, `"method":"`+c.via+`"`) || !strings.Contains(body, c.signin) ||
-				!strings.Contains(body, `"maxAgeSeconds":900`) {
+				!strings.Contains(body, `"maxAgeSeconds":43200`) {
 				t.Errorf("%s %s: %v %d %s", c.method, name, refused, w.Code, body)
 			}
 			if strings.Contains(body, "signedInAt") != !id.FreshAt.IsZero() {
@@ -136,7 +136,7 @@ func TestRequireFreshSignIn(t *testing.T) {
 			}
 		}
 	}
-	if _, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); !strings.Contains(w.Body.String(), `"signedInAt":"2026-12-01T09:00:00Z"`) {
+	if _, w := do(&Identity{Method: MethodOIDC, FreshAt: now.Add(-13 * time.Hour)}); !strings.Contains(w.Body.String(), `"signedInAt":"2026-11-30T21:00:00Z"`) {
 		t.Errorf("signedInAt: %s", w.Body)
 	}
 	// an identity no sign-in can make fresh is told so, with no link to follow
@@ -172,10 +172,10 @@ func TestFreshState(t *testing.T) {
 	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Minute)}); s["fresh"] != true || s["method"] != nil || s["reason"] != nil || s["signedInAt"] == nil {
 		t.Errorf("fresh: %v", s)
 	}
-	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}); s["fresh"] != false || s["method"] != FreshSSO || s["signin"] != FreshSignInPath || s["reason"] != nil {
+	if s := got(&Identity{Method: MethodOIDC, FreshAt: now.Add(-13 * time.Hour)}); s["fresh"] != false || s["method"] != FreshSSO || s["signin"] != FreshSignInPath || s["reason"] != nil {
 		t.Errorf("stale single sign-on: %v", s)
 	}
-	if s := got(&Identity{Method: MethodLocal, FreshAt: now.Add(-time.Hour)}); s["method"] != FreshLocal || s["signin"] != FreshLocalPath {
+	if s := got(&Identity{Method: MethodLocal, FreshAt: now.Add(-13 * time.Hour)}); s["method"] != FreshLocal || s["signin"] != FreshLocalPath {
 		t.Errorf("stale local: %v", s)
 	}
 	if s := got(&Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}); s["fresh"] != false || s["reason"] != "no_second_factor" || s["method"] != nil || s["signin"] != nil {
@@ -203,9 +203,9 @@ func TestRequireFreshSignInGuardsAHandler(t *testing.T) {
 		code int
 		runs int
 	}{
-		{"stale", &Identity{Method: MethodOIDC, FreshAt: now.Add(-time.Hour)}, 403, 0},
+		{"stale", &Identity{Method: MethodOIDC, FreshAt: now.Add(-13 * time.Hour)}, 403, 0},
 		{"never fresh", &Identity{Method: MethodOIDC}, 403, 0},
-		{"local, stale", &Identity{Method: MethodLocal, FreshAt: now.Add(-time.Hour)}, 403, 0},
+		{"local, stale", &Identity{Method: MethodLocal, FreshAt: now.Add(-13 * time.Hour)}, 403, 0},
 		{"local, no second factor", &Identity{Method: MethodLocal, FreshAt: now, NoSecondFactor: true}, 403, 0},
 		{"a token", &Identity{Method: MethodToken, FreshAt: now}, 403, 0},
 		{"no identity", nil, 403, 0},

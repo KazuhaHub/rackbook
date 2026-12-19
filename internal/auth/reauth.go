@@ -97,7 +97,7 @@ func (a *Authenticator) require(w http.ResponseWriter, r *http.Request, sso bool
 }
 
 // FreshSignInWindow is how recent a fresh sign-in must be for FreshSignIn. It is fixed here: no setting changes it.
-const FreshSignInWindow = 15 * time.Minute
+const FreshSignInWindow = 12 * time.Hour
 
 // The ways a person renews a sign-in, as the "method" of a fresh_signin_required answer. The web client uses it to know which
 // prompt to show.

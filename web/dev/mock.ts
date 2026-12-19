@@ -36,7 +36,7 @@
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
 // with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
-// nofactor (a local account with no second factor, reason no_second_factor). Renewing makes it fresh for 15 minutes: the sso link
+// nofactor (a local account with no second factor, reason no_second_factor). Renewing makes it fresh for 12 hours: the sso link
 // (/auth/oidc/start?fresh=1) and the local page (/auth/local/reauth, demo / demo-password-1 / 123456) do it; passkey cannot be renewed
 // (the demo has no authenticator: the prompt ends in its failure line). Add MOCK_LOGIN=1 for the account page and the roles and sign-in
 // editors (/admin/users, /admin/signin), and ?as=local (MOCK_ACCOUNTS) for the local account and the accounts editor.
@@ -748,7 +748,7 @@ export function mockApi(root: string): Plugin {
       return send(res, 200, {
         id: user.id, name: user.name, email: user.email, role: user.role, ...('auditor' in user ? { auditor: true } : {}), authMethod: 'oidc',
         ...(userLocale ? { locale: userLocale } : {}), passkeysEnabled: !!freshMock.kind, canEnrol: !!freshMock.kind && freshMock.isFresh() && !readOnly, passkeys: [],
-        ...(freshMock.kind && freshMock.isFresh() ? { enrolUntil: new Date(Date.now() + 900000).toISOString() } : {}),
+        ...(freshMock.kind && freshMock.isFresh() ? { enrolUntil: new Date(Date.now() + 43200000).toISOString() } : {}),
         roleFrom, auditorFrom: 'auditor' in user ? ['group'] : [],
         ...(fromClaims ? { claimsAbsolute: 86400, sessionEnds: new Date(Date.now() + 20 * 3600000).toISOString() } : {}),
         ...(infraVia && user.canInfra

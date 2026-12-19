@@ -59,7 +59,7 @@ func TestInfraAdminByAppRoleSeesAndEdits(t *testing.T) {
 	if code, out, _ := e.do(t, "POST", path, body, admin); code != 200 {
 		t.Fatalf("a fresh administrator by app role: %d %v", code, out)
 	}
-	// the sign-in is older than the fresh window (15 minutes) but inside --infra-claims-absolute: the read stays, the write asks to sign in again
+	// the sign-in is older than the fresh window (12 hours) but inside --infra-claims-absolute: the read stays, the write asks to sign in again
 	old := claimAs("X-App-Roles", claimRole, "X-Signed-In-Age", "50000")
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, old); code != 200 {
 		t.Fatalf("read at 14 hours: %d", code)

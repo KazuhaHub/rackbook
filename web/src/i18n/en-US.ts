@@ -232,7 +232,7 @@ const messages = {
       deleteConfirm: 'Delete',
       deleted: 'Passkey deleted',
       cancel: 'Cancel',
-      needRecent: 'To add a passkey, you must have signed in again with single sign-on within the last 15 minutes.',
+      needRecent: 'To add a passkey, you must have signed in again with single sign-on within the last 12 hours.',
       reauth: 'Sign in again',
       enrolUntil: (when: string) => `You can add one until ${when}`,
       unsupported: 'This browser does not support passkeys.',
@@ -1542,6 +1542,8 @@ const messages = {
   },
   // read-only view of the Ansible + SOPS repository and the infra hub status (/infra)
   infra: {
+    /** The length of the fresh sign-in window, as the notices say it ("12 hours"). */
+    freshWindow: (w: { count: number; unit: 'hour' | 'minute' }) => `${w.count} ${pick(w.count, w.unit, w.unit + 's')}`,
     nav: 'Infrastructure',
     title: 'Infrastructure',
     subtitle: 'Read-only: each machine’s configuration and applied state, certificates, IP lists and the configuration repository’s commits. Nothing can be changed here.',
@@ -1611,7 +1613,7 @@ const messages = {
       } as Record<string, string>,
       signin: {
         title: 'Sign in again to use the console',
-        body: (minutes: number) => `Actions on a machine need a sign-in within the last ${minutes} ${pick(minutes, 'minute', 'minutes')}.`,
+        body: (span: string) => `Actions on a machine need a sign-in within the last ${span}.`,
         action: 'Sign in again',
       },
       groups: {
@@ -1812,8 +1814,8 @@ const messages = {
       commitNote: 'Each save is one commit straight to main. Nothing else checks it first: the checks below run here, before the commit.',
       reauth: {
         title: 'Sign in again to edit',
-        body: (minutes: number, how: string) =>
-          `Editing needs a sign-in from the last ${minutes} ${pick(minutes, 'minute', 'minutes')}. ${how} Your changes on this page are kept until you leave it.`,
+        body: (span: string, how: string) =>
+          `Editing needs a sign-in from the last ${span}. ${how} Your changes on this page are kept until you leave it.`,
         how: {
           sso: 'You will sign in again at your organisation’s provider.',
           passkey: 'You will be asked for your passkey.',

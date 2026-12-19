@@ -1,4 +1,4 @@
-import { freshMinutes, freshNeed, freshUrl, renewsInPlace, safeReturnPath } from '../src/lib/freshSignInLogic.ts'
+import { freshNeed, freshWindow, freshUrl, renewsInPlace, safeReturnPath } from '../src/lib/freshSignInLogic.ts'
 import { displayId, idParts } from '../src/lib/recordId.ts'
 import { isGeneric, parseTabHash, pickTab, splitGeneric, tabHash, type GenericRule } from '../src/lib/backrefs.ts'
 import { filterRows, paginate, parsePageSize } from '../src/lib/tableView.ts'
@@ -660,7 +660,7 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('not fresh', stillFresh({ fresh: false, freshUntil: new Date(9999999).toISOString() }, 5), false)
   const info = { state: 'listening', fresh: true, maxAgeSeconds: 900, actions: [{ name: 'unit.status', cancellable: true }, 'apt.upgrade', { name: 'apt.update', cancellable: false }] } as const
   eq('offered actions', [...(offeredActions(info as never) ?? [])], ['unit.status', 'apt.upgrade', 'apt.update'])
-  eq('no catalog offers everything', offeredActions({ state: 'listening', fresh: true, maxAgeSeconds: 900 }), undefined)
+  eq('no catalog offers everything', offeredActions({ state: 'listening', fresh: true, maxAgeSeconds: 43200 }), undefined)
   eq('cancellable by the catalog', [isCancellable(info as never, 'unit.status'), isCancellable(info as never, 'apt.update'), isCancellable(info as never, 'apt.upgrade'), isCancellable(info as never, 'system.reboot')], [true, false, false, false])
   eq('cancellable without a catalog', [isCancellable(undefined, 'journal.tail'), isCancellable(undefined, 'packages.repair')], [true, false])
 
@@ -691,8 +691,10 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('fresh local url', local && freshUrl(local, '/admin/accounts'), '/auth/local/reauth?return=%2Fadmin%2Faccounts')
   const pk = freshNeed({ method: 'passkey', signin: '/auth/passkey/fresh' })
   eq('fresh passkey in place', pk && renewsInPlace(pk), true)
-  eq('fresh default window', pk?.maxAgeSeconds, 900)
-  eq('fresh minutes', pk && freshMinutes(pk), 15)
+  eq('fresh default window', pk?.maxAgeSeconds, 43200)
+  eq('fresh window in hours', pk && freshWindow(pk), { count: 12, unit: 'hour' })
+  eq('fresh window in minutes', freshWindow({ maxAgeSeconds: 900 }), { count: 15, unit: 'minute' })
+  eq('fresh window, at least a minute', freshWindow({ maxAgeSeconds: 10 }), { count: 1, unit: 'minute' })
   eq('fresh no method', freshNeed({ signin: '/auth/oidc/start' }), null)
   eq('fresh unknown method', freshNeed({ method: 'token', signin: '/auth/oidc/start' }), null)
   eq('fresh other place', freshNeed({ method: 'sso', signin: 'https://evil.example/auth/oidc/start' }), null)

@@ -2,7 +2,7 @@
 // answered as the server does, as a text/event-stream with timers, with sample output for each action.
 import type { ServerResponse } from 'node:http'
 
-const FRESH_SECONDS = 900
+const FRESH_SECONDS = 43200
 const NON_CANCELLABLE = new Set(['apt.upgrade', 'packages.repair', 'system.reboot'])
 const NEEDS_LOCK = new Set(['unit.restart', 'apt.update', 'apt.upgrade', 'packages.repair', 'system.reboot'])
 const CATALOG = ['unit.status', 'unit.restart', 'journal.tail', 'apt.update', 'apt.upgradable', 'apt.upgrade', 'packages.repair', 'system.reboot']
@@ -52,7 +52,7 @@ type FreshGate = { kind?: string; isFresh(): boolean; refusal(): Record<string, 
 
 export function createConsoleMock(scenarios: Set<string>, gate?: FreshGate) {
   const enabled = !scenarios.has('off')
-  // a sign-in is fresh for 15 minutes; with "stale" it is not until the person signs in again (the link goes through /auth/oidc/start)
+  // a sign-in is fresh for 12 hours; with "stale" it is not until the person signs in again (the link goes through /auth/oidc/start)
   const alwaysFresh = !scenarios.has('stale')
   let freshAt = Date.now() - 60_000
   let rebootUntil = 0

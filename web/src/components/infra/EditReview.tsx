@@ -7,7 +7,7 @@ import { Label } from '@/components/ui/label'
 import { t } from '@/i18n'
 import { issueText, type FileDiff, type FlowState, type Issue } from '@/lib/infraEdit'
 import { shortHash } from '@/lib/infra'
-import { confirmWithPasskey, freshMinutes, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
+import { confirmWithPasskey, freshWindow, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
 
 export function DiffView({ diffs }: { diffs: FileDiff[] }) {
   return (
@@ -95,7 +95,7 @@ export function ReauthNotice({ need, reason }: { need: FreshNeed | null; reason?
   return (
     <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
       <p className="font-medium">{t.infra.edit.reauth.title}</p>
-      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.body(freshMinutes(n), how)}</p>
+      <p className="mt-1 text-muted-foreground">{t.infra.edit.reauth.body(t.infra.freshWindow(freshWindow(n)), how)}</p>
       {failed && <p className="mt-1 text-destructive">{t.infra.edit.reauth.passkeyFailed}</p>}
       <Button className="mt-2" size="sm" variant="outline" onClick={renew}>
         {t.infra.edit.reauth.action}

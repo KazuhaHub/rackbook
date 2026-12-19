@@ -603,7 +603,7 @@ func cookieMethod(v string) string {
 
 // Sensitive actions that make a credential (an API token, a test sign-in) need a local account that fully authenticated within the
 // window (auth.local.reauth_window, 10 minutes by default): 403 reauth_required, with the page that asks again and brings the person
-// back (design-local-accounts.md, 6). The roles and the sign-in settings ask more: a fresh sign-in (15 minutes, fixed), and an
+// back (design-local-accounts.md, 6). The roles and the sign-in settings ask more: a fresh sign-in (12 hours, fixed), and an
 // account with no second factor can never have one.
 func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) {
 	e := newEnv(t, options{local: true, roles: localRoles})
@@ -627,18 +627,11 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 		{"the roles", "/api/admin/roles", `{"version":"x","roles":{"admin":[],"editor":[],"viewer":[]},"auditors":[]}`},
 		{"the sign-in settings", "/api/admin/signin", `{"version":"x"}`},
 	}
-	// eleven minutes in, the window of the others has passed but the fresh sign-in has not: the roles and the settings are not asked
+	// eleven minutes in, the window of the others has passed but the fresh sign-in (12 hours; a session ends with it) has not: the roles
+	// and the settings are not asked
 	for _, c := range roles {
 		if r := b.postJSON(c.path, c.body); strings.Contains(r.Body, "reauth_required") || strings.Contains(r.Body, "fresh_signin") {
 			t.Errorf("%s at 11 minutes: %d %s", c.name, r.StatusCode, r.Body)
-		}
-	}
-	// sixteen minutes in, they are: the fresh sign-in of a local account is its password and second factor again
-	e.clk.Advance(5 * time.Minute)
-	for _, c := range roles {
-		r := b.postJSON(c.path, c.body)
-		if r.StatusCode != 403 || !strings.Contains(r.Body, `"fresh_signin_required"`) || !strings.Contains(r.Body, `"method":"local"`) || !strings.Contains(r.Body, `"signin":"/auth/local/reauth?return=`) {
-			t.Errorf("%s at 16 minutes: %d %s", c.name, r.StatusCode, r.Body)
 		}
 	}
 	// looking at what a save would do changes nothing, and needs no fresh authentication

@@ -86,7 +86,7 @@ export type EditProblem =
 export function problemOf(e: unknown): EditProblem {
   if (e instanceof ApiError) {
     const b = e.body ?? {}
-    if (e.statusCode === 403 && e.code === 'fresh_signin_required') return { kind: 'reauth', maxAgeSeconds: b.maxAgeSeconds ?? 900, need: freshNeed(b) }
+    if (e.statusCode === 403 && e.code === 'fresh_signin_required') return { kind: 'reauth', maxAgeSeconds: b.maxAgeSeconds ?? 43200, need: freshNeed(b) }
     if (e.statusCode === 403 && e.code === 'fresh_signin_unavailable') return { kind: 'message', message: b.reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable }
     if (e.code === 'conflict') return { kind: 'conflict', diffs: b.diffs ?? [], later: b.later ?? [], reason: b.reason ?? 'changed' }
     if (e.code === 'invalid') return { kind: 'invalid', issues: b.issues ?? [] }

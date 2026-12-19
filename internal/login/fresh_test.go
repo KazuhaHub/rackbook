@@ -142,7 +142,7 @@ func TestFreshSignInNeedsTheProvidersAuthTime(t *testing.T) {
 	}
 }
 
-// An ordinary sign-in after a fresh one issues a session without fsh, even if its token carries auth_time.
+// An ordinary sign-in after a fresh one issues a session without fsh when its token carries no auth_time.
 func TestOrdinarySignInAfterAFreshOneIsNotFresh(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, options{})
@@ -165,6 +165,7 @@ func TestOrdinarySignInAfterAFreshOneIsNotFresh(t *testing.T) {
 	if got := e.sessionOf(b); got.Fresh != sess.Fresh {
 		t.Fatalf("fsh lost on activity: %d, was %d", got.Fresh, sess.Fresh)
 	}
+	e.idp.Mutate = nil
 	b.login("admin", "")
 	if got := e.sessionOf(b); got.Fresh != 0 {
 		t.Fatalf("an ordinary sign-in must not carry fsh: %+v", got)
@@ -174,6 +175,41 @@ func TestOrdinarySignInAfterAFreshOneIsNotFresh(t *testing.T) {
 	}
 	if id := identityOf(e.sessionOf(b)); !id.FreshAt.IsZero() {
 		t.Fatalf("%+v", id)
+	}
+}
+
+// An ordinary sign-in counts as a fresh one when the provider's auth_time says the person signed in within the window: signing in
+// once in the morning is enough. Without an auth_time it does not, and neither does one that is too old.
+func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		age  time.Duration // how long before now the provider says the person signed in; 0 with none = no auth_time
+		none bool
+		want bool
+	}{
+		{"an hour ago", time.Hour, false, true},
+		{"just inside the window", auth.FreshSignInWindow - time.Minute, false, true},
+		{"13 hours ago", 13 * time.Hour, false, false},
+		{"no auth_time", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, options{})
+			if !tc.none {
+				e.idp.Mutate = func(c map[string]any) { c["auth_time"] = e.clk.Now().Add(-tc.age).Unix() }
+			}
+			b := e.browser()
+			if r := b.login("admin", ""); r.StatusCode != 303 {
+				t.Fatalf("login %d\n%s", r.StatusCode, e.logs)
+			}
+			if got := auth.FreshSignIn(identityOf(e.sessionOf(b)), e.clk.Now()); got != tc.want {
+				t.Fatalf("fresh = %v, want %v (fsh %d)", got, tc.want, e.sessionOf(b).Fresh)
+			}
+			if ev := e.last(); ev.Event != "login" || len(ev.Detail) != 0 {
+				t.Fatalf("%+v", ev)
+			}
+		})
 	}
 }
 

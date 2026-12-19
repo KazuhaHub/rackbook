@@ -9,7 +9,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { t } from '@/i18n'
 import { ApiError, errorMessage } from '@/lib/api'
-import { confirmWithPasskey, freshNeed, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
+import { confirmWithPasskey, freshNeed, freshWindow, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
 import {
   ACTION_GROUPS,
   ACTION_INFO,
@@ -53,8 +53,8 @@ function Detail({ children }: { children: React.ReactNode }) {
   return <p className="mt-1 text-xs break-words text-muted-foreground">{children}</p>
 }
 
-/** The prompt for a sign-in from the last minutes, renewed the way the person signed in: at the provider or the password page, or by passkey here. */
-function SignInNotice({ minutes, alert, need, reason, onRenewed }: { minutes: number; alert: boolean; need: FreshNeed | null; reason?: string; onRenewed: () => void }) {
+/** The prompt for a recent sign-in, renewed the way the person signed in: at the provider or the password page, or by passkey here. */
+function SignInNotice({ span, alert, need, reason, onRenewed }: { span: string; alert: boolean; need: FreshNeed | null; reason?: string; onRenewed: () => void }) {
   const [failed, setFailed] = useState(false)
   const n = need
   const renew = async () => {
@@ -70,7 +70,7 @@ function SignInNotice({ minutes, alert, need, reason, onRenewed }: { minutes: nu
   return (
     <div role={alert ? 'alert' : 'status'} className={amberBox}>
       <p className="font-medium">{t.infra.console.signin.title}</p>
-      <p className="mt-1 text-muted-foreground">{t.infra.console.signin.body(minutes)}</p>
+      <p className="mt-1 text-muted-foreground">{t.infra.console.signin.body(span)}</p>
       <p className="mt-1 text-muted-foreground">{n ? t.infra.edit.reauth.how[n.method] : reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable}</p>
       {!n && reason === 'no_second_factor' && (
         <Link className="mt-2 inline-block" to="/account">
@@ -228,7 +228,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
   const blocked = !listening || !fresh || running
   const can = (a: string) => !offered || offered.has(a)
   const label = (a: string) => c.actions[a] ?? a
-  const minutes = Math.max(1, Math.round(info.maxAgeSeconds / 60))
+  const span = t.infra.freshWindow(freshWindow(info))
   const stale = !fresh && runKey !== 'fresh_signin_unavailable'
 
   const flush = () => {
@@ -306,7 +306,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
         <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${dotColor}`} />
         <span>{c.state[stateKey] ?? stateKey}</span>
       </p>
-      {stale && <div className="mb-4"><SignInNotice minutes={minutes} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} reason={String((run?.error?.body ?? info).reason ?? '')} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
+      {stale && <div className="mb-4"><SignInNotice span={span} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} reason={String((run?.error?.body ?? info).reason ?? '')} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
       {run?.phase === 'error' && run.error && !['busy', 'not_listening', 'hub_unavailable', 'fresh_signin_required'].includes(runKey) && (
         <div role="alert" className={`mb-4 ${redBox}`}>
           <p>{c.errors[runKey] ?? c.errors.other}</p>

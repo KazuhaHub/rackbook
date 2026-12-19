@@ -75,6 +75,7 @@ func TestPasskeyLoginIsFreshOnlyWithUserVerification(t *testing.T) {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
 	id := e.identityOfBrowser(b)
+	verified := id
 	if id.Method != auth.MethodPasskey || id.FreshAt.IsZero() || !auth.FreshSignIn(id, e.clk.Now()) {
 		t.Fatalf("a verified passkey login is a fresh sign-in: %+v", id)
 	}
@@ -93,8 +94,8 @@ func TestPasskeyLoginIsFreshOnlyWithUserVerification(t *testing.T) {
 	if !auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("still fresh just inside the window")
 	}
-	e.clk.Advance(2 * time.Minute)
-	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
+	e.clk.Advance(2 * time.Minute) // the session itself ends with the window, so the identity read at sign-in is what is judged
+	if auth.FreshSignIn(verified, e.clk.Now()) {
 		t.Fatal("no longer fresh after the window")
 	}
 }
@@ -110,7 +111,6 @@ func TestPasskeyFreshAssertionRenewsTheSession(t *testing.T) {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
 	before := e.sessionOf(b)
-	e.clk.Advance(20 * time.Minute)
 	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
 		t.Fatal("not fresh before the confirmation")
 	}
@@ -134,8 +134,9 @@ func TestPasskeyFreshAssertionRenewsTheSession(t *testing.T) {
 	if ev := e.last(); ev.Event != "reauth" || ev.Method != auth.MethodPasskey || ev.Identity != "kazuha@kazuha.org" {
 		t.Fatalf("audit: %+v", ev)
 	}
-	e.clk.Advance(20 * time.Minute)
-	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
+	// it ages out again: a session ends with the window, so the identity read now is what a later gate would see
+	e.clk.Advance(auth.FreshSignInWindow)
+	if auth.FreshSignIn(id, e.clk.Now()) {
 		t.Fatal("it ages out again")
 	}
 }
@@ -150,7 +151,6 @@ func TestPasskeyFreshAssertionRefusals(t *testing.T) {
 	if r := dev.login(b, ""); r.StatusCode != 200 {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
-	e.clk.Advance(20 * time.Minute)
 	stale := func(why string) {
 		t.Helper()
 		if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
@@ -208,7 +208,7 @@ func TestLocalSessionIsFreshOnlyWithASecondFactor(t *testing.T) {
 		t.Fatal("fresh just inside the window")
 	}
 	e.clk.Advance(2 * time.Minute)
-	if auth.FreshSignIn(e.identityOfBrowser(b), e.clk.Now()) {
+	if auth.FreshSignIn(id, e.clk.Now()) {
 		t.Fatal("not fresh after the window")
 	}
 	// removing the last factor takes the freshness away at once, though the session goes on
@@ -245,11 +245,10 @@ func TestPasskeyFreshRefusesASignInCeremonyWithoutUserVerification(t *testing.T)
 	e := newEnv(t, options{passkeys: true, nogit: true})
 	dev := e.enrolled("admin")
 	b := e.browser()
+	dev.auth.Options.UserNotVerified = true // a verified sign-in would already be fresh
 	if r := dev.login(b, ""); r.StatusCode != 200 {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
-	e.clk.Advance(20 * time.Minute)
-	dev.auth.Options.UserNotVerified = true
 	cer, body := dev.assertion(b, "/auth/passkey/begin")
 	if fin := b.postJSON(auth.PasskeyFreshPath+"/finish?ceremony="+url.QueryEscape(cer), body); fin.StatusCode != 401 {
 		t.Fatalf("an unverified assertion of a sign-in ceremony: %d %s", fin.StatusCode, fin.Body)
@@ -268,7 +267,6 @@ func TestPasskeyFreshAssertionCannotBeReplayed(t *testing.T) {
 	if r := dev.login(b, ""); r.StatusCode != 200 {
 		t.Fatalf("login: %d %s", r.StatusCode, r.Body)
 	}
-	e.clk.Advance(20 * time.Minute)
 	cer, body := dev.assertion(b, auth.PasskeyFreshPath+"/begin")
 	target := auth.PasskeyFreshPath + "/finish?ceremony=" + url.QueryEscape(cer)
 	if fin := b.postJSON(target, body); fin.StatusCode != 200 {

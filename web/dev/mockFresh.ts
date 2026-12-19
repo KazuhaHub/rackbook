@@ -1,11 +1,11 @@
 // The fresh sign-in of the demo (MOCK_FRESH, see the header of dev/mock.ts): what the server answers for a change that needs one, in the
 // shape of internal/auth/reauth.go. The sign-in is stale from the start; renewing it (the sso link, the local password page) makes it
-// fresh for 15 minutes. For a passkey the in-place prompt is answered with an error, so that its failure line shows without an
+// fresh for 12 hours. For a passkey the in-place prompt is answered with an error, so that its failure line shows without an
 // authenticator.
 export type FreshKind = 'sso' | 'passkey' | 'local' | 'unavailable' | 'nofactor'
 
 const KINDS: readonly string[] = ['sso', 'passkey', 'local', 'unavailable', 'nofactor']
-export const FRESH_SECONDS = 900
+export const FRESH_SECONDS = 43200
 
 const SIGNIN: Record<string, string> = {
   sso: '/auth/oidc/start?fresh=1&return=/',

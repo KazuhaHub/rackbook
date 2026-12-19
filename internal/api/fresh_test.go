@@ -48,10 +48,10 @@ func TestFreshSignInGatesEveryRootPathForEveryMethod(t *testing.T) {
 		{"a local account", local("alice"), "local", "/auth/local/reauth"},
 	} {
 		for _, r := range rootRoutes {
-			// no fresh sign-in at all, and one that is a minute too old
-			for _, age := range []string{"none", "901"} {
+			// no fresh sign-in at all, and one that is a second too old
+			for _, age := range []string{"none", "43201"} {
 				code, m, _ := e.do(t, r.method, r.path, body(r), hdrPlus(c.who, "X-Fresh-Age", age))
-				if code != 403 || m["error"] != "fresh_signin_required" || m["method"] != c.method || !strings.HasPrefix(fmt.Sprint(m["signin"]), c.path) || m["maxAgeSeconds"] != float64(900) {
+				if code != 403 || m["error"] != "fresh_signin_required" || m["method"] != c.method || !strings.HasPrefix(fmt.Sprint(m["signin"]), c.path) || m["maxAgeSeconds"] != float64(43200) {
 					t.Errorf("%s, %s %s, fresh age %s: %d %v", c.name, r.method, r.path, age, code, m)
 				}
 			}
