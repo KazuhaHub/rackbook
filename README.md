@@ -936,8 +936,8 @@ with `contents: write`; reads keep using `contents: read`. The org is expected t
 identity provider: a fresh sign-in is the second factor.
 
 **Fresh sign-in.** Some actions on /infra will need more than a recent session: a *fresh sign-in*, which means the identity
-provider itself authenticated the person within the last 12 hours, by the `auth_time` claim of the ID token, not a silent
-renewal from its own session. An ordinary sign-in counts when its `auth_time` says so, so signing in once in the morning is
+provider itself authenticated the person within the last 12 hours, by the `auth_time` claim of the ID token. Any sign-in counts
+when its `auth_time` says so, including one the provider renewed silently from its own session, so signing in once in the morning is
 enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=0` to the request, then reads the
 `auth_time` claim of the ID token and refuses the sign-in (`not_fresh`; the session the person already had stays as it is) unless
 that time is recent. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:

@@ -634,7 +634,7 @@ func TestSensitiveActionsNeedARecentAuthenticationOfALocalAccount(t *testing.T) 
 			t.Errorf("%s at 11 minutes: %d %s", c.name, r.StatusCode, r.Body)
 		}
 	}
-	// twelve hours and a minute after the password and the second factor (the session kept alive by activity), the roles and the
+	// more than twelve hours after the password and the second factor (the session kept alive by activity), the roles and the
 	// settings ask for them again
 	e.keepAlive(b, auth.FreshSignInWindow)
 	for _, c := range roles {
