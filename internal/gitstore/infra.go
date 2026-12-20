@@ -57,7 +57,15 @@ func (s *Store) notePull(err error) {
 // checkReserved refuses a config that names a file or directory inside the
 // infra directory (the literal one is also refused when the config loads).
 func (s *Store) checkReserved(cfg *config.Config) error {
-	return cfg.ReserveDirs(s.repo.Reserved...)
+	if err := cfg.ReserveDirs(s.repo.Reserved...); err != nil {
+		return err
+	}
+	if s.infraDir != "" {
+		// /infra is in this repository: its administrators and auditors are the admin list and
+		// auth.auditors of this very file, so they must be exact entries
+		return cfg.RequireExactInfraLists()
+	}
+	return nil
 }
 
 // InfraChange is what an infra edit did to the work tree.

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kazuhahub/rackbook/internal/roles"
@@ -297,15 +298,55 @@ func (a *InfraAdmins) Len() int {
 	return len(a.ids)
 }
 
-// InfraAccess is the pair of lists, for the parts that look at both: the
-// sign-in event, the account page and the audit trail. Nil lists allow nobody.
+// InfraAccess says who may use /infra. It has two forms.
+//
+// The old one is the pair of lists from --infra-admins and --infra-auditors (Admins, Auditors),
+// pinned to one identity provider: single sign-on sessions only.
+//
+// The one-list form (OneList, the server started with --infra-dir) has no lists of its own: the
+// infra administrators are the admin role of auth.roles and the infra auditors are auth.auditors,
+// read from the live configuration on every request by the Authenticator bound with Bind (so a
+// reload that takes someone out revokes /infra at once). The people who count are a person's own
+// session: single sign-on, passkey or local account. API tokens, MCP and OAuth grants, MCPHub and
+// Cloudflare Access identities never do.
+//
+// The parts that look at both lists use it: the sign-in event, the account page, the audit trail
+// and the /infra gates. Nil lists allow nobody.
 type InfraAccess struct {
 	Admins, Auditors *InfraAdmins
+	// OneList turns the one-list form on; Admins and Auditors are then not used.
+	OneList bool
+
+	roles atomic.Pointer[InfraRoles]
 }
+
+// InfraRoles answers, for the one-list form, how a person is an infra administrator and an infra
+// auditor under the configuration now in force (InfraVia* constants, "" for not). The
+// Authenticator is one.
+type InfraRoles interface {
+	InfraVia(id *Identity) (admin, auditor string)
+}
+
+// Bind gives a one-list InfraAccess the Authenticator that evaluates people. Until it is bound,
+// nobody is an infra administrator or auditor.
+func (c *InfraAccess) Bind(r InfraRoles) {
+	if c != nil {
+		c.roles.Store(&r)
+	}
+}
+
+// IsOneList says /infra is open to the admin role and auth.auditors of rackbook.yml.
+func (c *InfraAccess) IsOneList() bool { return c != nil && c.OneList }
 
 // Via is how id is an infra administrator and how an infra auditor ("" = not).
 func (c *InfraAccess) Via(id *Identity, now time.Time) (admin, auditor string) {
 	if c == nil {
+		return "", ""
+	}
+	if c.OneList {
+		if r := c.roles.Load(); r != nil && *r != nil {
+			return (*r).InfraVia(id)
+		}
 		return "", ""
 	}
 	return c.Admins.Via(id, now), c.Auditors.Via(id, now)

@@ -94,22 +94,22 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.String("github-api", "", "GitHub REST API base URL (default: derived from the origin host)")
 	f.String("github-app-id", "", "GitHub App ID (or "+appIDEnv+"): fetch and push over https with installation tokens narrowed to each repository, for the data repository and --infra-repo, instead of SSH deploy keys; needs the private key from --github-app-key-file, "+appKeyEnv+" or a systemd credential (see README, Creating the GitHub App)")
 	f.String("github-app-key-file", "", "private key (PEM) of the GitHub App; never put the key itself on the command line")
-	f.String("infra-repo", "", "directory of a git clone of an Ansible + SOPS repository shown under /infra (needs --auth oidc, --infra-admins, --infra-oidc-issuer and --infra-oidc-client-id); Rackbook fetches and resets it to origin on --pull-interval, and writes to it only with --infra-write")
-	f.String("infra-dir", "", "directory inside the data repository (for example infra) that /infra reads, instead of a separate --infra-repo clone: one clone, one GitHub App installation, no --infra-branch or --infra-ssh-key. The infra editors (--infra-write) commit only under it, through the data repository's own commit path. Whatever the flags, commits and diffs under infra/ and under this directory are infra content: left out of the ledger's activity, history, exports and MCP tools, and refused to every writer but the infra editors. Needs --auth oidc, --infra-admins and the --infra-oidc-* pins like --infra-repo, and cannot be combined with it")
-	f.String("infra-branch", "main", "branch of --infra-repo to follow")
-	f.String("infra-ssh-key", "", "private key (read-only deploy key) Rackbook uses to fetch --infra-repo; only for that clone (a known_hosts file beside it is used when present)")
-	f.String("infra-oidc-issuer", "", "issuer URL of the identity provider the infra administrators sign in with; /infra refuses a session issued under any other (pinned here because auth.oidc in rackbook.yml lives in the ledger, which other people can edit); needs --infra-repo")
-	f.String("infra-oidc-client-id", "", "client ID of the sign-in application, pinned like --infra-oidc-issuer; needs --infra-repo")
-	f.String("infra-oidc-identity-claim", "preferred_username", "the ID token claim the administrators' identities are taken from (\"sub\" for subject identities); /infra refuses a session whose identity came from another claim, so auth.oidc.identity_claim in rackbook.yml cannot change who is an administrator; needs --infra-repo")
-	f.String("infra-oidc-tenant", "", "the tenant (tid claim) the administrators sign in from; required for an Entra issuer, and a tenant GUID in --infra-oidc-issuer must equal it; /infra refuses a session from another tenant (allowed_tenants in rackbook.yml is not trusted); needs --infra-repo")
-	f.Duration("infra-claims-absolute", auth.DefaultClaimsAbsolute, "how long after a sign-in the group: or app-role: entry of --infra-admins or --infra-auditors counts (1h to 24h); after that /infra needs a new sign-in. Set here, never read from rackbook.yml")
+	f.String("infra-repo", "", "DEPRECATED, use --infra-dir (infra in the data repository): directory of a git clone of an Ansible + SOPS repository shown under /infra (needs --auth oidc, --infra-admins, --infra-oidc-issuer and --infra-oidc-client-id); Rackbook fetches and resets it to origin on --pull-interval, and writes to it only with --infra-write")
+	f.String("infra-dir", "", "directory inside the data repository (for example infra) that /infra reads, instead of a separate --infra-repo clone: one clone, one GitHub App installation, no --infra-branch or --infra-ssh-key. The infra editors (--infra-write) commit only under it, through the data repository's own commit path. Whatever the flags, commits and diffs under infra/ and under this directory are infra content: left out of the ledger's activity, history, exports and MCP tools, and refused to every writer but the infra editors. Needs --auth oidc and cannot be combined with --infra-repo. The infra administrators are the admin list of auth.roles in rackbook.yml and the infra auditors are auth.auditors (exact entries only, read from the live configuration); --infra-admins, --infra-auditors and the --infra-oidc-* and --infra-claims-absolute flags are not used with it")
+	f.String("infra-branch", "main", "DEPRECATED with --infra-repo (--infra-dir follows the data repository's own branch): branch of --infra-repo to follow")
+	f.String("infra-ssh-key", "", "DEPRECATED with --infra-repo (--infra-dir uses the data repository's own clone and GitHub App): private key (read-only deploy key) Rackbook uses to fetch --infra-repo; only for that clone (a known_hosts file beside it is used when present)")
+	f.String("infra-oidc-issuer", "", "DEPRECATED, use RACKBOOK_OIDC_ISSUER (it pins the whole console): issuer URL of the identity provider the infra administrators sign in with; /infra refuses a session issued under any other (pinned here because auth.oidc in rackbook.yml lives in the ledger, which other people can edit); needs --infra-repo")
+	f.String("infra-oidc-client-id", "", "DEPRECATED, use RACKBOOK_OIDC_CLIENT_ID: client ID of the sign-in application, pinned like --infra-oidc-issuer; needs --infra-repo")
+	f.String("infra-oidc-identity-claim", "preferred_username", "DEPRECATED, replaced by the identity claim pin of the deployment: the ID token claim the administrators' identities are taken from (\"sub\" for subject identities); /infra refuses a session whose identity came from another claim, so auth.oidc.identity_claim in rackbook.yml cannot change who is an administrator; needs --infra-repo")
+	f.String("infra-oidc-tenant", "", "DEPRECATED, replaced by the allowed tenants pin of the deployment: the tenant (tid claim) the administrators sign in from; required for an Entra issuer, and a tenant GUID in --infra-oidc-issuer must equal it; /infra refuses a session from another tenant (allowed_tenants in rackbook.yml is not trusted); needs --infra-repo")
+	f.Duration("infra-claims-absolute", auth.DefaultClaimsAbsolute, "DEPRECATED, a claim entry lapses with auth.session like every other role: how long after a sign-in the group: or app-role: entry of --infra-admins or --infra-auditors counts (1h to 24h); after that /infra needs a new sign-in. Set here, never read from rackbook.yml")
 	f.Bool("infra-write", false, "turn on the infra editors: one commit per edit on --infra-branch (needs --github-app-id with Contents: write on that repository, and --infra-repo)")
 	f.String("sops-age-key-file", "", "age identity file Rackbook edits the SOPS secrets of --infra-repo with (its own key, a recipient of every file; needs --infra-write, and the sops and age-keygen binaries); empty = the secrets editor is off")
 	f.Duration("infra-write-max-age", auth.DefaultInfraWriteAge, "no longer used: an infra write needs a fresh sign-in, fixed at 12 hours in the code, for every sign-in method")
 	f.String("infra-managed-group", "managed", `inventory group whose hosts must each have host_vars and a SOPS file, and that holds every host of every group ("" = no such check)`)
 	f.String("infra-agent-group", "infra_agent", `inventory group that must list exactly the managed hosts, checked only when the inventory has it ("" = no such check)`)
-	f.StringSlice("infra-admins", nil, "exact identities (comma-separated) who may see /infra, and at most one group:<id> or app-role:<value> entry (the syntax of auth.roles; it needs the --infra-oidc-issuer, -client-id and -tenant pins, and counts for --infra-claims-absolute after the sign-in); they must sign in with --auth oidc (API tokens, MCP and OAuth tokens never count; not read from rackbook.yml)")
-	f.StringSlice("infra-auditors", nil, "exact identities (comma-separated) who may read /infra but not its secrets and may change nothing; the same rules as --infra-admins, with its own single group:/app-role: entry, independent of the administrators' (OIDC login sessions only, the identity provider pinned by the --infra-oidc-* flags; needs --infra-admins)")
+	f.StringSlice("infra-admins", nil, "DEPRECATED, use the admin list of auth.roles with --infra-dir: exact identities (comma-separated) who may see /infra, and at most one group:<id> or app-role:<value> entry (the syntax of auth.roles; it needs the --infra-oidc-issuer, -client-id and -tenant pins, and counts for --infra-claims-absolute after the sign-in); they must sign in with --auth oidc (API tokens, MCP and OAuth tokens never count; not read from rackbook.yml)")
+	f.StringSlice("infra-auditors", nil, "DEPRECATED, use auth.auditors with --infra-dir: exact identities (comma-separated) who may read /infra but not its secrets and may change nothing; the same rules as --infra-admins, with its own single group:/app-role: entry, independent of the administrators' (OIDC login sessions only, the identity provider pinned by the --infra-oidc-* flags; needs --infra-admins)")
 	f.String("hub-status-file", "", "status.json of the infra hub (infra-hub status -o json), shown under /infra; kept fresh by a timer outside Rackbook (needs --infra-repo)")
 	f.StringSlice("trusted-proxy", nil, "CIDRs (or addresses) of reverse proxies whose CF-Connecting-IP header is believed when rate-limiting failed API-token attempts")
 	return cmd
@@ -256,6 +256,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		if infraDirFlag, err = gitstore.ValidInfraDir(infraDirFlag); err != nil {
 			return fmt.Errorf("--infra-dir: %w", err)
 		}
+		if err := refuseTwoLists(f); err != nil {
+			return err
+		}
 	}
 	store, err := gitstore.Open(ctx, gitstore.Options{GitHubApp: appSource, InfraDir: infraDirFlag, OnCommit: commitHook(auditLog, "ledger", filepath.Base(cfg.Dir)), StateDir: stateDir,
 		AfterPull:   anchors.AfterPull,
@@ -312,6 +315,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	authn, err := auth.New(ctx, acfg)
 	if err != nil {
 		return err
+	}
+	if infra != nil && infra.Access != nil {
+		infra.Access.Bind(authn) // the one-list form asks the live roles who is an infra administrator
 	}
 	if loginSvc != nil {
 		loginSvc.Bind(authn)
@@ -677,7 +683,10 @@ func newLogin(cfg *config.Config, store *gitstore.Store, prefStore *prefs.Store,
 		ReadOnly: readOnly, Logger: logger, Prefs: prefStore, Audit: auditLog, Local: local, Secrets: ssoSecrets, Pins: pins,
 	}
 	if infra != nil {
-		o.Infra = &auth.InfraAccess{Admins: infra.Admins, Auditors: infra.Auditors}
+		o.Infra = infra.Access
+		if o.Infra == nil {
+			o.Infra = &auth.InfraAccess{Admins: infra.Admins, Auditors: infra.Auditors}
+		}
 	}
 	// auth.passkeys is ignored under OIDC (login.New says so), so no credential store is given
 	svc, err := login.New(o)
@@ -693,6 +702,48 @@ func orUnset(v string) string {
 
 // newInfra sets up the /infra pages from the --infra-* flags: nil when neither
 // --infra-repo nor --infra-dir is given (and then none of the others may be).
+// refuseTwoLists stops a server that has /infra in the data repository (--infra-dir), whose
+// administrators and auditors are the admin list and auth.auditors of rackbook.yml, and is also
+// given the old lists: two lists of root would be one too many.
+func refuseTwoLists(f *pflag.FlagSet) error {
+	var given []string
+	for _, name := range []string{"infra-admins", "infra-auditors"} {
+		if f.Changed(name) {
+			given = append(given, "--"+name)
+		}
+	}
+	if len(given) == 0 {
+		return nil
+	}
+	return fmt.Errorf("--infra-dir with %s: that would be two lists of who is root on the hosts. With --infra-dir the infra administrators are the admin list of auth.roles and the infra auditors are auth.auditors in rackbook.yml; remove %s and put the people there (docs/design-infra-roles.md)", strings.Join(given, " and "), strings.Join(given, " and "))
+}
+
+// deprecatedInfraFlags says, for each old infra flag in use, what replaces it. The one-list form
+// (--infra-dir) takes none of them but --infra-write and its companions, so the same warning
+// tells a deployment what to drop.
+var deprecatedInfraFlags = []struct{ flag, use string }{
+	{"infra-repo", "use --infra-dir, with the infra tree in a directory of the data repository (one clone, one GitHub App installation)"},
+	{"infra-branch", "--infra-dir follows the data repository's own branch"},
+	{"infra-ssh-key", "--infra-dir uses the data repository's own clone and GitHub App credentials"},
+	{"infra-admins", "with --infra-dir the infra administrators are the admin list of auth.roles in rackbook.yml"},
+	{"infra-auditors", "with --infra-dir the infra auditors are auth.auditors in rackbook.yml"},
+	{"infra-oidc-issuer", "set RACKBOOK_OIDC_ISSUER, which pins the sign-in provider for the whole console"},
+	{"infra-oidc-client-id", "set RACKBOOK_OIDC_CLIENT_ID, which pins the sign-in client for the whole console"},
+	{"infra-oidc-identity-claim", "the identity claim is pinned for the whole console by the deployment (RACKBOOK_OIDC_IDENTITY_CLAIM)"},
+	{"infra-oidc-tenant", "the allowed tenants are pinned for the whole console by the deployment (RACKBOOK_OIDC_ALLOWED_TENANTS)"},
+	{"infra-claims-absolute", "a group or app-role entry lapses with the session (auth.session) like every other role"},
+}
+
+// warnDeprecatedInfraFlags logs one warning for each old infra flag that is in use. Release N keeps
+// them working; a later release stops the server that still has them.
+func warnDeprecatedInfraFlags(f *pflag.FlagSet, logger *slog.Logger) {
+	for _, d := range deprecatedInfraFlags {
+		if f.Changed(d.flag) {
+			logger.Warn("--"+d.flag+" is deprecated and will stop the server in a later release: "+d.use, "flag", "--"+d.flag)
+		}
+	}
+}
+
 func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *gitstore.Store, mode string, interval time.Duration, app gitstore.TokenSource, committer gitstore.Identity, readOnly bool, auditLog *audit.Log, logger *slog.Logger) (*api.InfraOptions, error) {
 	ledgerDir := cfg.Dir
 	dir, _ := f.GetString("infra-repo")
@@ -712,6 +763,9 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 		if !store.GitEnabled() {
 			return nil, errors.New("--infra-dir needs the data repository to be a Git clone (not --no-git): the infra pages read its history")
 		}
+		if err := refuseTwoLists(f); err != nil {
+			return nil, err
+		}
 	}
 	admins, _ := f.GetStringSlice("infra-admins")
 	status, _ := f.GetString("hub-status-file")
@@ -727,56 +781,77 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 	if mode != auth.ModeOIDC {
 		return nil, errors.New(flagName + " needs --auth oidc (or its name login): /infra is open only to people who signed in with the console login")
 	}
-	ia, err := auth.NewInfraAdmins(admins)
-	if err != nil {
-		return nil, err
-	}
-	issuer, _ := f.GetString("infra-oidc-issuer")
-	clientID, _ := f.GetString("infra-oidc-client-id")
-	maxAge, _ := f.GetDuration("infra-write-max-age")
 	if f.Changed("infra-write-max-age") {
 		logger.Warn("--infra-write-max-age is ignored: infra writes need a fresh sign-in, fixed at 12 hours in the code")
 	}
-	claim, _ := f.GetString("infra-oidc-identity-claim")
-	tenant, _ := f.GetString("infra-oidc-tenant")
-	if err := ia.Pin(issuer, clientID, claim, tenant, maxAge); err != nil {
-		return nil, err
-	}
-	// a claim entry lapses this long after the sign-in: a deployment flag, never rackbook.yml
-	claimsAbs, _ := f.GetDuration("infra-claims-absolute")
-	if err := ia.SetClaimsAbsolute(claimsAbs); err != nil {
-		return nil, err
-	}
-	var infraAuditors *auth.InfraAdmins
-	if f.Changed("infra-auditors") {
-		auditors, _ := f.GetStringSlice("infra-auditors")
-		if infraAuditors, err = auth.NewInfraAuditors(auditors); err != nil {
+	var (
+		ia, infraAuditors *auth.InfraAdmins
+		access            *auth.InfraAccess
+		issuer            string
+		maxAge            time.Duration
+		err               error
+	)
+	if sharedDir != "" {
+		// The one-list form: the infra administrators are the admin role of auth.roles and the
+		// auditors are auth.auditors, read from the live configuration (auth.InfraAccess). The old
+		// provider pins have no use here; the deployment pins the provider for the whole console.
+		access = &auth.InfraAccess{OneList: true}
+		for _, name := range []string{"infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-claims-absolute"} {
+			if f.Changed(name) {
+				logger.Warn("--"+name+" is ignored with --infra-dir: the sign-in provider is pinned for the whole console by RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID, and a group or app-role entry lapses with the session", "flag", "--"+name)
+			}
+		}
+		if r := store.Config().Auth.Roles; r == nil || len(r.Admin) == 0 {
+			logger.Warn("auth.roles.admin of rackbook.yml is empty: with --infra-dir nobody is an infra administrator, so nobody can write infra, reveal a secret or open the console")
+		}
+	} else {
+		warnDeprecatedInfraFlags(f, logger)
+		if ia, err = auth.NewInfraAdmins(admins); err != nil {
 			return nil, err
 		}
-		// the same pinned provider, client, claim and tenant as the administrators
-		if err := infraAuditors.Pin(issuer, clientID, claim, tenant, maxAge); err != nil {
+		issuer, _ = f.GetString("infra-oidc-issuer")
+		clientID, _ := f.GetString("infra-oidc-client-id")
+		maxAge, _ = f.GetDuration("infra-write-max-age")
+		claim, _ := f.GetString("infra-oidc-identity-claim")
+		tenant, _ := f.GetString("infra-oidc-tenant")
+		if err := ia.Pin(issuer, clientID, claim, tenant, maxAge); err != nil {
 			return nil, err
 		}
-		if err := infraAuditors.SetClaimsAbsolute(claimsAbs); err != nil {
+		// a claim entry lapses this long after the sign-in: a deployment flag, never rackbook.yml
+		claimsAbs, _ := f.GetDuration("infra-claims-absolute")
+		if err := ia.SetClaimsAbsolute(claimsAbs); err != nil {
 			return nil, err
 		}
-	}
-	for _, l := range []struct {
-		flag string
-		list *auth.InfraAdmins
-	}{{"--infra-admins", ia}, {"--infra-auditors", infraAuditors}} {
-		if l.list.WarnGroupNames() {
-			logger.Warn(l.flag+" names a group: this issuer is not recognised as Microsoft Entra, so a group name may not be unique and people may be able to create a group with it; prefer an app-role: entry", "entry", l.list.ClaimEntry())
+		if f.Changed("infra-auditors") {
+			auditors, _ := f.GetStringSlice("infra-auditors")
+			if infraAuditors, err = auth.NewInfraAuditors(auditors); err != nil {
+				return nil, err
+			}
+			// the same pinned provider, client, claim and tenant as the administrators
+			if err := infraAuditors.Pin(issuer, clientID, claim, tenant, maxAge); err != nil {
+				return nil, err
+			}
+			if err := infraAuditors.SetClaimsAbsolute(claimsAbs); err != nil {
+				return nil, err
+			}
 		}
-	}
-	li := cfg.Auth.Login.OIDC
-	liClaim, _ := li.ClaimsOrDefault()
-	if li.BySubject() {
-		liClaim = "sub"
-	}
-	if li.Issuer != issuer || li.ClientID != clientID || liClaim != claim {
-		logger.Warn("the console login (auth.oidc in rackbook.yml) is not the identity provider pinned for /infra: nobody can open /infra until they match",
-			"login_issuer", li.Issuer, "login_client_id", li.ClientID, "login_identity_claim", liClaim, "pinned_issuer", issuer, "pinned_client_id", clientID, "pinned_identity_claim", claim)
+		for _, l := range []struct {
+			flag string
+			list *auth.InfraAdmins
+		}{{"--infra-admins", ia}, {"--infra-auditors", infraAuditors}} {
+			if l.list.WarnGroupNames() {
+				logger.Warn(l.flag+" names a group: this issuer is not recognised as Microsoft Entra, so a group name may not be unique and people may be able to create a group with it; prefer an app-role: entry", "entry", l.list.ClaimEntry())
+			}
+		}
+		li := cfg.Auth.Login.OIDC
+		liClaim, _ := li.ClaimsOrDefault()
+		if li.BySubject() {
+			liClaim = "sub"
+		}
+		if li.Issuer != issuer || li.ClientID != clientID || liClaim != claim {
+			logger.Warn("the console login (auth.oidc in rackbook.yml) is not the identity provider pinned for /infra: nobody can open /infra until they match",
+				"login_issuer", li.Issuer, "login_client_id", li.ClientID, "login_identity_claim", liClaim, "pinned_issuer", issuer, "pinned_client_id", clientID, "pinned_identity_claim", claim)
+		}
 	}
 	write, _ := f.GetBool("infra-write")
 	absDir, err := filepath.Abs(dir)
@@ -855,8 +930,12 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 		}
 		repo.Run(ctx)
 	}()
-	logger.Info("infra pages on", "repo", absDir, "branch", branch, "admins", ia.Len(), "adminClaim", ia.ClaimEntry(), "auditors", infraAuditors.Len(), "auditorClaim", infraAuditors.ClaimEntry(), "hubStatus", status != "", "editors", write && !readOnly, "issuer", issuer, "writeMaxAge", ia.WriteAge().String())
-	return &api.InfraOptions{Repo: repo, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit}, nil
+	if access != nil {
+		logger.Info("infra pages on", "repo", absDir, "branch", branch, "who", "auth.roles admin and auth.auditors of rackbook.yml", "hubStatus", status != "", "editors", write && !readOnly)
+	} else {
+		logger.Info("infra pages on", "repo", absDir, "branch", branch, "admins", ia.Len(), "adminClaim", ia.ClaimEntry(), "auditors", infraAuditors.Len(), "auditorClaim", infraAuditors.ClaimEntry(), "hubStatus", status != "", "editors", write && !readOnly, "issuer", issuer, "writeMaxAge", ia.WriteAge().String())
+	}
+	return &api.InfraOptions{Repo: repo, Access: access, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit}, nil
 }
 
 // inside reports whether path is dir or below it.

@@ -329,7 +329,7 @@ or, with `write.mode: pr`, a pull request. Design: `docs/design-audit.md`, secti
   was), `loads` is false when the latest `rackbook.yml` does not load (the lists are then those of the last file
   that did, `problem` says why, and nothing can be saved), `explicit` is false when there is no `auth.roles` block,
   `local` is `{available, accounts: [{username, name?, state}]}`: whether the account store is open (`--auth login` with a state key) and the accounts, by username, so that a `local:` entry can be offered by name (`state` is `invited`, `active`, `restricted`, `passkey_only`, `reset_pending`, `disabled` or `removed`; nothing of an account's credentials is ever in it). The last-admin rule counts a `local:` admin entry only while it names an account that is not disabled or removed (`local:*`: while some account is not), and an edit that would leave no admin entry through which anyone can sign in is `422 last_admin`; an admin list that has none already is not refused for an edit that does not take one away. `sso` is true when `auth.mode` is `oidc`, `authMode` is how the server authenticates (`none` = nobody signs in, so anyone who reaches the console is an admin), `editors` the legacy `auth.editors` list (read as editors, never changed here), `infra` says `/infra` is on (its administrators and auditors are set
-  by deployment flags, never here), `infraClaims?` is `{admins?, auditors?, claimsAbsolute}` (seconds): the one `group:<id>` or `app-role:<value>`
+  by deployment flags, never here; with `--infra-dir` they are the `admin` list and `auditors` returned here, so `infraOneList: true` is sent and the lists' entries must be exact), `infraClaims?` is `{admins?, auditors?, claimsAbsolute}` (seconds): the one `group:<id>` or `app-role:<value>`
   entry that `--infra-admins` and `--infra-auditors` each name, as the flag has it (absent when neither names one; the
   console shows it in the note about `/infra`), `you` is the caller's own `{role, auditor, roleFrom, auditorFrom, byIdentity,
   auditorByIdentity}` (`roleFrom` is a list of `identity`, `group` and `app-role`; `byIdentity` is the role that
@@ -799,6 +799,16 @@ An auditor never gets a success from any write route (`403`), and the only write
 `PUT /api/account/preferences` (their own language).
 
 ## Infra (`--infra-repo` or `--infra-dir`)
+
+With `--infra-dir` the callers are the people of `rackbook.yml`: the `admin` list of `auth.roles` (infra administrators) and
+`auth.auditors` (infra auditors), read live, so a configuration reload changes who gets in on the next request. Only a
+person's own session counts there (single sign-on, passkey or local account); a token, an MCP or OAuth grant, MCPHub
+and Cloudflare Access identity gets `403 forbidden` whatever its role. Both lists must hold exact entries (no
+wildcards, no group display names; `rackbook check --infra-dir` and the server refuse a file that has them). A local
+account without a second factor may read, and gets `403 fresh_signin_unavailable` with `reason: no_second_factor` on
+every write, reveal or other call that needs a fresh sign-in; `GET /api/infra/write` reports the same `reason`. The
+rest of this section describes the old flags (`--infra-repo` with `--infra-admins` and `--infra-auditors`, deprecated),
+whose pins and `--infra-claims-absolute` do not apply to `--infra-dir`.
 
 Only with `--infra-repo` or `--infra-dir` (README, *Infrastructure view and editors*); without it every path below is `404`.
 Each call needs a person listed in `--infra-admins`, or, for the read class below, in `--infra-auditors` (by exact identity, or through the one `group:<id>` or `app-role:<value>` entry either flag may also have: the group or app role must be among the values their OIDC session kept, and counts only until `--infra-claims-absolute` (1h to 24h, default 24h, a deploy flag) after the sign-in; an overage that dropped or cut it matches nobody; see README, *Infra administrators by one group or app role*), who signed in with the OIDC login **under the issuer and

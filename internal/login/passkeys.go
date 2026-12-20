@@ -639,7 +639,16 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request) {
 		rf, af := s.authn.Sources(who)
 		out["roleFrom"], out["auditorFrom"] = nonNil(rf), nonNil(af)
 	}
-	if s.o.Infra != nil && who.Method == auth.MethodOIDC {
+	if s.o.Infra.IsOneList() {
+		// /infra is open to the admin role and auth.auditors of rackbook.yml, to a person's own session of any kind
+		admin, aud := s.o.Infra.Via(who, s.now())
+		if admin != "" {
+			aud = ""
+		}
+		if admin != "" || aud != "" {
+			out["infraFrom"], out["infraAuditorFrom"] = admin, aud
+		}
+	} else if s.o.Infra != nil && who.Method == auth.MethodOIDC {
 		// the effective /infra capability: an administrator outranks an auditor, and a name outranks a
 		// claim. Only a capability that rests on a group or app role lapses, so only it has an end.
 		now := s.now()

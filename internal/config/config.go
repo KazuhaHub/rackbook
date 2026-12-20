@@ -67,6 +67,10 @@ type Config struct {
 	// Reserved are directories, besides InfraDir, that no path of this file may
 	// name or lead into (the server's --infra-dir). Set by ReserveDirs.
 	Reserved []string `yaml:"-"`
+	// ExactInfraLists says /infra lives in the data repository (the server's --infra-dir), so the
+	// admin list of auth.roles and auth.auditors name the infra administrators and auditors and must
+	// hold exact entries only. Set by RequireExactInfraLists.
+	ExactInfraLists bool `yaml:"-"`
 
 	scanner       *secretscan.Scanner
 	logo, favicon *Asset // branding images, read at load (branding.go)
@@ -844,6 +848,21 @@ func (c *Config) ReserveDirs(dirs ...string) error {
 		}
 	}
 	return nil
+}
+
+// RequireExactInfraLists is the check of a server that runs with --infra-dir (and of `rackbook
+// check --infra-dir`): /infra administrators are the admin list of auth.roles and /infra auditors
+// are auth.auditors, so both lists must name one identity per entry (roles.CheckExact). Editor and
+// viewer lists keep their wildcards. It also marks the configuration (ExactInfraLists), so the role
+// editor refuses what this check would refuse.
+func (c *Config) RequireExactInfraLists() error {
+	c.ExactInfraLists = true
+	if c.Auth.Roles != nil {
+		if err := roles.CheckExact("auth.roles.admin", c.Auth.Roles.Admin); err != nil {
+			return err
+		}
+	}
+	return roles.CheckExact("auth.auditors", c.Auth.Auditors)
 }
 
 // checkLiteral refuses a path that Git would read as a pathspec: wildcards, or

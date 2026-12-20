@@ -36,6 +36,12 @@ func newCheck() *cobra.Command {
 			cfg, err := loadConfig(cmd)
 			if err == nil && infraDir != "" {
 				err = cfg.ReserveDirs(infraDir)
+				if err == nil {
+					err = cfg.RequireExactInfraLists()
+				}
+				if err == nil && (cfg.Auth.Roles == nil || len(cfg.Auth.Roles.Admin) == 0) {
+					cfg.Warnings = append(cfg.Warnings, "auth.roles.admin is empty: with --infra-dir nobody is an infra administrator")
+				}
 			}
 			if err != nil {
 				issues = []ledger.Issue{{Rule: ledger.RuleConfig, Message: err.Error()}}
@@ -80,6 +86,6 @@ func newCheck() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("format", "text", "output format: text or json")
-	cmd.Flags().String("infra-dir", "", "the server's --infra-dir (a directory of the data repository): no path of the configuration may name or lead into it")
+	cmd.Flags().String("infra-dir", "", "the server's --infra-dir (a directory of the data repository): no path of the configuration may name or lead into it, and the admin list of auth.roles and auth.auditors (the infra administrators and auditors) may hold exact entries only")
 	return cmd
 }

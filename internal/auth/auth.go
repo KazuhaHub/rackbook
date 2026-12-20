@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/mail"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -373,6 +374,49 @@ func (a *Authenticator) policySources(p *roles.Policy, s roles.Subject) (role, a
 		return nil, nil
 	}
 	return p.Sources(s)
+}
+
+// InfraVia is how id is an infra administrator and how an infra auditor when /infra is open to the
+// admin role of auth.roles and to auth.auditors (the one-list form of InfraAccess), as the
+// configuration says it now: it evaluates the person afresh on every call, so a reload that takes
+// them out of the list ends their access at once. Only a person's own session counts (single
+// sign-on, passkey, local account); an API token, an MCP or OAuth grant, MCPHub and a Cloudflare
+// Access identity never do, whatever role they have. The value says which kind of entry grants it:
+// InfraViaIdentity, InfraViaGroup or InfraViaAppRole. A configuration that failed to load caps the
+// role at viewer (evaluate), so while it is broken nobody is an administrator.
+func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
+	if id == nil || id.ID == "" || id.Token != "" || id.Via != "" {
+		return "", ""
+	}
+	switch id.Method {
+	case MethodOIDC, MethodPasskey, MethodLocal:
+	default:
+		return "", ""
+	}
+	s := id.Subject()
+	role, aud := a.evaluate(s)
+	roleFrom, audFrom := a.policySources(a.Policy(), s)
+	if role >= roles.Admin {
+		admin = infraViaOf(roleFrom)
+	}
+	if aud {
+		auditor = infraViaOf(audFrom)
+	}
+	return admin, auditor
+}
+
+// infraViaOf names the kind of entry that grants a capability: a named identity outranks a group,
+// which outranks an app role.
+func infraViaOf(sources []string) string {
+	switch {
+	case slices.Contains(sources, roles.SourceIdentity):
+		return InfraViaIdentity
+	case slices.Contains(sources, roles.SourceGroup):
+		return InfraViaGroup
+	case slices.Contains(sources, roles.SourceAppRole):
+		return InfraViaAppRole
+	}
+	return ""
 }
 
 // fromClaims says the role or the auditor capability of s, as evaluated, depends
