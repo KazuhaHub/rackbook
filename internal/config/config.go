@@ -852,17 +852,19 @@ func (c *Config) ReserveDirs(dirs ...string) error {
 
 // RequireExactInfraLists is the check of a server that runs with --infra-dir (and of `rackbook
 // check --infra-dir`): /infra administrators are the admin list of auth.roles and /infra auditors
-// are auth.auditors, so both lists must name one identity per entry (roles.CheckExact). Editor and
+// are auth.auditors, so both lists must name one identity per entry (roles.CheckExact: no wildcards, no app roles,
+// a group only by its GUID and only when auth.oidc.issuer is Microsoft Entra). Editor and
 // viewer lists keep their wildcards. It also marks the configuration (ExactInfraLists), so the role
 // editor refuses what this check would refuse.
 func (c *Config) RequireExactInfraLists() error {
 	c.ExactInfraLists = true
+	entra := IsEntraIssuer(c.Auth.Login.OIDC.Issuer)
 	if c.Auth.Roles != nil {
-		if err := roles.CheckExact("auth.roles.admin", c.Auth.Roles.Admin); err != nil {
+		if err := roles.CheckExact("auth.roles.admin", c.Auth.Roles.Admin, entra); err != nil {
 			return err
 		}
 	}
-	return roles.CheckExact("auth.auditors", c.Auth.Auditors)
+	return roles.CheckExact("auth.auditors", c.Auth.Auditors, entra)
 }
 
 // checkLiteral refuses a path that Git would read as a pathspec: wildcards, or

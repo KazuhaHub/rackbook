@@ -131,6 +131,16 @@ func (s *server) canInfra(r *http.Request) bool {
 	return admin != "" || auditor != ""
 }
 
+// infraForbidden answers a caller who is not admitted to /infra. A local account that the lists name but that has no
+// second factor is told why (fresh_signin_unavailable, reason no_second_factor); everyone else gets forbidden.
+func (s *server) infraForbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	if who := s.who(r); s.o.Infra != nil && s.o.Infra.access().NoSecondFactor(who) {
+		writeJSON(w, http.StatusForbidden, auth.FreshBody(who))
+		return
+	}
+	writeError(w, http.StatusForbidden, "forbidden", msg)
+}
+
 // infraAdmin gates the secrets and every write: infra administrators only.
 func (s *server) infraAdmin(w http.ResponseWriter, r *http.Request) bool {
 	_, ok := s.infraAdminVia(w, r)
@@ -142,7 +152,7 @@ func (s *server) infraAdmin(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, bool) {
 	via := s.infraVia(s.who(r))
 	if via == "" {
-		writeError(w, http.StatusForbidden, "forbidden", "this is for the infra administrators who signed in with the console login")
+		s.infraForbidden(w, r, "this is for the infra administrators who signed in with the console login")
 		return "", false
 	}
 	return via, true
@@ -151,7 +161,7 @@ func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, 
 // infraReader gates the read routes: infra administrators and infra auditors.
 func (s *server) infraReader(w http.ResponseWriter, r *http.Request) bool {
 	if !s.canInfra(r) {
-		writeError(w, http.StatusForbidden, "forbidden", "the infra pages are for the infra administrators and auditors who signed in with the console login")
+		s.infraForbidden(w, r, "the infra pages are for the infra administrators and auditors who signed in with the console login")
 		return false
 	}
 	return true

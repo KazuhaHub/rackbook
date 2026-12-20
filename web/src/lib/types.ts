@@ -62,6 +62,8 @@ export type MetaUser = {
   canInfra?: boolean
   /** may also edit it: the editors are on and the server is not read-only (a recent sign-in is still needed per save) */
   canInfraWrite?: boolean
+  /** named in the admin list or auditors, but a local account with no second factor: not an infra administrator or auditor until it has one */
+  infraNoSecondFactor?: boolean
   /** may use the remote console of the machines under /infra (an infra administrator, the console is on and the server is not read-only) */
   canInfraConsole?: boolean
   /** an infra auditor: reads /infra without secrets, edits nothing */

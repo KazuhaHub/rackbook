@@ -115,6 +115,10 @@ type Facts struct {
 	OIDCSecretEnv, OIDCSecretBound bool
 	// Pins are RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID ("" when not pinned).
 	PinIssuer, PinClientID string
+	// PinIdentityClaim is RACKBOOK_OIDC_IDENTITY_CLAIM ("sub" for subject identities; "" when not pinned) and PinTenants is
+	// RACKBOOK_OIDC_ALLOWED_TENANTS (nil when not pinned).
+	PinIdentityClaim string
+	PinTenants       []string
 	// PR says a save becomes a pull request (write.mode pr or a deployment that forces it).
 	PR bool
 	// TrialPassed says the person saving has signed in successfully, as an administrator, under these SSO settings and with the
@@ -313,6 +317,12 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 	if f.PinClientID != "" && next.OIDC.ClientID != cur.OIDC.ClientID {
 		return &Refusal{Code: CodePinned, Message: "the client id is pinned by the deployment (RACKBOOK_OIDC_CLIENT_ID) and cannot be changed here", Field: "oidc.client_id"}
 	}
+	if f.PinIdentityClaim != "" && next.OIDCConfig().EffectiveIdentityClaim() != cur.OIDCConfig().EffectiveIdentityClaim() {
+		return &Refusal{Code: CodePinned, Message: "the identity claim is pinned by the deployment (RACKBOOK_OIDC_IDENTITY_CLAIM) and cannot be changed here", Field: "oidc.identity_claim"}
+	}
+	if f.PinTenants != nil && !sameSet(next.OIDC.AllowedTenants, cur.OIDC.AllowedTenants) {
+		return &Refusal{Code: CodePinned, Message: "the allowed tenants are pinned by the deployment (RACKBOOK_OIDC_ALLOWED_TENANTS) and cannot be changed here", Field: "oidc.allowed_tenants"}
+	}
 	// SSO fields other than the provider need a provider
 	if next.OIDC.Issuer == "" && next.OIDC.ClientID == "" && Has(p.Changes, "oidc.scopes", "oidc.identity_claim", "oidc.identity", "oidc.name_claim", "oidc.label", "oidc.allowed_tenants") {
 		return &Refusal{Code: CodeInvalid, Message: "set the issuer and the client id first: the other SSO fields belong to a provider", Field: "oidc.issuer"}
@@ -477,4 +487,27 @@ func ApplyPlan(cfg *config.Config, req Request) (*Plan, *edit.Result, error) {
 	res.Files = []string{p.File}
 	res.SubjectText = p.Subject
 	return p, res, nil
+}
+
+// sameSet says two lists hold the same values, without regard to order, repeats and the case of ASCII letters.
+func SameTenants(a, b []string) bool { return sameSet(a, b) }
+
+func sameSet(a, b []string) bool {
+	set := func(l []string) map[string]bool {
+		m := map[string]bool{}
+		for _, v := range l {
+			m[strings.ToLower(strings.TrimSpace(v))] = true
+		}
+		return m
+	}
+	x, y := set(a), set(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for v := range x {
+		if !y[v] {
+			return false
+		}
+	}
+	return true
 }

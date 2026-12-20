@@ -53,6 +53,8 @@ type fakeBackend struct {
 	oidc       api.SecretState
 	pinI       string
 	pinC       string
+	pinClaim   string
+	pinTenants []string
 	problems   []string
 	outage     bool
 	applied    []api.SecretUpdate
@@ -75,10 +77,11 @@ func (f *fakeBackend) CaptchaSecret() api.SecretState {
 	defer f.mu.Unlock()
 	return f.captcha
 }
-func (f *fakeBackend) OIDCSecret() api.SecretState { f.mu.Lock(); defer f.mu.Unlock(); return f.oidc }
-func (f *fakeBackend) Pins() (string, string)      { return f.pinI, f.pinC }
-func (f *fakeBackend) Problems() []string          { return f.problems }
-func (f *fakeBackend) CaptchaOutage() bool         { return f.outage }
+func (f *fakeBackend) OIDCSecret() api.SecretState   { f.mu.Lock(); defer f.mu.Unlock(); return f.oidc }
+func (f *fakeBackend) Pins() (string, string)        { return f.pinI, f.pinC }
+func (f *fakeBackend) ClaimPins() (string, []string) { return f.pinClaim, f.pinTenants }
+func (f *fakeBackend) Problems() []string            { return f.problems }
+func (f *fakeBackend) CaptchaOutage() bool           { return f.outage }
 func (f *fakeBackend) SSO() api.SSOStatus {
 	return api.SSOStatus{Configured: true, Active: true, Source: "console"}
 }
@@ -471,6 +474,12 @@ func TestSignInRefusals(t *testing.T) {
 	fb.pinI, fb.pinC = "https://login.example.com/", "client-1"
 	try(func(s map[string]any) { s["oidc"].(map[string]any)["issuer"] = "https://x.example.com/" }, nil, "pinned_by_deployment")
 	fb.pinI, fb.pinC = "", ""
+	// the identity claim and the allowed tenants, pinned by RACKBOOK_OIDC_IDENTITY_CLAIM and RACKBOOK_OIDC_ALLOWED_TENANTS
+	fb.pinI, fb.pinC, fb.pinClaim, fb.pinTenants = "https://login.example.com/", "client-1", "preferred_username", []string{"t1"}
+	try(func(s map[string]any) { s["oidc"].(map[string]any)["identity_claim"] = "email" }, nil, "pinned_by_deployment")
+	try(func(s map[string]any) { s["oidc"].(map[string]any)["identity"] = "subject" }, nil, "pinned_by_deployment")
+	try(func(s map[string]any) { s["oidc"].(map[string]any)["allowed_tenants"] = []string{"t1", "t2"} }, nil, "pinned_by_deployment")
+	fb.pinI, fb.pinC, fb.pinClaim, fb.pinTenants = "", "", "", nil
 	// the environment's secret
 	fb.captcha = api.SecretState{Has: true, Env: true}
 	try(func(map[string]any) {}, map[string]any{"set": map[string]string{"captcha_secret": "generated-secret-value"}}, "secret_from_environment")

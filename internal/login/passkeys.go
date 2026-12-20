@@ -340,7 +340,9 @@ func (p *passkeys) loginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.s.log.Info("login", "identity", id.ID, "method", auth.MethodPasskey, "remote", r.RemoteAddr)
-	p.s.record(r, audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodPasskey, Role: role.String()})
+	ev := audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodPasskey, Role: role.String()}
+	p.s.InfraOnLogin(id, &ev)
+	p.s.record(r, ev)
 	p.s.observeRole(r, id, audit.CauseSignIn, true)
 	p.s.markObserved(sess)
 	writeJSON(w, http.StatusOK, map[string]string{"return": SafeReturn(r.URL.Query().Get("return"))})

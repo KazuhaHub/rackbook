@@ -44,7 +44,9 @@ func applyEnv(fs *pflag.FlagSet) error {
 		}
 		name := "RACKBOOK_" + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))
 		if v, ok := os.LookupEnv(name); ok && v != "" {
-			if e := f.Value.Set(v); e != nil {
+			// fs.Set, not f.Value.Set: a flag given by the environment counts as given (Changed), so that the checks
+			// of which flags go together see it
+			if e := fs.Set(f.Name, v); e != nil {
 				err = fmt.Errorf("%s=%q: %w", name, v, e)
 			}
 		}

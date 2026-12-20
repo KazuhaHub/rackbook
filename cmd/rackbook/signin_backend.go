@@ -76,6 +76,10 @@ func (b *signinBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) erro
 
 func (b *signinBackend) Pins() (string, string) { return b.pins.Issuer, b.pins.ClientID }
 
+func (b *signinBackend) ClaimPins() (string, []string) {
+	return b.pins.IdentityClaim, b.pins.AllowedTenants
+}
+
 func (b *signinBackend) SSO() api.SSOStatus {
 	if b.login == nil {
 		return api.SSOStatus{}
@@ -123,27 +127,44 @@ func (b *signinBackend) TrialPassed(oc config.OIDC, typed string, by *auth.Ident
 	return b.login != nil && b.login.TrialPassed(oc, typed, by)
 }
 
-// oidcPins reads RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: the deployment's own fixing of the provider (9.3). They are not
-// secrets. Both or neither.
+// oidcPins reads RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID: the deployment's own fixing of the provider (9.3), and
+// RACKBOOK_OIDC_IDENTITY_CLAIM (the claim the identity is taken from, "sub" for subject identities) and
+// RACKBOOK_OIDC_ALLOWED_TENANTS (comma-separated, the whole set): what decides who a person is. They are not secrets. The
+// issuer and the client id go together, and the other two need them.
 func oidcPins() (login.Pins, error) {
-	p := login.Pins{Issuer: strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_ISSUER")), ClientID: strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_CLIENT_ID"))}
+	p := login.Pins{Issuer: strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_ISSUER")), ClientID: strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_CLIENT_ID")),
+		IdentityClaim: strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_IDENTITY_CLAIM"))}
+	if v := strings.TrimSpace(os.Getenv("RACKBOOK_OIDC_ALLOWED_TENANTS")); v != "" {
+		for _, t := range strings.Split(v, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				p.AllowedTenants = append(p.AllowedTenants, t)
+			}
+		}
+		if p.AllowedTenants == nil {
+			return p, errors.New("RACKBOOK_OIDC_ALLOWED_TENANTS names no tenant")
+		}
+	}
 	if (p.Issuer == "") != (p.ClientID == "") {
 		return p, errors.New("RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID go together: set both, or neither")
+	}
+	if !p.Set() && (p.IdentityClaim != "" || p.AllowedTenants != nil) {
+		return p, errors.New("RACKBOOK_OIDC_IDENTITY_CLAIM and RACKBOOK_OIDC_ALLOWED_TENANTS pin more of the provider that RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID pin: set those too")
 	}
 	return p, nil
 }
 
-// checkPins refuses a rackbook.yml whose issuer or client id differ from the pins of the deployment (9.3): at start, and for a
-// pulled config like any config that does not load (the last good one stays).
+// checkPins refuses a rackbook.yml whose issuer, client id, identity claim or allowed tenants differ from the pins of the
+// deployment (9.3): at start, and for a pulled config like any config that does not load (the last good one stays).
 func checkPins(p login.Pins) func(*config.Config) error {
 	if !p.Set() {
 		return nil
 	}
 	return func(cfg *config.Config) error {
 		o := cfg.Auth.Login.OIDC
-		if o.Issuer == p.Issuer && o.ClientID == p.ClientID {
+		if p.Matches(o) {
 			return nil
 		}
-		return fmt.Errorf("auth.oidc.issuer and auth.oidc.client_id in rackbook.yml must be the values the deployment pins (RACKBOOK_OIDC_ISSUER=%q, RACKBOOK_OIDC_CLIENT_ID=%q): they are %q and %q", p.Issuer, p.ClientID, o.Issuer, o.ClientID)
+		return fmt.Errorf("auth.oidc in rackbook.yml must be the values the deployment pins (RACKBOOK_OIDC_ISSUER=%q, RACKBOOK_OIDC_CLIENT_ID=%q, RACKBOOK_OIDC_IDENTITY_CLAIM=%q, RACKBOOK_OIDC_ALLOWED_TENANTS=%q; an empty claim or tenant pin is not set): it has issuer %q, client_id %q, identity claim %q, allowed_tenants %q",
+			p.Issuer, p.ClientID, p.IdentityClaim, strings.Join(p.AllowedTenants, ","), o.Issuer, o.ClientID, o.EffectiveIdentityClaim(), strings.Join(o.AllowedTenants, ","))
 	}
 }

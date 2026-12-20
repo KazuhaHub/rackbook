@@ -147,7 +147,7 @@ func (s *Service) secretBind(secret string) string {
 // secretFor is the client secret of the settings in use when oc names the same issuer and client id.
 func (s *Service) secretFor(oc config.OIDC) (string, bool) {
 	if s.o.ClientSecret != "" {
-		if s.o.Pins.Set() && oc.Issuer == s.o.Pins.Issuer && oc.ClientID == s.o.Pins.ClientID {
+		if s.o.Pins.Set() && s.o.Pins.Matches(oc) {
 			return s.o.ClientSecret, true
 		}
 		// (the environment secret always comes with its pins; this never reads rackbook.yml, which the save that asks holds locked)

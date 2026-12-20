@@ -564,12 +564,13 @@ var guidEntry = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 
 // CheckExact is the check of a list that names people who can become root on every host (the admin
 // list of auth.roles and auth.auditors when /infra lives in the data repository): every entry must
-// name one identity, one group by its ID or one app role. It refuses a wildcard of any kind (*,
-// *@domain, local:*, mcphub:*, oauth:<alias>:*, any glob character) and a group named by something
-// other than a GUID, because a display name is not unique and people can often create a group with
-// any name. An entry that does not parse is refused too (with the parser's own message). where names
-// the list in the message (auth.roles.admin, auth.auditors).
-func CheckExact(where string, in []string) error {
+// name one identity, or one group by its object ID. It refuses a wildcard of any kind (*, *@domain,
+// local:*, mcphub:*, oauth:<alias>:*, any glob character), an app-role: entry (an app role names a
+// class of people the identity provider assigns), and a group that is not named by a GUID. A group is
+// allowed at all only when groupOK says the issuer is Microsoft Entra, where a group ID is unique and
+// a display name is not. An entry that does not parse is refused too (with the parser's own message).
+// where names the list in the message (auth.roles.admin, auth.auditors).
+func CheckExact(where string, in []string, groupOK bool) error {
 	for _, s := range in {
 		info, err := Describe(s)
 		if err != nil {
@@ -578,13 +579,16 @@ func CheckExact(where string, in []string) error {
 		s = strings.TrimSpace(s)
 		switch info.Kind {
 		case KindAny, KindDomain:
-			return fmt.Errorf("%s: %q is a wildcard: with /infra in the data repository this list makes people root on every host, so each entry must name one person (an exact e-mail or account name, oidc:<sub>, or a group by its GUID)", where, s)
+			return fmt.Errorf("%s: %q is a wildcard: with /infra in the data repository this list makes people root on every host, so each entry must name one person (an exact e-mail or account name, oidc:<sub>, or on Microsoft Entra a group by its GUID)", where, s)
 		case KindGroup:
-			if !guidEntry.MatchString(info.Value) {
-				return fmt.Errorf("%s: %q names a group by its display name: names are not unique and people can often create a group with any name; use the group's object ID (group:<guid>) or an app-role: entry", where, s)
+			switch {
+			case !guidEntry.MatchString(info.Value):
+				return fmt.Errorf("%s: %q names a group by its display name: names are not unique and people can often create a group with any name; use the group's object ID (group:<guid>, Microsoft Entra only)", where, s)
+			case !groupOK:
+				return fmt.Errorf("%s: %q: a group is allowed here only when auth.oidc.issuer is Microsoft Entra, where a group ID is unique; name the people one by one instead", where, s)
 			}
 		case KindAppRole:
-			// an exact, case-sensitive value (the parser already refuses wildcards in it)
+			return fmt.Errorf("%s: %q is an app role: app roles are not allowed in this list, because the identity provider's administrators decide who has one; name the people (or an Entra group by its GUID)", where, s)
 		default:
 			if strings.ContainsAny(info.Value, "*?[ \t") || (info.Kind == KindLocal && info.Value == "*") {
 				return fmt.Errorf("%s: %q is not one exact identity (no wildcards, no glob characters)", where, s)

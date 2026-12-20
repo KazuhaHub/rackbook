@@ -513,6 +513,9 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 			user["canInfraWrite"] = true
 		}
 	}
+	if s.o.Infra != nil && s.o.Infra.access().NoSecondFactor(s.who(r)) {
+		user["infraNoSecondFactor"] = true // in the admin list or auth.auditors, but a local account with no second factor
+	}
 	if id := s.who(r); id != nil {
 		user["role"], user["authMethod"] = id.EffectiveRole().String(), id.Method
 		for k, v := range map[string]string{"id": id.ID, "email": id.Email, "name": id.Name} {

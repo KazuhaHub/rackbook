@@ -56,7 +56,7 @@ export type SignInView = {
   has_captcha_secret: boolean
   has_oidc_client_secret: boolean
   sso: { configured: boolean; active: boolean; problem?: string; source?: string }
-  pins: { pinned: boolean; issuer?: boolean; clientId?: boolean; issuerValue?: string; clientIdValue?: string }
+  pins: { pinned: boolean; issuer?: boolean; clientId?: boolean; identityClaim?: boolean; allowedTenants?: boolean; identityClaimValue?: string; allowedTenantsValue?: string[]; issuerValue?: string; clientIdValue?: string }
   banners: Banner[]
 }
 

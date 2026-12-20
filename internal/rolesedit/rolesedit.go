@@ -336,7 +336,7 @@ func AnnotateLocal(cfg *config.Config, l Lists, local Local) Annotated {
 				e.Kind = info.Kind
 				if cfg != nil && cfg.ExactInfraLists && (n == ListAdmin || n == ListAuditors) {
 					// with --infra-dir the admin list and auditors are the infra administrators and auditors
-					if err := roles.CheckExact(yamlPath[n], []string{s}); err != nil {
+					if err := roles.CheckExact(yamlPath[n], []string{s}, config.IsEntraIssuer(cfg.Auth.Login.OIDC.Issuer)); err != nil {
 						e.Notes = append(e.Notes, Note{Level: LevelError, Code: NoteNotExact, Message: err.Error()})
 					}
 				}

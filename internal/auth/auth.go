@@ -378,23 +378,22 @@ func (a *Authenticator) policySources(p *roles.Policy, s roles.Subject) (role, a
 
 // InfraVia is how id is an infra administrator and how an infra auditor when /infra is open to the
 // admin role of auth.roles and to auth.auditors (the one-list form of InfraAccess), as the
-// configuration says it now: it evaluates the person afresh on every call, so a reload that takes
-// them out of the list ends their access at once. Only a person's own session counts (single
+// configuration says it now: it evaluates the person afresh on every call, so once the configuration reloads (a pull, or the next request on a server without Git) a person taken
+// out of the list has no access. Only a person's own session counts (single
 // sign-on, passkey, local account); an API token, an MCP or OAuth grant, MCPHub and a Cloudflare
 // Access identity never do, whatever role they have. The value says which kind of entry grants it:
 // InfraViaIdentity, InfraViaGroup or InfraViaAppRole. A configuration that failed to load caps the
 // role at viewer (evaluate), so while it is broken nobody is an administrator.
 func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
-	if id == nil || id.ID == "" || id.Token != "" || id.Via != "" {
-		return "", ""
-	}
-	switch id.Method {
-	case MethodOIDC, MethodPasskey, MethodLocal:
-	default:
+	if !infraPerson(id) {
 		return "", ""
 	}
 	s := id.Subject()
 	role, aud := a.evaluate(s)
+	if id.Method == MethodLocal && id.NoSecondFactor {
+		// a local account with no second factor is not an infra administrator or auditor at all
+		return "", ""
+	}
 	roleFrom, audFrom := a.policySources(a.Policy(), s)
 	if role >= roles.Admin {
 		admin = infraViaOf(roleFrom)
@@ -403,6 +402,52 @@ func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
 		auditor = infraViaOf(audFrom)
 	}
 	return admin, auditor
+}
+
+// infraPerson says id is a person's own session: single sign-on, passkey or local account, never a credential.
+func infraPerson(id *Identity) bool {
+	if id == nil || id.ID == "" || id.Token != "" || id.Via != "" {
+		return false
+	}
+	switch id.Method {
+	case MethodOIDC, MethodPasskey, MethodLocal:
+		return true
+	}
+	return false
+}
+
+// InfraNoSecondFactor says id is a local account without a second factor that the admin list or auth.auditors would
+// otherwise make an infra administrator or auditor (see InfraVia): the console tells the person why they are refused.
+func (a *Authenticator) InfraNoSecondFactor(id *Identity) bool {
+	if !infraPerson(id) || id.Method != MethodLocal || !id.NoSecondFactor {
+		return false
+	}
+	role, aud := a.evaluate(id.Subject())
+	return role >= roles.Admin || aud
+}
+
+// InfraGroupEntries says the admin list of auth.roles or auth.auditors holds a group: entry, so that a sign-in whose
+// group list was cut off may have lost a membership that mattered.
+func (a *Authenticator) InfraGroupEntries() bool {
+	if a.cfg.Config == nil {
+		return false
+	}
+	c := a.cfg.Config()
+	if c == nil {
+		return false
+	}
+	lists := [][]string{c.Auth.Auditors}
+	if c.Auth.Roles != nil {
+		lists = append(lists, c.Auth.Roles.Admin)
+	}
+	for _, l := range lists {
+		for _, e := range l {
+			if info, err := roles.Describe(e); err == nil && info.Kind == roles.KindGroup {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // infraViaOf names the kind of entry that grants a capability: a named identity outranks a group,

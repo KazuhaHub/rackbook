@@ -790,7 +790,7 @@ What the pages show:
 `--infra-auditors`, `--infra-oidc-issuer`, `--infra-oidc-client-id`, `--infra-oidc-identity-claim`,
 `--infra-oidc-tenant` and `--infra-claims-absolute` still work exactly as before, and the server logs one warning for
 each one in use that says what replaces it: `--infra-dir`; the admin list of `auth.roles` and `auth.auditors`;
-`RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID`, which pin the provider for the whole console. A later release
+`RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID`, `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS`, which pin the provider for the whole console. A later release
 stops the server that still has them.
 
 The status file's own `time` tells how old it is. When it is missing, unreadable or older than
@@ -830,26 +830,42 @@ With `--infra-dir` there is **one list of people**, the one in `rackbook.yml`, a
 - **`admin` in `auth.roles` is an infra administrator**: root on every host. They write infra, reveal secrets and
   accept what needs a fresh sign-in (12 hours, whatever the sign-in method). **`auth.auditors` are infra auditors**: they
   read `/infra`, see host variables and infra commit diffs, and change nothing.
-- **The lists are read live.** A pull that takes someone out of `admin` ends their `/infra` access on their next
-  request; no restart. A person who is both is an administrator.
+- **The lists are read live.** Taking someone out of `admin` ends their `/infra` access as soon as the server has the
+  new `rackbook.yml`: after its next pull (with Git; `--pull-interval` or the webhook), or on the next request without
+  Git. No restart. A person who is both is an administrator. While `rackbook.yml` does not load, nobody is an infra
+  administrator (the admin role is held back like for every other function), and the lists come back with a good file.
 - **Who counts.** A person's own session: single sign-on, a passkey or a local account. API tokens, MCP and OAuth
   grants, MCPHub and Cloudflare Access identities never count, whatever role they have (as with the old flags).
-  A `group:` or `app-role:` entry in `admin` counts through the session like in every role list, and lapses with
-  `auth.session` (there is no separate `--infra-claims-absolute`).
+  A `group:<guid>` entry counts through the session's groups and lapses with `auth.session` (there is no separate
+  `--infra-claims-absolute`). When Entra's group overage cut the list and the person is not otherwise listed, the login
+  event carries `infra_overage: groups`, as with the old flags.
 - **Admin entries must be exact.** `rackbook check --infra-dir <dir>` and the server refuse a `rackbook.yml` whose `admin`
-  list or `auth.auditors` has a wildcard (`*`, `*@domain`, `local:*`, `mcphub:*`, any glob character) or a group named
-  by its display name, and the message names the entry, for example
-  `auth.roles.admin: "*@example.org" is a wildcard: ...`. Allowed: exact e-mail or UPN, `local:<name>`, `oidc:<sub>`,
-  `group:<guid>` (on Entra a group is its object ID) and `app-role:<value>`. The `editor` and `viewer` lists keep
-  their wildcards. A file that is refused behaves like any other invalid `rackbook.yml`: the server keeps the last good
+  list or `auth.auditors` has a wildcard (`*`, `*@domain`, `local:*`, `mcphub:*`, any glob character), a group named
+  by its display name, a `group:<guid>` when the issuer is not Microsoft Entra, or an `app-role:` entry, and the message
+  names the entry, for example `auth.roles.admin: "*@example.org" is a wildcard: ...`. Allowed: exact e-mail or UPN,
+  `local:<name>`, `oidc:<sub>` and, only when `auth.oidc.issuer` is Microsoft Entra, `group:<guid>` (the group's object
+  ID). The `editor` and `viewer` lists keep their wildcards and `app-role:` entries. `rackbook check` applies this with
+  `--infra-dir` **and** whenever the data repository has an `infra/` directory, so the ledger's CI needs no flag. A file that is refused behaves like any other invalid `rackbook.yml`: the server keeps the last good
   configuration and says what is wrong, and the roles editor refuses to save such an entry.
-- **A local account without a second factor** (no authenticator and no passkey) that is in `admin` may read `/infra`
-  but is not an administrator for anything that needs a fresh sign-in: writes and secrets answer
-  `403 fresh_signin_unavailable` with `reason: no_second_factor`, and `GET /api/infra/write` carries the same reason.
+- **A local account without a second factor** (no authenticator and no passkey) that is in `admin` or `auth.auditors` is
+  not an infra administrator or auditor at all: every `/infra` call, reads included, answers
+  `403 fresh_signin_unavailable` with `reason: no_second_factor`, `/api/meta` carries `user.infraNoSecondFactor: true`
+  and the page says to add a second factor.
 - **No admin at all.** With `--infra-dir` and no `admin` entry the server starts and logs a warning; `/infra` then has no
   administrators. `rackbook check --infra-dir` prints the same as a warning.
-- **Pins.** The sign-in provider is pinned for the whole console by `RACKBOOK_OIDC_ISSUER` and
-  `RACKBOOK_OIDC_CLIENT_ID`; the `--infra-oidc-*` flags are ignored (with a warning) with `--infra-dir`.
+- **Pins.** `rackbook.yml` is editable by many people, so with single sign-on configured the deployment must fix, by
+  environment, what decides who a sign-in is: `RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID` and
+  `RACKBOOK_OIDC_IDENTITY_CLAIM` (the claim the identity comes from, `sub` for `identity: subject`), and, on Microsoft
+  Entra or when `auth.oidc.allowed_tenants` is set, `RACKBOOK_OIDC_ALLOWED_TENANTS` (comma-separated tenant IDs). The
+  four are enforced like the issuer and client id always were: a `rackbook.yml` that differs is refused at start and
+  when pulled, and the console refuses to edit them (`pinned_by_deployment`). With `--infra-dir` the server refuses to
+  start with single sign-on configured unless issuer, client ID and identity claim are pinned, if the identity claim
+  may be user-controlled (the `IdentityClaimWarning` rule), or, on Entra, if the tenants are not pinned. A single
+  sign-on session counts for `/infra` only if it was issued under the pins, so a session from a tenant that was later
+  removed from `RACKBOOK_OIDC_ALLOWED_TENANTS` stops counting. With local accounts and passkeys only, nothing needs
+  pinning. The `--infra-oidc-*` flags are ignored (with a warning) with `--infra-dir`.
+- **Environment variables count as flags.** `RACKBOOK_INFRA_ADMINS` and `RACKBOOK_INFRA_AUDITORS` with `--infra-dir`
+  refuse to start like the flags, and an old flag given by the environment gets its deprecation warning.
 
 `rackbook check` prints, for example:
 
@@ -1153,7 +1169,7 @@ lives in the data repository, which other people can edit. So a secret never tra
 **Upgrade note.** A deployment that sets only `RACKBOOK_OIDC_CLIENT_SECRET` no longer starts: add `RACKBOOK_OIDC_ISSUER` and
 `RACKBOOK_OIDC_CLIENT_ID`, with the values of `auth.oidc.issuer` and `auth.oidc.client_id` in `rackbook.yml`, in the same change
 that brings this version (the start-up error names the two values). The console's SSO fields are read from `rackbook.yml` on every use, so
-changing them no longer needs a restart. SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
+changing them no longer needs a restart. `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS` (comma-separated) pin the identity claim and the allowed tenants the same way; they need the issuer and client id pinned too, and `--infra-dir` requires them (see *Who is an infra administrator with `--infra-dir`*). SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
 
 `--auth`, `RACKBOOK_AUTH` and the other flags still override the file, so v0.1
 deployments keep working unchanged. `--base-url` is required and must be
@@ -1600,7 +1616,7 @@ While the audit log cannot be written the page refuses changes (`503 audit_unava
 | `sso_test_required` | changing who may sign in through SSO (issuer, client id, identity claim or mode, scopes, tenants) with no local administrator, unless **Test sign-in** has succeeded, as an administrator, with these very settings |
 | `captcha_secret_required` | enabling a token provider (Turnstile, reCAPTCHA, hCaptcha) with no secret stored, set or in the environment |
 | `oidc_secret_required` | changing the issuer or client id without entering the client secret again in the same save; clearing the client secret while SSO is on |
-| `pinned_by_deployment` | changing the issuer or client id that `RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID` pin |
+| `pinned_by_deployment` | changing the issuer, client id, identity claim (`identity_claim`, `identity`) or allowed tenants that `RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID`, `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS` pin |
 | `secret_from_environment` | setting or clearing a secret that `RACKBOOK_CAPTCHA_SECRET` or `RACKBOOK_OIDC_CLIENT_SECRET` provides |
 | `secrets_unavailable` | setting a secret with no state key (secrets can then only come from the environment) |
 | `pr_mode_repoint` | changing the provider through a pull request (the client secret is bound to the provider in force) |
@@ -2633,7 +2649,7 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 无论是否设置参数，数据仓库里 `infra/` 与 `--infra-dir` 下的提交和差异都按路径算作基础设施内容：台账的活动、记录历史与变更列表、导出和 MCP 历史工具都不会列出其中的文件；
 只改 `infra/` 的提交对它们不存在，同时改了记录和 `infra/` 的提交只显示记录部分的差异（基础设施部分隐藏），仅基础设施管理员和审计员能在“基础设施”区域和 `/infra` 页面看到。
 记录编辑、数据类型、设置页、令牌与账号文件、审计锚点、命令行等任何数据仓库的写入者都不能提交 `infra/`（或 `--infra-dir`）下的文件，提交函数会拒绝（比较不区分大小写）；唯一的例外是设置了 `--infra-dir` 与 `--infra-write` 的基础设施编辑器，且只限该目录。
-使用 `--infra-dir` 时只有一份名单：`auth.roles` 的 `admin` 就是 `/infra` 的管理员（每台主机的 root），`auth.auditors` 就是 `/infra` 的审计员，随配置重载即时生效；本人的单点登录、通行密钥或本地账号才算数（令牌、MCP、MCPHub、Cloudflare Access 不算）。`admin` 与 `auth.auditors` 里的条目必须确切：`rackbook check --infra-dir` 与服务器会拒绝通配符（`*`、`*@域名`）和按显示名称指定的用户组，只允许确切身份、`oidc:<sub>`、`group:<guid>` 和 `app-role:`；没有第二重验证的本地管理员账号只能读，需要最近登录的操作会返回 `no_second_factor`。同时给出 `--infra-admins` 或 `--infra-auditors` 会拒绝启动；旧参数在本版本仍可用，每个都会记录一条弃用警告。
+使用 `--infra-dir` 时只有一份名单：`auth.roles` 的 `admin` 就是 `/infra` 的管理员（每台主机的 root），`auth.auditors` 就是 `/infra` 的审计员，在服务器拿到新的 `rackbook.yml` 后（下一次拉取，或无 Git 时的下一次请求）生效；本人的单点登录、通行密钥或本地账号才算数（令牌、MCP、MCPHub、Cloudflare Access 不算）。`admin` 与 `auth.auditors` 里的条目必须确切：`rackbook check --infra-dir` 与服务器会拒绝通配符（`*`、`*@域名`）和按显示名称指定的用户组，只允许确切身份、`oidc:<sub>`，以及仅当 `auth.oidc.issuer` 是 Microsoft Entra 时的 `group:<guid>`，不允许 `app-role:`；`rackbook check` 在使用 `--infra-dir` 或数据仓库里有 `infra/` 目录时都会检查。使用单点登录时，必须用环境变量固定 `RACKBOOK_OIDC_ISSUER`、`RACKBOOK_OIDC_CLIENT_ID`、`RACKBOOK_OIDC_IDENTITY_CLAIM`（Entra 或多租户时还有 `RACKBOOK_OIDC_ALLOWED_TENANTS`），否则拒绝启动。没有第二重验证的本地管理员账号不算基础设施管理员，所有 `/infra` 请求都会返回 `no_second_factor`。同时给出 `--infra-admins` 或 `--infra-auditors` 会拒绝启动；旧参数在本版本仍可用，每个都会记录一条弃用警告。
 “落后于 main”在使用 `--infra-dir` 时比较主机已应用提交与最新提交各自 `infra/` 目录的树哈希，而不是提交 ID，因此记录编辑不会让主机显示为落后。
 
 基础设施视图与编辑（v0.7.3）：给 `serve` 加 `--infra-repo`（一个 Ansible + SOPS 仓库的 git 克隆）后，管理员可在 `/infra`

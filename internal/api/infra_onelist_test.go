@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,54 +10,93 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/api"
 	"github.com/kazuhahub/rackbook/internal/auth"
+	"github.com/kazuhahub/rackbook/internal/gitstore"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 // /infra in the data repository (--infra-dir): the infra administrators are the admin role of
 // auth.roles and the infra auditors are auth.auditors, read from the live rackbook.yml.
 
+const entraGroup = "0b4c1f6e-6f0e-4a3b-9d6a-1c2d3e4f5a6b"
+
 const oneListBlock = `
 auth:
   roles:
-    admin: [me@kazuha.org, d@kazuha.org, "local:ops", "local:nofa", "oidc:sub-9", "app-role:Infra.Admin"]
+    admin: [me@kazuha.org, d@kazuha.org, "local:ops", "local:nofa", "oidc:sub-9", "group:` + entraGroup + `"]
     editor: [editor@kazuha.org, "*@example.com"]
     viewer: ["*"]
-  auditors: [aud@kazuha.org]
+  auditors: [aud@kazuha.org, "local:audnofa"]
 `
 
-func newOneListEnv(t *testing.T, block string) *wEnv {
+type oneListEnv struct {
+	*wEnv
+	yml    []byte // rackbook.yml without the auth block
+	laptop string // a clone that pushes to the server's origin ("" without Git)
+	store  *gitstore.Store
+}
+
+type oneListOpts struct {
+	git  bool
+	pins *auth.OIDCPins
+}
+
+func newOneListEnv(t *testing.T, block string, oo oneListOpts) *oneListEnv {
 	t.Helper()
 	dir := testutil.CopyExample(t)
 	p := filepath.Join(dir, "rackbook.yml")
-	b, _ := os.ReadFile(p)
-	if err := os.WriteFile(p, append(b, block...), 0o644); err != nil {
+	base, _ := os.ReadFile(p)
+	e := &oneListEnv{yml: base}
+	if err := os.WriteFile(p, append(append([]byte{}, base...), block...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return newWEnvX(t, wExtra{dir: dir, local: activeLocal{"ops": true, "nofa": true}}, func(o *api.Options, io *api.InfraOptions) {
+	if oo.git {
+		root := t.TempDir()
+		bare, server := filepath.Join(root, "origin.git"), filepath.Join(root, "server")
+		e.laptop = filepath.Join(root, "laptop")
+		sh(t, root, "init", "--bare", "-b", "main", bare)
+		sh(t, dir, "init", "-b", "main")
+		sh(t, dir, "add", ".")
+		sh(t, dir, "commit", "-m", "seed")
+		sh(t, dir, "remote", "add", "origin", bare)
+		sh(t, dir, "push", "origin", "main")
+		sh(t, root, "clone", bare, server)
+		sh(t, root, "clone", bare, e.laptop)
+		dir = server
+	}
+	e.wEnv = newWEnvX(t, wExtra{dir: dir, local: activeLocal{"ops": true, "nofa": true, "audnofa": true}}, func(o *api.Options, io *api.InfraOptions) {
 		io.Admins = nil
-		io.Access = &auth.InfraAccess{OneList: true}
+		io.Access = &auth.InfraAccess{OneList: true, Pins: oo.pins}
 		io.Access.Bind(o.Auth)
+		e.store = o.Store
 	})
+	return e
 }
 
-func (e *wEnv) setRoles(t *testing.T, block string) {
+// setRoles replaces the auth block of rackbook.yml. Without Git the server re-reads the file on every request; with Git it
+// is a commit that the server takes in with its next pull.
+func (e *oneListEnv) setRoles(t *testing.T, block string) {
 	t.Helper()
-	p := filepath.Join(e.dir, "rackbook.yml")
-	b, _ := os.ReadFile(p)
-	i := strings.Index(string(b), "\nauth:\n")
-	if i < 0 {
-		t.Fatal("the test ledger has no auth block")
+	text := append(append([]byte{}, e.yml...), block...)
+	if e.laptop == "" {
+		if err := os.WriteFile(filepath.Join(e.dir, "rackbook.yml"), text, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
-	if err := os.WriteFile(p, append(b[:i], block...), 0o644); err != nil {
+	sh(t, e.laptop, "pull", "-q")
+	if err := os.WriteFile(filepath.Join(e.laptop, "rackbook.yml"), text, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	sh(t, e.laptop, "commit", "-q", "-am", "roles")
+	sh(t, e.laptop, "push", "-q", "origin", "main")
+	_ = e.store.Pull(context.Background()) // a refused configuration is an error here, and the problem is on the store
 }
 
 func TestInfraOneListAdminsAreTheAdminRole(t *testing.T) {
 	t.Parallel()
-	e := newOneListEnv(t, oneListBlock)
+	e := newOneListEnv(t, oneListBlock, oneListOpts{})
 	vars := "/api/infra/hosts/alpha/vars"
-	base := e.base(t, vars)
+	base := e.wEnv.base(t, vars)
 	preview := func(hdr map[string]string) (int, map[string]any) {
 		code, body, _ := e.do(t, "POST", vars, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, hdr)
 		return code, body
@@ -67,7 +107,7 @@ func TestInfraOneListAdminsAreTheAdminRole(t *testing.T) {
 		"passkey":                    {"X-User": "me@kazuha.org", "X-Method": auth.MethodPasskey},
 		"local account":              {"X-User": "local:ops", "X-Method": auth.MethodLocal},
 		"subject identity":           {"X-User": "oidc:sub-9"},
-		"app role":                   {"X-User": "someone@else.org", "X-App-Roles": "Infra.Admin"},
+		"group by GUID":              {"X-User": "someone@else.org", "X-Groups": entraGroup},
 	}
 	for name, hdr := range admins {
 		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, hdr); code != 200 {
@@ -86,10 +126,10 @@ func TestInfraOneListAdminsAreTheAdminRole(t *testing.T) {
 		"viewer":                        {"X-User": "viewer@kazuha.org"},
 		"another person's local name":   {"X-User": "local:other", "X-Method": auth.MethodLocal},
 		"a look-alike of a local admin": {"X-User": "local:ops"},
-		"admin entry for an app role, but no claim": {"X-User": "someone@else.org", "X-App-Roles": "infra.admin"},
-		"admin, API token":                          {"Authorization": "Bearer token"},
-		"admin, OAuth token":                        {"Authorization": "Bearer oauth"},
-		"admin, MCP token":                          {"Authorization": "Bearer mcphub"},
+		"another group":                 {"X-User": "someone@else.org", "X-Groups": "ops"},
+		"admin, API token":              {"Authorization": "Bearer token"},
+		"admin, OAuth token":            {"Authorization": "Bearer oauth"},
+		"admin, MCP token":              {"Authorization": "Bearer mcphub"},
 	}
 	for name, hdr := range denied {
 		if code, body, _ := e.do(t, "GET", "/api/infra/hosts", nil, hdr); code != http.StatusForbidden {
@@ -99,12 +139,12 @@ func TestInfraOneListAdminsAreTheAdminRole(t *testing.T) {
 			t.Errorf("%s: write %d %v", name, code, body)
 		}
 	}
-	// an admin's token is refused for the writes the same way, and nothing was committed
+	// nothing was committed
 	if e.remote(t, "%s") != "seed" {
 		t.Fatal("a refused request committed something")
 	}
-	// the account page tells how: the entry kinds
-	if _, st, _ := e.do(t, "GET", "/api/meta", nil, map[string]string{"X-User": "someone@else.org", "X-App-Roles": "Infra.Admin"}); st["user"].(map[string]any)["canInfraWrite"] != true {
+	// the account page tells the kind of entry
+	if _, st, _ := e.do(t, "GET", "/api/meta", nil, map[string]string{"X-User": "someone@else.org", "X-Groups": entraGroup}); st["user"].(map[string]any)["canInfraWrite"] != true {
 		t.Errorf("meta: %v", st["user"])
 	}
 	// the role editor says infra is the admin list now
@@ -115,7 +155,7 @@ func TestInfraOneListAdminsAreTheAdminRole(t *testing.T) {
 
 func TestInfraOneListAuditorsAreAuthAuditors(t *testing.T) {
 	t.Parallel()
-	e := newOneListEnv(t, oneListBlock)
+	e := newOneListEnv(t, oneListBlock, oneListOpts{})
 	vars := "/api/infra/hosts/alpha/vars"
 	aud := map[string]string{"X-User": "aud@kazuha.org"}
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, aud); code != 200 {
@@ -131,57 +171,64 @@ func TestInfraOneListAuditorsAreAuthAuditors(t *testing.T) {
 	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, aud); st["auditor"] != true || st["enabled"] != false {
 		t.Errorf("state: %v", st)
 	}
-	// an auditor's token is not an auditor
+	// an auditor's other kinds of credential are not an auditor
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "aud@kazuha.org", "X-Method": auth.MethodCloudflareAccess}); code != http.StatusForbidden {
 		t.Errorf("another method: %d", code)
 	}
 }
 
-func TestInfraOneListLocalAdminWithoutASecondFactor(t *testing.T) {
+// A local account named in the admin list (or auth.auditors) that has no second factor is not an infra administrator (or
+// auditor) at all: it cannot read, write or reveal, and the API and the page say why.
+func TestInfraOneListLocalWithoutASecondFactorIsNobody(t *testing.T) {
 	t.Parallel()
-	e := newOneListEnv(t, oneListBlock)
+	e := newOneListEnv(t, oneListBlock, oneListOpts{})
 	vars := "/api/infra/hosts/alpha/vars"
-	base := e.base(t, vars)
-	noFactor := map[string]string{"X-User": "local:nofa", "X-Method": auth.MethodLocal, "X-No-Second-Factor": "1"}
-	// it may read, like any admin whose sign-in is not fresh
-	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, noFactor); code != 200 {
-		t.Fatalf("read: %d", code)
-	}
-	// but it cannot write (a preview is a write path) and the page gets the reason
-	for _, preview := range []bool{true, false} {
-		code, body, _ := e.do(t, "POST", vars, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": preview}, noFactor)
-		if code != http.StatusForbidden || body["error"] != "fresh_signin_unavailable" || body["reason"] != "no_second_factor" || body["signin"] != nil {
-			t.Errorf("preview=%v: %d %v", preview, code, body)
+	base := e.wEnv.base(t, vars)
+	for _, who := range []string{"local:nofa", "local:audnofa"} {
+		noFactor := map[string]string{"X-User": who, "X-Method": auth.MethodLocal, "X-No-Second-Factor": "1"}
+		for _, req := range [][3]string{{"GET", "/api/infra/hosts", ""}, {"GET", "/api/infra/write", ""}, {"POST", vars, "preview"}, {"POST", vars, ""}, {"POST", "/api/infra/groups", ""}, {"POST", "/api/infra/hosts/alpha/secrets/reveal", ""}} {
+			var body any
+			if req[0] == "POST" {
+				body = map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": req[2] == "preview", "groups": map[string]any{}}
+			}
+			code, out, _ := e.do(t, req[0], req[1], body, noFactor)
+			if code != http.StatusForbidden || out["error"] != "fresh_signin_unavailable" || out["reason"] != "no_second_factor" || out["signin"] != nil {
+				t.Errorf("%s %s %s: %d %v", who, req[0], req[1], code, out)
+			}
+		}
+		// the page learns why from /api/meta
+		if _, m, _ := e.do(t, "GET", "/api/meta", nil, noFactor); m["user"].(map[string]any)["infraNoSecondFactor"] != true || m["user"].(map[string]any)["canInfra"] == true {
+			t.Errorf("%s: meta %v", who, m["user"])
 		}
 	}
-	code, body, _ := e.do(t, "POST", "/api/infra/groups", map[string]any{"groups": map[string]any{}}, noFactor)
-	if code != http.StatusForbidden || body["reason"] != "no_second_factor" {
-		t.Errorf("groups: %d %v", code, body)
+	// with a second factor the same accounts are what the lists say
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "local:nofa", "X-Method": auth.MethodLocal}); code != 200 {
+		t.Errorf("an administrator with a second factor: %d", code)
 	}
-	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, noFactor); st["fresh"] != false || st["reason"] != "no_second_factor" || st["method"] != nil || st["signin"] != nil {
-		t.Errorf("state: %v", st)
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "local:audnofa", "X-Method": auth.MethodLocal}); code != 200 {
+		t.Errorf("an auditor with a second factor: %d", code)
 	}
-	// with a second factor the same account is fresh and may write
-	withFactor := map[string]string{"X-User": "local:nofa", "X-Method": auth.MethodLocal}
-	if code, body, _ := e.do(t, "POST", vars, map[string]any{"base": base, "content": wAlpha + "x: 1\n", "preview": true}, withFactor); code != 200 {
-		t.Errorf("with a second factor: %d %v", code, body)
+	// someone who is not listed gets the plain refusal, with no reason
+	code, out, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "local:other", "X-Method": auth.MethodLocal, "X-No-Second-Factor": "1"})
+	if code != http.StatusForbidden || out["reason"] != nil {
+		t.Errorf("not listed: %d %v", code, out)
 	}
 	if e.remote(t, "%s") != "seed" {
 		t.Fatal("a refused request committed something")
 	}
 }
 
-func TestInfraOneListFollowsTheLiveConfiguration(t *testing.T) {
+// Taking someone out of the admin list takes effect when the server has the new rackbook.yml: with Git, at its next pull.
+func TestInfraOneListFollowsTheConfigurationAfterAPull(t *testing.T) {
 	t.Parallel()
-	e := newOneListEnv(t, oneListBlock)
+	e := newOneListEnv(t, oneListBlock, oneListOpts{git: true})
 	d := map[string]string{"X-User": "d@kazuha.org"}
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, d); code != 200 {
 		t.Fatalf("before: %d", code)
 	}
-	// removed from admin in rackbook.yml: the next request is refused, with no restart
 	e.setRoles(t, strings.Replace(oneListBlock, "d@kazuha.org, ", "", 1))
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, d); code != http.StatusForbidden {
-		t.Fatalf("after removal from admin: %d", code)
+		t.Fatalf("after the pull that removed them from admin: %d", code)
 	}
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, me); code != 200 {
 		t.Fatalf("someone who stays: %d", code)
@@ -194,20 +241,103 @@ func TestInfraOneListFollowsTheLiveConfiguration(t *testing.T) {
 	if _, st, _ := e.do(t, "GET", "/api/infra/write", nil, d); st["auditor"] != true {
 		t.Fatalf("as an auditor: %v", st)
 	}
-	// an administrator added while the server runs is one at once
+	// an administrator added is one after the next pull
 	e.setRoles(t, strings.Replace(oneListBlock, "d@kazuha.org, ", "d@kazuha.org, new@kazuha.org, ", 1))
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "new@kazuha.org"}); code != 200 {
 		t.Fatalf("added: %d", code)
 	}
 }
 
+// Without Git the server re-reads rackbook.yml on every request, so the change is seen at once.
+func TestInfraOneListWithoutGitFollowsTheFile(t *testing.T) {
+	t.Parallel()
+	e := newOneListEnv(t, oneListBlock, oneListOpts{})
+	d := map[string]string{"X-User": "d@kazuha.org"}
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, d); code != 200 {
+		t.Fatalf("before: %d", code)
+	}
+	e.setRoles(t, strings.Replace(oneListBlock, "d@kazuha.org, ", "", 1))
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, d); code != http.StatusForbidden {
+		t.Fatalf("after: %d", code)
+	}
+}
+
+// A rackbook.yml that does not load leaves nobody an infra administrator, however long the last good one named them: the
+// server keeps that configuration for reading, but a broken file cannot be how access is kept. Fixing the file brings it back.
+func TestInfraOneListBrokenConfigurationLeavesNoAdmin(t *testing.T) {
+	t.Parallel()
+	e := newOneListEnv(t, oneListBlock, oneListOpts{git: true})
+	for _, who := range []string{"me@kazuha.org", "d@kazuha.org"} {
+		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": who}); code != 200 {
+			t.Fatalf("%s before: %d", who, code)
+		}
+	}
+	e.setRoles(t, "\nauth:\n  roles:\n    admin: [me@kazuha.org\n") // not YAML
+	if e.store.ConfigProblem() == "" {
+		t.Fatal("the broken file loaded")
+	}
+	for _, who := range []string{"me@kazuha.org", "d@kazuha.org"} {
+		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": who}); code != http.StatusForbidden {
+			t.Errorf("%s with a broken file: %d", who, code)
+		}
+	}
+	if code, _, _ := e.do(t, "POST", "/api/infra/hosts/alpha/vars", map[string]any{"base": "x", "content": "x: 1\n", "preview": true}, me); code != http.StatusForbidden {
+		t.Errorf("a write with a broken file: %d", code)
+	}
+	e.setRoles(t, oneListBlock)
+	if e.store.ConfigProblem() != "" {
+		t.Fatalf("still broken: %s", e.store.ConfigProblem())
+	}
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, me); code != 200 {
+		t.Errorf("after the fix: %d", code)
+	}
+}
+
 func TestInfraOneListWithoutAnAdminListHasNoAdmins(t *testing.T) {
 	t.Parallel()
-	e := newOneListEnv(t, "\nauth:\n  roles:\n    editor: [\"*@kazuha.org\"]\n")
+	e := newOneListEnv(t, "\nauth:\n  roles:\n    editor: [\"*@kazuha.org\"]\n", oneListOpts{})
 	for _, who := range []string{"me@kazuha.org", "d@kazuha.org"} {
 		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": who}); code != http.StatusForbidden {
 			t.Errorf("%s: %d", who, code)
 		}
+	}
+}
+
+// A single sign-on session counts only if it was issued under what the deployment pins: the issuer, the client, the
+// identity claim and a tenant that is still allowed. Passkey and local sessions carry none of it.
+func TestInfraOneListChecksTheSessionAgainstThePins(t *testing.T) {
+	t.Parallel()
+	pins := &auth.OIDCPins{Issuer: testIssuer, ClientID: testClient, IdentityClaim: "preferred_username", AllowedTenants: []string{"Tenant-1", "tenant-2"}}
+	e := newOneListEnv(t, oneListBlock, oneListOpts{pins: pins})
+	ok := map[string]map[string]string{
+		"the pinned provider":     {"X-User": "me@kazuha.org"},
+		"another allowed tenant":  {"X-User": "me@kazuha.org", "X-Tenant": "tenant-2"},
+		"a passkey session":       {"X-User": "me@kazuha.org", "X-Method": auth.MethodPasskey},
+		"a local account session": {"X-User": "local:ops", "X-Method": auth.MethodLocal},
+	}
+	for name, hdr := range ok {
+		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, hdr); code != 200 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	denied := map[string]map[string]string{
+		"a tenant no longer allowed": {"X-User": "me@kazuha.org", "X-Tenant": "tenant-3"},
+		"another issuer":             {"X-User": "me@kazuha.org", "X-Issuer": "https://evil.test"},
+		"another client":             {"X-User": "me@kazuha.org", "X-Client": "other-app"},
+		"another identity claim":     {"X-User": "me@kazuha.org", "X-Claim": "email"},
+	}
+	for name, hdr := range denied {
+		if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, hdr); code != http.StatusForbidden {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	// with no pins at all (single sign-on set up later), no single sign-on session counts
+	e2 := newOneListEnv(t, oneListBlock, oneListOpts{pins: &auth.OIDCPins{}})
+	if code, _, _ := e2.do(t, "GET", "/api/infra/hosts", nil, me); code != http.StatusForbidden {
+		t.Errorf("unpinned single sign-on: %d", code)
+	}
+	if code, _, _ := e2.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "local:ops", "X-Method": auth.MethodLocal}); code != 200 {
+		t.Errorf("a local account without pins: %d", code)
 	}
 }
 

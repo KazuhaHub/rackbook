@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -34,6 +36,13 @@ func newCheck() *cobra.Command {
 				infraDir = d
 			}
 			cfg, err := loadConfig(cmd)
+			// The admin list and auth.auditors are the infra people wherever infra lives in the data repository: with
+			// --infra-dir, and whenever the repository has an infra/ directory (the ledger's CI checks it without flags).
+			if err == nil && infraDir == "" {
+				if st, serr := os.Stat(filepath.Join(cfg.Dir, "infra")); serr == nil && st.IsDir() {
+					err = cfg.RequireExactInfraLists()
+				}
+			}
 			if err == nil && infraDir != "" {
 				err = cfg.ReserveDirs(infraDir)
 				if err == nil {

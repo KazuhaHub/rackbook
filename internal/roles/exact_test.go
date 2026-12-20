@@ -11,35 +11,45 @@ func TestCheckExact(t *testing.T) {
 	ok := [][]string{
 		{"me@kazuha.org", "d@kazuha.org"}, // the production list
 		{"Me@Kazuha.org"},
-		{"local:ops", "oidc:abc-123", "group:" + guid, "group:" + strings.ToUpper(guid), "app-role:Infra.Admin"},
+		{"local:ops", "oidc:abc-123"},
 		{"oauth:acme:bob", "mcphub:bob"},
 		nil,
 	}
 	for _, l := range ok {
-		if err := CheckExact("auth.roles.admin", l); err != nil {
-			t.Errorf("%v: %v", l, err)
+		for _, entra := range []bool{false, true} {
+			if err := CheckExact("auth.roles.admin", l, entra); err != nil {
+				t.Errorf("%v: %v", l, err)
+			}
 		}
 	}
+	// a group by its GUID: only on Microsoft Entra
+	if err := CheckExact("auth.roles.admin", []string{"group:" + guid, "group:" + strings.ToUpper(guid)}, true); err != nil {
+		t.Errorf("an Entra group by GUID: %v", err)
+	}
+	if err := CheckExact("auth.roles.admin", []string{"group:" + guid}, false); err == nil || !strings.Contains(err.Error(), "Microsoft Entra") {
+		t.Errorf("a group on another issuer: %v", err)
+	}
 	bad := map[string]string{
-		"*":                   "wildcard",
-		"*@kazuha.org":        "wildcard",
-		"local:*":             "not one exact identity",
-		"mcphub:*":            "not one exact identity",
-		"oauth:acme:*":        "not one exact identity",
-		"group:Infra Admins":  "display name",
-		"group:ops":           "display name",
-		"group:" + guid + "x": "display name",
-		"app-role:Infra.*":    "wildcards",
-		"me@kazuha.org?":      "wildcards",
-		"a[bc]@kazuha.org":    "not one exact identity",
-		"a b@kazuha.org":      "not one exact identity",
-		"a*b":                 "wildcards",
-		"oidc:sub-*":          "", // the parser or the check: either way refused
-		"local:Bad Name":      "",
-		"oidc:":               "",
+		"*":                    "wildcard",
+		"*@kazuha.org":         "wildcard",
+		"local:*":              "not one exact identity",
+		"mcphub:*":             "not one exact identity",
+		"oauth:acme:*":         "not one exact identity",
+		"group:Infra Admins":   "display name",
+		"group:ops":            "display name",
+		"group:" + guid + "x":  "display name",
+		"app-role:Infra.Admin": "app role",
+		"app-role:Infra.*":     "wildcards",
+		"me@kazuha.org?":       "wildcards",
+		"a[bc]@kazuha.org":     "not one exact identity",
+		"a b@kazuha.org":       "not one exact identity",
+		"a*b":                  "wildcards",
+		"oidc:sub-*":           "", // the parser or the check: either way refused
+		"local:Bad Name":       "",
+		"oidc:":                "",
 	}
 	for entry, want := range bad {
-		err := CheckExact("auth.roles.admin", []string{"me@kazuha.org", entry})
+		err := CheckExact("auth.roles.admin", []string{"me@kazuha.org", entry}, true)
 		if err == nil {
 			t.Errorf("%q is accepted", entry)
 			continue

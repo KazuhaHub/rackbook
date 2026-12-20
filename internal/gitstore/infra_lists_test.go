@@ -30,10 +30,12 @@ func TestInfraDirRefusesInexactAdminLists(t *testing.T) {
 		return Open(context.Background(), Options{ConfigPath: cfg, InfraDir: infra, NoGit: true, Committer: Identity{"Rackbook", "rackbook@example.org"}})
 	}
 	bad := map[string]string{
-		"*":              "admin: [me@kazuha.org, \"*\"]",
-		"*@kazuha.org":   "admin: [me@kazuha.org, \"*@kazuha.org\"]",
-		"a group's name": "admin: [me@kazuha.org, \"group:Infra Admins\"]",
-		"local:*":        "admin: [me@kazuha.org, \"local:*\"]",
+		"*":                          "admin: [me@kazuha.org, \"*\"]",
+		"*@kazuha.org":               "admin: [me@kazuha.org, \"*@kazuha.org\"]",
+		"a group's name":             "admin: [me@kazuha.org, \"group:Infra Admins\"]",
+		"local:*":                    "admin: [me@kazuha.org, \"local:*\"]",
+		"an app role":                "admin: [me@kazuha.org, \"app-role:Infra.Admin\"]",
+		"a group GUID without Entra": "admin: [me@kazuha.org, \"group:0b4c1f6e-6f0e-4a3b-9d6a-1c2d3e4f5a6b\"]",
 	}
 	for name, admin := range bad {
 		write("\nauth:\n  roles:\n    " + admin + "\n")

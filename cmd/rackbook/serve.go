@@ -281,7 +281,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 
 	// auth.roles and auth.editors are read from the store's current config on every
 	// request, so a config reload on pull changes roles without a restart.
-	infra, err := newInfra(ctx, f, cfg, store, mode, interval, appSource, committer, readOnlyFlag(f), auditLog, logger)
+	infra, err := newInfra(ctx, f, cfg, store, pins, mode, interval, appSource, committer, readOnlyFlag(f), auditLog, logger)
 	if err != nil {
 		return err
 	}
@@ -702,6 +702,31 @@ func orUnset(v string) string {
 
 // newInfra sets up the /infra pages from the --infra-* flags: nil when neither
 // --infra-repo nor --infra-dir is given (and then none of the others may be).
+// requireInfraPins is the start check of /infra in the data repository (--infra-dir) when single sign-on is configured:
+// everything that decides who a sign-in is must be fixed by the deployment, because rackbook.yml, which others can edit,
+// also says who is root. The issuer, the client id and the identity claim must be pinned (RACKBOOK_OIDC_ISSUER,
+// RACKBOOK_OIDC_CLIENT_ID, RACKBOOK_OIDC_IDENTITY_CLAIM), the identity claim must not be one a user can set, and on Microsoft
+// Entra, or whenever the file lists tenants, the allowed tenants too (RACKBOOK_OIDC_ALLOWED_TENANTS). Without single sign-on
+// (local accounts and passkeys only) nothing needs pinning.
+func requireInfraPins(pins login.Pins, o config.OIDC, sso bool) error {
+	if !sso {
+		return nil
+	}
+	if !pins.Set() {
+		return errors.New("--infra-dir with single sign-on (auth.oidc) needs the provider pinned by the deployment: set RACKBOOK_OIDC_ISSUER, RACKBOOK_OIDC_CLIENT_ID and RACKBOOK_OIDC_IDENTITY_CLAIM (the values of auth.oidc now in rackbook.yml), so that an edit of the ledger cannot change who signs in as whom")
+	}
+	if pins.IdentityClaim == "" {
+		return fmt.Errorf("--infra-dir with single sign-on needs RACKBOOK_OIDC_IDENTITY_CLAIM set (now %q in rackbook.yml; \"sub\" for subject identities): the claim an identity is taken from decides who is root", o.EffectiveIdentityClaim())
+	}
+	if claim, risky := o.IdentityClaimRisk(); risky {
+		return fmt.Errorf("--infra-dir refuses auth.oidc.identity_claim %q: it may be user-controlled, so anyone who can edit it could become another identity, and the admin list names root. %s", claim, o.IdentityClaimWarning())
+	}
+	if pins.AllowedTenants == nil && (config.IsEntraIssuer(o.Issuer) || len(o.AllowedTenants) > 0) {
+		return errors.New("--infra-dir with a Microsoft Entra or multi-tenant sign-in needs RACKBOOK_OIDC_ALLOWED_TENANTS set (comma-separated tenant IDs, the values of auth.oidc.allowed_tenants): otherwise an edit of rackbook.yml could let in another tenant")
+	}
+	return nil
+}
+
 // refuseTwoLists stops a server that has /infra in the data repository (--infra-dir), whose
 // administrators and auditors are the admin list and auth.auditors of rackbook.yml, and is also
 // given the old lists: two lists of root would be one too many.
@@ -744,7 +769,7 @@ func warnDeprecatedInfraFlags(f *pflag.FlagSet, logger *slog.Logger) {
 	}
 }
 
-func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *gitstore.Store, mode string, interval time.Duration, app gitstore.TokenSource, committer gitstore.Identity, readOnly bool, auditLog *audit.Log, logger *slog.Logger) (*api.InfraOptions, error) {
+func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *gitstore.Store, pins login.Pins, mode string, interval time.Duration, app gitstore.TokenSource, committer gitstore.Identity, readOnly bool, auditLog *audit.Log, logger *slog.Logger) (*api.InfraOptions, error) {
 	ledgerDir := cfg.Dir
 	dir, _ := f.GetString("infra-repo")
 	sharedDir := store.InfraDir() // --infra-dir, cleaned
@@ -796,6 +821,13 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 		// auditors are auth.auditors, read from the live configuration (auth.InfraAccess). The old
 		// provider pins have no use here; the deployment pins the provider for the whole console.
 		access = &auth.InfraAccess{OneList: true}
+		cur := store.Config()
+		if err := requireInfraPins(pins, cur.Auth.Login.OIDC, ssoConfigured(cur)); err != nil {
+			return nil, err
+		}
+		// A single sign-on session counts for /infra only under the pins (none pinned: none counts, so a provider
+		// that is set up later changes nothing until the deployment pins it).
+		access.Pins = &auth.OIDCPins{Issuer: pins.Issuer, ClientID: pins.ClientID, IdentityClaim: pins.IdentityClaim, AllowedTenants: pins.AllowedTenants}
 		for _, name := range []string{"infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-claims-absolute"} {
 			if f.Changed(name) {
 				logger.Warn("--"+name+" is ignored with --infra-dir: the sign-in provider is pinned for the whole console by RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID, and a group or app-role entry lapses with the session", "flag", "--"+name)

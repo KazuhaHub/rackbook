@@ -58,6 +58,7 @@ export function LoadError({ error }: { error: unknown }) {
 /** Header and tabs of every /infra page; the page itself only renders for infra administrators. */
 export function InfraFrame({ children, header = true }: { children: React.ReactNode; header?: boolean }) {
   const { meta } = useMeta()
+  if (!meta.user?.canInfra && meta.user?.infraNoSecondFactor) return <EmptyState icon={<ShieldAlert />} title={t.infra.adminOnly} body={t.infra.noSecondFactorBody} />
   if (!meta.user?.canInfra) return <EmptyState icon={<ShieldAlert />} title={t.infra.adminOnly} body={t.infra.adminOnlyBody} />
   return (
     <div>
