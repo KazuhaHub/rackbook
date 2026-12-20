@@ -144,8 +144,8 @@ func TestInfraOneListDegradedSecretReveal(t *testing.T) {
 		t.Errorf("an auditor never reveals: %d", code)
 	}
 	// writing a secret stays off
-	if code, _, _ := e.do(t, "POST", "/api/infra/hosts/alpha/secrets/reencrypt", map[string]any{}, d); code != http.StatusConflict && code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
-		t.Logf("reencrypt while degraded: %d", code)
+	if code, _, _ := e.do(t, "POST", "/api/infra/hosts/alpha/secrets/reencrypt", map[string]any{}, d); code != http.StatusConflict {
+		t.Errorf("reencrypt while degraded: %d", code)
 	}
 	e.setRoles(t, strings.Replace(oneListBlock, "d@kazuha.org, ", "", 1)+bad)
 	if code := reveal(d); code != http.StatusForbidden {
@@ -246,5 +246,23 @@ func TestInfraOneListDegradedGroupAndLocal(t *testing.T) {
 	e.setRoles(t, strings.Replace(oneListBlock, entraGroup, "ops", 1)+bad)
 	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, grp); code != http.StatusForbidden {
 		t.Errorf("a group by name in the file: %d", code)
+	}
+}
+
+// When the last good issuer is not Microsoft Entra, a group entry in the broken file is not exact and matches
+// nobody (with --infra-dir the last good file cannot hold one either); the people named one by one still count.
+func TestInfraOneListDegradedGroupWithoutEntraMatchesNobody(t *testing.T) {
+	t.Parallel()
+	e := newOneListEnv(t, exactBlock, oneListOpts{git: true})
+	grp := map[string]string{"X-User": "someone@else.org", "X-Groups": entraGroup}
+	e.setRoles(t, strings.Replace(exactBlock, "admin: [", "admin: [\"group:"+entraGroup+"\", ", 1)+"\nbranding: 5\n")
+	if e.store.ConfigProblem() == "" {
+		t.Fatal("the file loaded")
+	}
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, grp); code != http.StatusForbidden {
+		t.Errorf("a group entry in the broken file, issuer not Entra: %d", code)
+	}
+	if code, _, _ := e.do(t, "GET", "/api/infra/hosts", nil, map[string]string{"X-User": "d@kazuha.org"}); code != 200 {
+		t.Errorf("a person named in both: %d", code)
 	}
 }

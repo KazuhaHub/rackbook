@@ -127,6 +127,8 @@ func (s *server) writeInfraError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "no_change", "nothing changed")
 	case errors.Is(err, ansiblerepo.ErrBusy):
 		writeError(w, http.StatusConflict, "busy", err.Error())
+	case errors.Is(err, gitstore.ErrInfraRevoked):
+		writeError(w, http.StatusForbidden, "forbidden", "you are no longer an infra administrator, so nothing was changed")
 	case errors.Is(err, gitstore.ErrConfig):
 		writeError(w, http.StatusConflict, "paused", err.Error())
 	case errors.Is(err, ansiblerepo.ErrReadOnly), errors.Is(err, ansiblerepo.ErrNoAuthor):

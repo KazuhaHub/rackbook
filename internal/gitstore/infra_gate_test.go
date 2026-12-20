@@ -110,3 +110,59 @@ func TestConfigStateIsOneValue(t *testing.T) {
 		t.Fatalf("without --infra-dir: %q %v", problem, lists)
 	}
 }
+
+// A revocation that is only on origin when the write starts (the clone has not pulled it) is seen once the
+// write has synced, and a revocation that lands while the push is rejected is seen on the replay.
+func TestWriteInfraChecksTheGateAfterEverySync(t *testing.T) {
+	t.Parallel()
+	for _, onReplay := range []bool{false, true} {
+		ctx := context.Background()
+		e := newEnv(t)
+		commitAt(t, e, "2026-03-01T10:00:00Z", "add infra", map[string]string{"infra/site.yml": "a: 1\n"})
+		s := open(t, e.server, func(o *Options) { o.InfraDir = "infra" })
+		// the person is revoked once a marker file is in the clone
+		s.SetInfraWriteGate(func(*auth.Identity) bool {
+			_, err := os.Stat(filepath.Join(e.server, "infra", "revoked"))
+			return err != nil
+		})
+		revoke := func() {
+			commitAt(t, e, "2026-03-02T10:00:00Z", "revoke", map[string]string{"infra/revoked": "x\n"})
+		}
+		if onReplay {
+			done := false
+			s.beforePush = func() {
+				if !done {
+					done = true
+					revoke() // the push is rejected, and the write is replayed on the new tip
+				}
+			}
+		} else {
+			revoke()
+		}
+		tip := sh(t, e.bare, "rev-parse", "main")
+		applied := 0
+		err := s.WriteInfra(ctx, editor, func() (*InfraChange, error) {
+			applied++
+			if _, err := WriteFiles(filepath.Join(s.Config().Dir, "infra"), map[string][]byte{"site.yml": []byte("a: 2\n")}); err != nil {
+				return nil, err
+			}
+			return &InfraChange{Files: []string{"site.yml"}, Subject: "infra(site): edit"}, nil
+		}, nil)
+		if !errors.Is(err, ErrInfraRevoked) {
+			t.Fatalf("onReplay=%v: %v", onReplay, err)
+		}
+		wantApplied := 0
+		if onReplay {
+			wantApplied = 1
+		}
+		if applied != wantApplied {
+			t.Errorf("onReplay=%v: apply ran %d times", onReplay, applied)
+		}
+		if got := sh(t, e.bare, "log", "--format=%s", tip+"..main"); onReplay && got != "revoke" || !onReplay && got != "" {
+			t.Errorf("onReplay=%v: commits after the tip: %q", onReplay, got)
+		}
+		if st := sh(t, e.server, "status", "--porcelain", "--untracked-files=all"); st != "" {
+			t.Errorf("onReplay=%v: dirty: %s", onReplay, st)
+		}
+	}
+}
