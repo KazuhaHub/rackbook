@@ -108,6 +108,11 @@ type Config struct {
 	// admin actions fail closed until the config loads again.
 	Degraded func() bool
 
+	// FileInfraLists, in the one-list form of /infra (--infra-dir), is what auth.roles.admin and
+	// auth.auditors of the file on disk say while the config does not load (read on their own);
+	// nil while it loads, or when not set. See InfraVia.
+	FileInfraLists func() *config.FileInfraLists
+
 	// Sessions is required in oidc mode.
 	Sessions SessionAuth
 
@@ -382,19 +387,18 @@ func (a *Authenticator) policySources(p *roles.Policy, s roles.Subject) (role, a
 // out of the list has no access. Only a person's own session counts (single
 // sign-on, passkey, local account); an API token, an MCP or OAuth grant, MCPHub and a Cloudflare
 // Access identity never do, whatever role they have. The value says which kind of entry grants it:
-// InfraViaIdentity, InfraViaGroup or InfraViaAppRole. A configuration that failed to load caps the
-// role at viewer (evaluate), so while it is broken nobody is an administrator.
+// InfraViaIdentity, InfraViaGroup or InfraViaAppRole. While the configuration does not
+// load, a person counts only if both the last good lists and the lists of the file now name them (infraCaps).
 func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
 	if !infraPerson(id) {
 		return "", ""
 	}
 	s := id.Subject()
-	role, aud := a.evaluate(s)
 	if id.Method == MethodLocal && id.NoSecondFactor {
 		// a local account with no second factor is not an infra administrator or auditor at all
 		return "", ""
 	}
-	roleFrom, audFrom := a.policySources(a.Policy(), s)
+	role, aud, roleFrom, audFrom := a.infraCaps(s)
 	if role >= roles.Admin {
 		admin = infraViaOf(roleFrom)
 	}
@@ -402,6 +406,64 @@ func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
 		auditor = infraViaOf(audFrom)
 	}
 	return admin, auditor
+}
+
+// infraCaps is the role and the auditor capability of s for /infra, with the kinds of entry that grant
+// them. Normally that is the policy in force. While the latest rackbook.yml does not load (the policy
+// is then the last good one) a person counts only if the last good lists AND the lists of the file as
+// it is now both name them (the intersection): a person taken out of the broken file is out at once, and
+// one put into it who was not in the last good config gets nothing. The current lists are read on their
+// own (config.ReadInfraLists, kept by the store at each reload); an entry that is not exact
+// (roles.CheckExact) matches nobody, and a list that cannot be read at all leaves nobody. Reading /infra
+// and the console is what this allows; the writes stay off while the config does not load.
+func (a *Authenticator) infraCaps(s roles.Subject) (role roles.Role, aud bool, roleFrom, audFrom []string) {
+	p := a.Policy() // the reload of a server without Git happens here
+	role, aud = a.policyRole(p, s)
+	roleFrom, audFrom = a.policySources(p, s)
+	if !a.Degraded() {
+		return role, aud, roleFrom, audFrom
+	}
+	var cur *config.Config
+	if a.cfg.Config != nil {
+		cur = a.cfg.Config()
+	}
+	var fl *config.FileInfraLists
+	if a.cfg.FileInfraLists != nil {
+		fl = a.cfg.FileInfraLists()
+	}
+	if fl == nil || cur == nil {
+		return roles.None, false, nil, nil
+	}
+	entra := config.IsEntraIssuer(cur.Auth.Login.OIDC.Issuer)
+	exact := func(where string, in []string) []string {
+		var out []string
+		for _, e := range in {
+			if roles.CheckExact(where, []string{e}, entra) == nil {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	var spec roles.Spec
+	var auditors []string
+	if fl.AdminOK {
+		spec.Admin = exact("auth.roles.admin", fl.Admin)
+	}
+	if fl.AuditorsOK {
+		auditors = exact("auth.auditors", fl.Auditors)
+	}
+	now, err := roles.CompileAuditors(&spec, auditors, roles.Options{MCPMatchEmail: cur.Auth.MCP.MatchEmail})
+	if err != nil {
+		return roles.None, false, nil, nil
+	}
+	nowRole, nowAud := a.policyRole(now, s)
+	if !fl.AdminOK || nowRole < roles.Admin {
+		role, roleFrom = roles.None, nil
+	}
+	if !fl.AuditorsOK || !nowAud {
+		aud, audFrom = false, nil
+	}
+	return role, aud, roleFrom, audFrom
 }
 
 // infraPerson says id is a person's own session: single sign-on, passkey or local account, never a credential.
@@ -422,7 +484,7 @@ func (a *Authenticator) InfraNoSecondFactor(id *Identity) bool {
 	if !infraPerson(id) || id.Method != MethodLocal || !id.NoSecondFactor {
 		return false
 	}
-	role, aud := a.evaluate(id.Subject())
+	role, aud, _, _ := a.infraCaps(id.Subject())
 	return role >= roles.Admin || aud
 }
 

@@ -801,7 +801,7 @@ An auditor never gets a success from any write route (`403`), and the only write
 ## Infra (`--infra-repo` or `--infra-dir`)
 
 With `--infra-dir` the callers are the people of `rackbook.yml`: the `admin` list of `auth.roles` (infra administrators) and
-`auth.auditors` (infra auditors), read live: a change takes effect once the server has the new `rackbook.yml` (its next pull, or the next request on a server without Git). While `rackbook.yml` does not load nobody is an infra administrator. Only a
+`auth.auditors` (infra auditors), read live: a change takes effect once the server has the new `rackbook.yml` (its next pull, or the next request on a server without Git). While `rackbook.yml` does not load, a person counts as an infra administrator (or auditor) only if they are in the last good list **and** in the same list of the current file (read on its own; an inexact entry there matches nobody; an unreadable list leaves nobody): they can read, and every write answers `409 paused`. Only a
 person's own session counts there (single sign-on, passkey or local account); a token, an MCP or OAuth grant, MCPHub
 and Cloudflare Access identity gets `403 forbidden` whatever its role. Both lists must hold exact entries (no
 wildcards, no group display names, no `app-role:`, and `group:<guid>` only under a Microsoft Entra issuer; `rackbook check`

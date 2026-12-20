@@ -34,7 +34,23 @@ func (s *server) infraWriteRoutes(mux *routeMux) {
 
 // writesOn: the editors are enabled and the server is not read-only.
 func (s *server) writesOn() bool {
-	return s.o.Infra != nil && s.o.Infra.Write && !s.o.ReadOnly && s.o.Infra.Repo.CanWrite()
+	return s.o.Infra != nil && s.o.Infra.Write && !s.o.ReadOnly && s.o.Infra.Repo.CanWrite() && !s.infraPaused()
+}
+
+// infraPaused says infra writes are off because rackbook.yml does not load, with /infra in the data repository
+// (--infra-dir): the people it admits then are the last good list intersected with the file now (auth.Authenticator.InfraVia), and
+// they can read and use the console to fix the file, but change nothing.
+func (s *server) infraPaused() bool {
+	return s.o.Infra != nil && s.o.Infra.access().IsOneList() && s.o.Store.ConfigProblem() != ""
+}
+
+// infraPausedAnswer answers 409 paused when infra writes are off because rackbook.yml does not load.
+func (s *server) infraPausedAnswer(w http.ResponseWriter) bool {
+	if !s.infraPaused() {
+		return false
+	}
+	writeError(w, http.StatusConflict, "paused", "rackbook.yml does not load, so infra changes are paused: fix the file with Git first")
+	return true
 }
 
 func (s *server) infraAudit(who *auth.Identity, action, outcome string) {
@@ -50,6 +66,9 @@ func (s *server) infraWriter(w http.ResponseWriter, r *http.Request) (*auth.Iden
 	via, ok := s.infraAdminVia(w, r)
 	if !ok {
 		s.infraAudit(s.who(r), r.Method+" "+r.URL.Path, "forbidden")
+		return nil, false
+	}
+	if s.infraPausedAnswer(w) {
 		return nil, false
 	}
 	if !s.writesOn() {

@@ -128,6 +128,9 @@ type Store struct {
 	lastGood string                 // last accepted remote commit; guarded by mu
 	alert    atomic.Pointer[Alert]  // set while the remote history is rewritten
 	cfgErr   atomic.Pointer[string] // why the latest config failed to load
+	// fileLists is, while the config does not load, what auth.roles.admin and auth.auditors of the
+	// file on disk say (read on their own); nil while it loads.
+	fileLists atomic.Pointer[config.FileInfraLists]
 
 	// deleted-records cache (deleted.go): memory when there is no state directory
 	delMu    sync.Mutex
@@ -261,6 +264,8 @@ func (s *Store) reload() error {
 		err = s.checkReserved(cfg)
 	}
 	if err != nil {
+		lists := config.ReadInfraLists(s.opts.ConfigPath)
+		s.fileLists.Store(&lists)
 		msg := err.Error()
 		if old := s.cfgErr.Swap(&msg); old == nil || *old != msg {
 			s.log.Error("rackbook.yml does not load: serving the last good config read-only", "err", err)
@@ -268,6 +273,7 @@ func (s *Store) reload() error {
 		return &ConfigError{Err: err}
 	}
 	s.cfgErr.Store(nil)
+	s.fileLists.Store(nil)
 	s.cur.Store(ledger.Load(cfg, nil))
 	return nil
 }
@@ -285,6 +291,11 @@ func (e *ConfigError) Error() string {
 }
 func (e *ConfigError) Unwrap() error   { return e.Err }
 func (e *ConfigError) Is(t error) bool { return t == ErrConfig }
+
+// FileInfraLists is, while the latest config fails to load, what auth.roles.admin and auth.auditors
+// of the file on disk say, read on their own (nil while the config loads). It is refreshed at every
+// reload, so a person taken out of the file is gone from it at the next one.
+func (s *Store) FileInfraLists() *config.FileInfraLists { return s.fileLists.Load() }
 
 // ConfigProblem returns why the latest config failed to load, or "".
 func (s *Store) ConfigProblem() string {

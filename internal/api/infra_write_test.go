@@ -159,7 +159,7 @@ func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOpti
 		t.Fatal(err)
 	}
 	e.fixture = newFixture(t, func(o *api.Options) {
-		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config, Local: x.local, Degraded: func() bool { return o.Store.ConfigProblem() != "" }})
+		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config, Local: x.local, Degraded: func() bool { return o.Store.ConfigProblem() != "" }, FileInfraLists: o.Store.FileInfraLists})
 		if err != nil {
 			t.Fatal(err)
 		}

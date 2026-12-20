@@ -301,7 +301,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// Per-person preferences; the file is set below once --state-dir is known
 	// (the store reads it on first use).
 	prefStore := &prefs.Store{}
-	acfg := auth.Config{Mode: mode, Team: team, Audience: aud, Editor: editor, Editors: editors, Config: store.Config, Degraded: func() bool { return store.ConfigProblem() != "" }}
+	acfg := auth.Config{Mode: mode, Team: team, Audience: aud, Editor: editor, Editors: editors, Config: store.Config, Degraded: func() bool { return store.ConfigProblem() != "" }, FileInfraLists: store.FileInfraLists}
 	var local login.LocalSessions // an interface that holds a nil pointer is not nil
 	if localStore != nil {
 		local = localStore
