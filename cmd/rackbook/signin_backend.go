@@ -27,6 +27,8 @@ type signinBackend struct {
 	// envOIDC says RACKBOOK_OIDC_CLIENT_SECRET is set. The value itself is never kept here.
 	envOIDC bool
 	pins    login.Pins
+	// infraDir says /infra is in the data repository (--infra-dir): single sign-on settings must then satisfy the infra pin rules.
+	infraDir bool
 }
 
 var _ api.SignInBackend = (*signinBackend)(nil)
@@ -75,6 +77,15 @@ func (b *signinBackend) ApplySecrets(u api.SecretUpdate, actor audit.Event) erro
 }
 
 func (b *signinBackend) Pins() (string, string) { return b.pins.Issuer, b.pins.ClientID }
+
+func (b *signinBackend) OIDCRule() func(config.OIDC) error {
+	if !b.infraDir {
+		return nil
+	}
+	return func(o config.OIDC) error {
+		return requireInfraPins(b.pins, o, o.Issuer != "" || o.ClientID != "")
+	}
+}
 
 func (b *signinBackend) ClaimPins() (string, []string) {
 	return b.pins.IdentityClaim, b.pins.AllowedTenants

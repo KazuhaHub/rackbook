@@ -179,7 +179,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// one that differs is refused like any config that does not load (design-local-accounts.md, 9.3).
 	var configCheck func(*config.Config) error
 	if mode == auth.ModeOIDC {
-		if configCheck = checkPins(pins); configCheck != nil {
+		configCheck = checkPins(pins)
+		if dir, _ := f.GetString("infra-dir"); dir != "" {
+			// With /infra in the data repository the pins are needed whenever single sign-on is configured, at start and for
+			// every pulled rackbook.yml: a local-only deployment must not gain an unpinned provider later.
+			configCheck = withInfraPins(configCheck, pins)
+		}
+		if configCheck != nil {
 			if err := configCheck(cfg); err != nil {
 				return err
 			}
@@ -425,7 +431,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	var signIn api.SignInBackend
 	var signInWatch *signinedit.Watcher
 	if mode != auth.ModeNone || stateDir != "" {
-		sb := &signinBackend{accounts: localStore, secrets: secretsStore, local: localSvc, login: loginSvc, config: store.Config, envOIDC: envOIDC, pins: pins}
+		sb := &signinBackend{accounts: localStore, secrets: secretsStore, local: localSvc, login: loginSvc, config: store.Config, envOIDC: envOIDC, pins: pins, infraDir: store.InfraDir() != ""}
 		if loginSvc != nil {
 			signIn = sb
 		}
@@ -702,6 +708,18 @@ func orUnset(v string) string {
 
 // newInfra sets up the /infra pages from the --infra-* flags: nil when neither
 // --infra-repo nor --infra-dir is given (and then none of the others may be).
+// withInfraPins adds the --infra-dir pin rules to a config check.
+func withInfraPins(base func(*config.Config) error, pins login.Pins) func(*config.Config) error {
+	return func(c *config.Config) error {
+		if base != nil {
+			if err := base(c); err != nil {
+				return err
+			}
+		}
+		return requireInfraPins(pins, c.Auth.Login.OIDC, ssoConfigured(c))
+	}
+}
+
 // requireInfraPins is the start check of /infra in the data repository (--infra-dir) when single sign-on is configured:
 // everything that decides who a sign-in is must be fixed by the deployment, because rackbook.yml, which others can edit,
 // also says who is root. The issuer, the client id and the identity claim must be pinned (RACKBOOK_OIDC_ISSUER,

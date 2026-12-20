@@ -87,6 +87,8 @@ type SignInBackend interface {
 	Pins() (issuer, clientID string)
 	// ClaimPins are RACKBOOK_OIDC_IDENTITY_CLAIM ("" when not set) and RACKBOOK_OIDC_ALLOWED_TENANTS (nil when not set).
 	ClaimPins() (identityClaim string, tenants []string)
+	// OIDCRule is the deployment's rule for single sign-on settings (nil: none), as with --infra-dir.
+	OIDCRule() func(config.OIDC) error
 	SSO() SSOStatus
 	// Problems are the settings_problem codes that hold now.
 	Problems() []string
@@ -208,6 +210,7 @@ func (s *server) signinFacts(r *http.Request, cfg *config.Config, typedOIDC stri
 	f.OIDCSecretEnv, f.OIDCSecretBound = os.Env, os.Bound
 	f.PinIssuer, f.PinClientID = b.Pins()
 	f.PinIdentityClaim, f.PinTenants = b.ClaimPins()
+	f.OIDCRule = b.OIDCRule()
 	who := s.who(r)
 	f.CaptchaSecretFor = b.CaptchaSecretFor
 	f.TrialPassed = func(oc config.OIDC) bool { return b.TrialPassed(oc, typedOIDC, who) }

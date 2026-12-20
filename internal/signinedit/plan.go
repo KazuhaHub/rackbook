@@ -119,6 +119,9 @@ type Facts struct {
 	// RACKBOOK_OIDC_ALLOWED_TENANTS (nil when not pinned).
 	PinIdentityClaim string
 	PinTenants       []string
+	// OIDCRule is a rule the deployment puts on the single sign-on settings that will be in force (nil: none). With --infra-dir
+	// it is the start check: a provider may be configured only with the pins and a safe identity claim.
+	OIDCRule func(config.OIDC) error
 	// PR says a save becomes a pull request (write.mode pr or a deployment that forces it).
 	PR bool
 	// TrialPassed says the person saving has signed in successfully, as an administrator, under these SSO settings and with the
@@ -322,6 +325,11 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 	}
 	if f.PinTenants != nil && !sameSet(next.OIDC.AllowedTenants, cur.OIDC.AllowedTenants) {
 		return &Refusal{Code: CodePinned, Message: "the allowed tenants are pinned by the deployment (RACKBOOK_OIDC_ALLOWED_TENANTS) and cannot be changed here", Field: "oidc.allowed_tenants"}
+	}
+	if f.OIDCRule != nil && (next.OIDC.Issuer != "" || next.OIDC.ClientID != "") {
+		if err := f.OIDCRule(next.OIDCConfig()); err != nil {
+			return &Refusal{Code: CodePinned, Message: err.Error(), Field: "oidc.issuer"}
+		}
 	}
 	// SSO fields other than the provider need a provider
 	if next.OIDC.Issuer == "" && next.OIDC.ClientID == "" && Has(p.Changes, "oidc.scopes", "oidc.identity_claim", "oidc.identity", "oidc.name_claim", "oidc.label", "oidc.allowed_tenants") {
