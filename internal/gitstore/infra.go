@@ -77,6 +77,15 @@ type InfraChange struct {
 	Trailers []string
 }
 
+// ErrInfraRevoked is returned by WriteInfra when, once the write had its turn, the person was no
+// longer allowed to make infra commits (the gate set with SetInfraWriteGate).
+var ErrInfraRevoked = errors.New("this person may no longer change infra")
+
+// SetInfraWriteGate sets a check that WriteInfra makes again after it has the write lock, so that a
+// write that waited for the lock while the configuration changed (a person removed, or the file broken)
+// does not go through on an answer given earlier. Call it before the server takes requests.
+func (s *Store) SetInfraWriteGate(f func(who *auth.Identity) bool) { s.infraGate = f }
+
 // WriteInfra makes one infra commit as who: it syncs the clone to origin, calls
 // apply (which changes files under the infra directory and says which), commits
 // exactly those files and pushes. When the push is rejected because the branch
@@ -97,6 +106,12 @@ func (s *Store) WriteInfra(ctx context.Context, who *auth.Identity, apply func()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.infraGate != nil && !s.infraGate(who) {
+		return ErrInfraRevoked
+	}
+	if p := s.ConfigProblem(); p != "" && s.infraDir != "" {
+		return &ConfigError{Err: errors.New(p)}
+	}
 	abs := filepath.Join(s.cur.Load().Config.Dir, filepath.FromSlash(s.infraDir))
 	if err := noSymlinkOnTheWay(s.cur.Load().Config.Dir, abs); err != nil {
 		return err

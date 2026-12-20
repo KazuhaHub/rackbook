@@ -301,7 +301,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	// Per-person preferences; the file is set below once --state-dir is known
 	// (the store reads it on first use).
 	prefStore := &prefs.Store{}
-	acfg := auth.Config{Mode: mode, Team: team, Audience: aud, Editor: editor, Editors: editors, Config: store.Config, Degraded: func() bool { return store.ConfigProblem() != "" }, FileInfraLists: store.FileInfraLists}
+	acfg := auth.Config{Mode: mode, Team: team, Audience: aud, Editor: editor, Editors: editors, Config: store.Config, Degraded: func() bool { return store.ConfigProblem() != "" }, InfraState: store.ConfigState}
 	var local login.LocalSessions // an interface that holds a nil pointer is not nil
 	if localStore != nil {
 		local = localStore
@@ -324,6 +324,11 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	if infra != nil && infra.Access != nil {
 		infra.Access.Bind(authn) // the one-list form asks the live roles who is an infra administrator
+		access := infra.Access
+		store.SetInfraWriteGate(func(who *auth.Identity) bool {
+			admin, _ := access.Via(who, time.Now())
+			return admin != ""
+		})
 	}
 	if loginSvc != nil {
 		loginSvc.Bind(authn)

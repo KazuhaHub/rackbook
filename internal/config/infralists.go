@@ -1,6 +1,9 @@
 package config
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 
 	"go.yaml.in/yaml/v3"
@@ -31,8 +34,14 @@ func ReadInfraLists(path string) FileInfraLists {
 
 // ParseInfraLists is ReadInfraLists for bytes.
 func ParseInfraLists(data []byte) FileInfraLists {
+	// exactly one YAML document: with two, which one the loader reads is not something to rely on
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil || root.Kind != yaml.DocumentNode || len(root.Content) != 1 {
+	if err := dec.Decode(&root); err != nil || root.Kind != yaml.DocumentNode || len(root.Content) != 1 {
+		return FileInfraLists{}
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return FileInfraLists{}
 	}
 	top := root.Content[0]
@@ -66,30 +75,33 @@ func ParseInfraLists(data []byte) FileInfraLists {
 	return out
 }
 
-// lookup finds key in the mapping m. ok is false when the answer cannot be trusted: a key is
-// repeated, there is a merge key or a non-scalar key, or the value is an alias. A nil node with ok
-// true means the key is absent or null.
+// lookup finds key in the mapping m. ok is false when the answer cannot be trusted: a key of the
+// mapping is not a plain string (a merge key, a tagged or non-string key), a key is repeated, or the value
+// is an alias. A nil node with ok true means the key is absent or null.
 func lookup(m *yaml.Node, key string) (n *yaml.Node, ok bool) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if k := m.Content[i]; k.Kind != yaml.ScalarNode || k.Value == "<<" {
+		if k := m.Content[i]; k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
 			return nil, false
 		}
 	}
+	found := false
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value != key {
 			continue
 		}
-		if n != nil {
+		if found {
 			return nil, false // repeated
 		}
+		found = true
 		v := m.Content[i+1]
-		if v.Kind == yaml.AliasNode {
+		switch {
+		case v.Kind == yaml.AliasNode:
 			return nil, false
+		case v.Kind == yaml.ScalarNode && v.Tag == "!!null":
+			n = nil
+		default:
+			n = v
 		}
-		if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
-			v = &yaml.Node{Kind: yaml.SequenceNode} // null: empty
-		}
-		n = v
 	}
 	return n, true
 }
@@ -104,7 +116,7 @@ func scalarList(n *yaml.Node) ([]string, bool) {
 	}
 	var out []string
 	for _, e := range n.Content {
-		if e.Kind != yaml.ScalarNode {
+		if e.Kind != yaml.ScalarNode || (e.Tag != "!!str" && e.Tag != "!!int" && e.Tag != "!!float" && e.Tag != "!!bool") {
 			return nil, false
 		}
 		out = append(out, e.Value)

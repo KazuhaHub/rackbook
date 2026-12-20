@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -125,12 +126,15 @@ type Store struct {
 	beforePush             func()                                         // test seam: runs between commit and push
 	pushFn                 func(ctx context.Context, branch string) error // test seam: replaces the push
 
-	lastGood string                 // last accepted remote commit; guarded by mu
-	alert    atomic.Pointer[Alert]  // set while the remote history is rewritten
-	cfgErr   atomic.Pointer[string] // why the latest config failed to load
-	// fileLists is, while the config does not load, what auth.roles.admin and auth.auditors of the
-	// file on disk say (read on their own); nil while it loads.
-	fileLists atomic.Pointer[config.FileInfraLists]
+	lastGood string                // last accepted remote commit; guarded by mu
+	alert    atomic.Pointer[Alert] // set while the remote history is rewritten
+	// health is nil while the latest config loads; otherwise why it did not, and (with --infra-dir) what
+	// auth.roles.admin and auth.auditors of the file on disk say, read on their own. It is one value, swapped as
+	// one, so a reader never sees the problem without the lists or the lists without the problem.
+	health atomic.Pointer[cfgHealth]
+	// infraGate, when set, decides again under the write lock whether who may still make an infra commit
+	// (SetInfraWriteGate).
+	infraGate func(who *auth.Identity) bool
 
 	// deleted-records cache (deleted.go): memory when there is no state directory
 	delMu    sync.Mutex
@@ -253,8 +257,16 @@ func (s *Store) Ledger() *ledger.Ledger {
 // Config returns the current config (re-read from disk without Git, like Ledger).
 func (s *Store) Config() *config.Config { return s.Ledger().Config }
 
+// cfgHealth is the state of a configuration that does not load.
+type cfgHealth struct {
+	problem string
+	lists   *config.FileInfraLists // nil unless the store serves --infra-dir
+}
+
 // reload re-reads config and ledger; callers hold mu. On a config error the
-// previous ledger stays in place.
+// previous ledger stays in place. When a good config comes back the new ledger is
+// installed first and the problem cleared after it, so nobody ever sees the old
+// config as healthy.
 func (s *Store) reload() error {
 	cfg, err := config.Load(s.opts.ConfigPath)
 	if err == nil && s.opts.ConfigCheck != nil {
@@ -264,17 +276,23 @@ func (s *Store) reload() error {
 		err = s.checkReserved(cfg)
 	}
 	if err != nil {
-		lists := config.ReadInfraLists(s.opts.ConfigPath)
-		s.fileLists.Store(&lists)
-		msg := err.Error()
-		if old := s.cfgErr.Swap(&msg); old == nil || *old != msg {
+		h := &cfgHealth{problem: err.Error()}
+		if s.infraDir != "" {
+			l := config.ReadInfraLists(s.opts.ConfigPath)
+			h.lists = &l
+		}
+		old := s.health.Load()
+		if old != nil && reflect.DeepEqual(*old, *h) {
+			return &ConfigError{Err: err} // unchanged: keep the value readers may be comparing
+		}
+		s.health.Store(h)
+		if old == nil || old.problem != h.problem {
 			s.log.Error("rackbook.yml does not load: serving the last good config read-only", "err", err)
 		}
 		return &ConfigError{Err: err}
 	}
-	s.cfgErr.Store(nil)
-	s.fileLists.Store(nil)
 	s.cur.Store(ledger.Load(cfg, nil))
+	s.health.Store(nil)
 	return nil
 }
 
@@ -292,15 +310,30 @@ func (e *ConfigError) Error() string {
 func (e *ConfigError) Unwrap() error   { return e.Err }
 func (e *ConfigError) Is(t error) bool { return t == ErrConfig }
 
-// FileInfraLists is, while the latest config fails to load, what auth.roles.admin and auth.auditors
-// of the file on disk say, read on their own (nil while the config loads). It is refreshed at every
-// reload, so a person taken out of the file is gone from it at the next one.
-func (s *Store) FileInfraLists() *config.FileInfraLists { return s.fileLists.Load() }
+// ConfigState is the configuration in force, whether the latest rackbook.yml failed to load (problem is
+// then why), and, with --infra-dir, what auth.roles.admin and auth.auditors of the file on disk say (read on
+// their own; nil while it loads). They come from one reload and are consistent with each other. The lists are
+// refreshed at every reload, so a person taken out of the file is gone from them at the next one.
+func (s *Store) ConfigState() (cfg *config.Config, problem string, lists *config.FileInfraLists) {
+	l := s.Ledger() // without Git this re-reads the files
+	var h *cfgHealth
+	for i := 0; i < 4; i++ {
+		h = s.health.Load()
+		l = s.cur.Load()
+		if s.health.Load() == h {
+			break
+		}
+	}
+	if h == nil {
+		return l.Config, "", nil
+	}
+	return l.Config, h.problem, h.lists
+}
 
 // ConfigProblem returns why the latest config failed to load, or "".
 func (s *Store) ConfigProblem() string {
-	if p := s.cfgErr.Load(); p != nil {
-		return *p
+	if h := s.health.Load(); h != nil {
+		return h.problem
 	}
 	return ""
 }

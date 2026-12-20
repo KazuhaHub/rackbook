@@ -21,6 +21,8 @@ const entraGroup = "0b4c1f6e-6f0e-4a3b-9d6a-1c2d3e4f5a6b"
 
 const oneListBlock = `
 auth:
+  mode: oidc
+  oidc: {issuer: "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0", client_id: abc, allowed_tenants: ["11111111-2222-3333-4444-555555555555"]}
   roles:
     admin: [me@kazuha.org, d@kazuha.org, "local:ops", "local:nofa", "oidc:sub-9", "group:` + entraGroup + `"]
     editor: [editor@kazuha.org, "*@example.com"]
@@ -38,6 +40,8 @@ type oneListEnv struct {
 type oneListOpts struct {
 	git  bool
 	pins *auth.OIDCPins
+	// extra changes the environment before it is built (seed files, a SOPS reader, options of the store)
+	extra func(x *wExtra)
 }
 
 func newOneListEnv(t *testing.T, block string, oo oneListOpts) *oneListEnv {
@@ -63,7 +67,12 @@ func newOneListEnv(t *testing.T, block string, oo oneListOpts) *oneListEnv {
 		sh(t, root, "clone", bare, e.laptop)
 		dir = server
 	}
-	e.wEnv = newWEnvX(t, wExtra{dir: dir, local: activeLocal{"ops": true, "nofa": true, "audnofa": true}}, func(o *api.Options, io *api.InfraOptions) {
+	x := wExtra{dir: dir, local: activeLocal{"ops": true, "nofa": true, "audnofa": true}}
+	x.store = func(so *gitstore.Options) { so.InfraDir = "infra" } // /infra is in the data repository: the store reads the lists of a broken file
+	if oo.extra != nil {
+		oo.extra(&x)
+	}
+	e.wEnv = newWEnvX(t, x, func(o *api.Options, io *api.InfraOptions) {
 		io.Admins = nil
 		io.Access = &auth.InfraAccess{OneList: true, Pins: oo.pins}
 		io.Access.Bind(o.Auth)

@@ -108,10 +108,12 @@ type Config struct {
 	// admin actions fail closed until the config loads again.
 	Degraded func() bool
 
-	// FileInfraLists, in the one-list form of /infra (--infra-dir), is what auth.roles.admin and
-	// auth.auditors of the file on disk say while the config does not load (read on their own);
-	// nil while it loads, or when not set. See InfraVia.
-	FileInfraLists func() *config.FileInfraLists
+	// InfraState, in the one-list form of /infra (--infra-dir), is one consistent look at the
+	// configuration for InfraVia: the config in force, why the latest rackbook.yml does not load ("" =
+	// it loads) and, while it does not, what auth.roles.admin and auth.auditors of the file on disk say
+	// (read on their own). All three come from one reload. When nil, InfraVia uses Config and
+	// Degraded, and a degraded configuration admits nobody.
+	InfraState func() (cfg *config.Config, problem string, lists *config.FileInfraLists)
 
 	// Sessions is required in oidc mode.
 	Sessions SessionAuth
@@ -232,6 +234,11 @@ func (a *Authenticator) Policy() *roles.Policy {
 	if a.cfg.Config != nil {
 		cur = a.cfg.Config()
 	}
+	return a.policyOf(cur)
+}
+
+// policyOf is the policy of the config cur (cached by the config's identity).
+func (a *Authenticator) policyOf(cur *config.Config) *roles.Policy {
 	if c := a.cached.Load(); c != nil && c.cfg == cur {
 		return c.policy
 	}
@@ -417,19 +424,24 @@ func (a *Authenticator) InfraVia(id *Identity) (admin, auditor string) {
 // (roles.CheckExact) matches nobody, and a list that cannot be read at all leaves nobody. Reading /infra
 // and the console is what this allows; the writes stay off while the config does not load.
 func (a *Authenticator) infraCaps(s roles.Subject) (role roles.Role, aud bool, roleFrom, audFrom []string) {
-	p := a.Policy() // the reload of a server without Git happens here
+	var cur *config.Config
+	var degraded bool
+	var fl *config.FileInfraLists
+	if a.cfg.InfraState != nil {
+		var problem string
+		cur, problem, fl = a.cfg.InfraState() // one reload, one look
+		degraded = problem != ""
+	} else {
+		if a.cfg.Config != nil {
+			cur = a.cfg.Config()
+		}
+		degraded = a.cfg.Degraded != nil && a.cfg.Degraded()
+	}
+	p := a.policyOf(cur)
 	role, aud = a.policyRole(p, s)
 	roleFrom, audFrom = a.policySources(p, s)
-	if !a.Degraded() {
+	if !degraded {
 		return role, aud, roleFrom, audFrom
-	}
-	var cur *config.Config
-	if a.cfg.Config != nil {
-		cur = a.cfg.Config()
-	}
-	var fl *config.FileInfraLists
-	if a.cfg.FileInfraLists != nil {
-		fl = a.cfg.FileInfraLists()
 	}
 	if fl == nil || cur == nil {
 		return roles.None, false, nil, nil
@@ -457,13 +469,34 @@ func (a *Authenticator) infraCaps(s roles.Subject) (role roles.Role, aud bool, r
 		return roles.None, false, nil, nil
 	}
 	nowRole, nowAud := a.policyRole(now, s)
+	nowRoleFrom, nowAudFrom := a.policySources(now, s)
 	if !fl.AdminOK || nowRole < roles.Admin {
 		role, roleFrom = roles.None, nil
+	} else {
+		roleFrom = weakerSources(roleFrom, nowRoleFrom)
 	}
 	if !fl.AuditorsOK || !nowAud {
 		aud, audFrom = false, nil
+	} else {
+		audFrom = weakerSources(audFrom, nowAudFrom)
 	}
 	return role, aud, roleFrom, audFrom
+}
+
+// weakerSources is the kinds of entry both lists have for the person: only a kind present in both
+// is how they are admitted while the file does not load (so the recorded way is one the current file also
+// names). When no kind is shared, the current file's kinds are used.
+func weakerSources(last, current []string) []string {
+	var both []string
+	for _, k := range last {
+		if slices.Contains(current, k) {
+			both = append(both, k)
+		}
+	}
+	if len(both) > 0 {
+		return both
+	}
+	return current
 }
 
 // infraPerson says id is a person's own session: single sign-on, passkey or local account, never a credential.
