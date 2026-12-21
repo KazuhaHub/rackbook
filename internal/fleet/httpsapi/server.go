@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"filippo.io/age"
@@ -317,10 +318,23 @@ func TLSConfig(get func() *tls.Certificate) *tls.Config {
 	}
 }
 
-// Serve serves HTTPS on ln until ctx ends.
+// handlerGrace is how long Serve waits, once the listener is shut down, for handlers that are still running.
+const handlerGrace = 5 * time.Second
+
+// Serve serves HTTPS on ln until ctx ends. It returns after the handlers that were running have returned (for at most
+// handlerGrace): with HTTP/2, a stream the client reset, or a connection it closed, no longer counts in
+// http.Server.Shutdown though its handler still runs, so without this a request abandoned by its client could still be
+// writing the state file when the hub stops. A handler that has been started but has not reached the wrapper yet when
+// the wait begins is not counted; that window is a few instructions wide.
 func (s *Server) Serve(ctx context.Context, ln net.Listener, conf *tls.Config) error {
+	var handlers sync.WaitGroup
+	inner := s.Handler()
 	srv := &http.Server{
-		Handler:           s.Handler(),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.Add(1)
+			defer handlers.Done()
+			inner.ServeHTTP(w, r)
+		}),
 		TLSConfig:         conf,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -341,6 +355,12 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener, conf *tls.Config) e
 	}()
 	err := srv.ServeTLS(ln, "", "")
 	<-done
+	idle := make(chan struct{})
+	go func() { handlers.Wait(); close(idle) }()
+	select {
+	case <-idle:
+	case <-time.After(handlerGrace):
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
