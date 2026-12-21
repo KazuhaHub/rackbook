@@ -57,7 +57,7 @@ func (r *Repo) HostFile(ctx context.Context, host string) (*FileState, error) {
 	if !found {
 		return nil, ErrNoHost
 	}
-	if why := hostVarsEditProblem(dirTree{r}, host); why != "" {
+	if why := hostVarsEditProblem(dirTree{r}, host, inventoryHostSet(dirTree{r})); why != "" {
 		return nil, &EditError{Err: errors.New(why)}
 	}
 	rel := hostVarsDir + "/" + host + ".yml"

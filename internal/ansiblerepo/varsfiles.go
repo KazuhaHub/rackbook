@@ -15,6 +15,8 @@ type varsFile struct {
 	Unchecked bool
 }
 
+var varsExts = []string{"", ".yml", ".yaml", ".json"}
+
 func skippedVarsName(n string) bool { return strings.HasPrefix(n, ".") || strings.HasSuffix(n, "~") }
 
 // varsFilesIn lists what Ansible would load directly from dir (host_vars or
@@ -25,7 +27,18 @@ func skippedVarsName(n string) bool { return strings.HasPrefix(n, ".") || string
 // subdirectory is reported as Unchecked instead. A tree that cannot list
 // everything is read through List only.
 func varsFilesIn(t Tree, dir string, known map[string]bool) []varsFile {
-	loaded := func(n string) bool { return known[n] || ansibleVarsFileName(n) }
+	// Ansible looks up a host or group by name plus an extension, and applies no
+	// hidden-name rule there; that rule is only for names found inside a directory.
+	top := map[string]bool{}
+	for k := range known {
+		if strings.ContainsAny(k, "/\\") {
+			continue
+		}
+		for _, ext := range varsExts {
+			top[k+ext] = true
+		}
+	}
+	loaded := func(n string) bool { return top[n] || (!skippedVarsName(n) && ansibleVarsFileName(n)) }
 	ls, ok := t.(treeLister)
 	var ents []treeEntry
 	if ok {
@@ -42,7 +55,7 @@ func varsFilesIn(t Tree, dir string, known map[string]bool) []varsFile {
 	}
 	var out []varsFile
 	for _, e := range ents {
-		if skippedVarsName(e.Name) || !loaded(e.Name) {
+		if !loaded(e.Name) {
 			continue
 		}
 		p := dir + "/" + e.Name
@@ -80,7 +93,7 @@ func varsFilesIn(t Tree, dir string, known map[string]bool) []varsFile {
 // same with .yml, .yaml and .json.
 func hostVarsForms(t Tree, host string) []string {
 	var out []string
-	for _, ext := range []string{"", ".yml", ".yaml", ".json"} {
+	for _, ext := range varsExts {
 		p := hostVarsDir + "/" + host + ext
 		if hostVarsKind(t, p) != entryNone {
 			out = append(out, p)
@@ -90,8 +103,8 @@ func hostVarsForms(t Tree, host string) []string {
 }
 
 func hostVarsKind(t Tree, p string) entryKind {
-	if pr, ok := t.(treeProber); ok {
-		return pr.Kind(p)
+	if k, ok := t.(interface{ Kind(string) entryKind }); ok {
+		return k.Kind(p)
 	}
 	if _, ok := t.Read(p); ok {
 		return entryFile
@@ -104,7 +117,15 @@ func hostVarsKind(t Tree, p string) entryKind {
 // creates host_vars/<host>.yml) or has exactly one regular .yml or .yaml file
 // that can be read. Any other form would make a write shadow, or be shadowed by,
 // what Ansible also loads.
-func hostVarsEditProblem(t Tree, host string) string {
+func hostVarsEditProblem(t Tree, host string, isHost func(string) bool) string {
+	for _, ext := range varsExts[1:] {
+		if isHost(host + ext) {
+			return fmt.Sprintf("%s and %s share host_vars/%s%s; they are not edited here", host, host+ext, host, ext)
+		}
+		if b, ok := strings.CutSuffix(host, ext); ok && isHost(b) {
+			return fmt.Sprintf("%s and %s share host_vars/%s; they are not edited here", host, b, host)
+		}
+	}
 	forms := hostVarsForms(t, host)
 	if len(forms) == 0 {
 		return ""
@@ -125,4 +146,18 @@ func hostVarsEditProblem(t Tree, host string) string {
 		return fmt.Sprintf("%s cannot be read here (it is over 1 MiB); it is not edited here", p)
 	}
 	return ""
+}
+
+// inventoryHostSet is the host names of the inventory in the tree (names that
+// could not be a file name are not in it).
+func inventoryHostSet(t Tree) func(string) bool {
+	set := map[string]bool{}
+	if b, ok := t.Read(inventoryFile); ok {
+		if hs, err := ParseInventory(b, nil); err == nil {
+			for _, h := range hs {
+				set[h.Name] = true
+			}
+		}
+	}
+	return func(h string) bool { return set[h] }
 }

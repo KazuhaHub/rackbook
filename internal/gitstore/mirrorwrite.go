@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -130,6 +131,34 @@ func (m *Mirror) ShowFile(ctx context.Context, rev, path string) ([]byte, error)
 		return nil, err
 	}
 	return []byte(out), nil
+}
+
+// DirEntry is one entry of a directory in a commit: its name and its Git mode
+// (100644 or 100755 a file, 040000 a directory, 120000 a symlink, 160000 a submodule).
+type DirEntry struct{ Name, Mode string }
+
+// ListDir lists what is directly inside dir in rev (empty when it is not there).
+func (m *Mirror) ListDir(ctx context.Context, rev, dir string) ([]DirEntry, error) {
+	if err := safeRelWith(dir, readRelRe); err != nil {
+		return nil, err
+	}
+	if err := validRevOrHead(rev); err != nil {
+		return nil, err
+	}
+	out, err := m.repo().runRaw(ctx, nil, "", "ls-tree", "-z", rev, "--", dir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var ents []DirEntry
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		mode, _, _ := strings.Cut(meta, " ")
+		ents = append(ents, DirEntry{Name: path.Base(name), Mode: mode})
+	}
+	return ents, nil
 }
 
 // FileChange is one file a commit touched.

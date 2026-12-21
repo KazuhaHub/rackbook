@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 
 	"go.yaml.in/yaml/v3"
@@ -67,6 +68,19 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 	if !hostFileSafe(host) {
 		return "", "", ErrNoAgeKey
 	}
+	// Ansible loads a host's variables from several places; the key is read only
+	// from a single plain .yml or .yaml file, so any other form is refused.
+	isHost := func(n string) bool {
+		for _, h := range hosts {
+			if h.Name == n {
+				return true
+			}
+		}
+		return false
+	}
+	if why := hostVarsEditProblem(t, host, isHost); why != "" || t.err != nil {
+		return "", "", firstErr(t.err, fmt.Errorf("%w (the variables are in a form that is not read here: %s)", ErrNoAgeKey, why))
+	}
 	key, ok = hostAgeKey(t, host)
 	if !ok {
 		return "", "", firstErr(t.err, ErrNoAgeKey)
@@ -74,6 +88,10 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 	for _, h := range hosts {
 		if h.Name == host || !hostFileSafe(h.Name) {
 			continue
+		}
+		if why := hostVarsEditProblem(t, h.Name, isHost); why != "" || t.err != nil {
+			// this host's key cannot be read, so it cannot be told apart from the key being offered
+			return "", "", firstErr(t.err, fmt.Errorf("%w (%s)", ErrAgeKeyOfOtherHost, why))
 		}
 		if other, ok := hostAgeKey(t, h.Name); ok && other == key {
 			return "", "", ErrAgeKeyOfOtherHost
@@ -108,6 +126,53 @@ type commitTree struct {
 	r   *Repo
 	rev string
 	err error
+	dir map[string][]treeEntry // listings already read
+}
+
+// Entries lists a directory of the commit, from its Git tree. A failure of Git is
+// kept in err and reported as "cannot say".
+func (t *commitTree) Entries(dir string) ([]treeEntry, bool) {
+	if ents, ok := t.dir[dir]; ok {
+		return ents, true
+	}
+	des, err := t.r.mirror.ListDir(t.ctx, t.rev, dir)
+	if err != nil {
+		if t.err == nil {
+			t.err = err
+		}
+		return nil, false
+	}
+	ents := make([]treeEntry, 0, len(des))
+	for _, d := range des {
+		k := entryOther
+		switch d.Mode {
+		case "100644", "100755":
+			k = entryFile
+		case "040000":
+			k = entryDir
+		}
+		ents = append(ents, treeEntry{d.Name, k})
+	}
+	if t.dir == nil {
+		t.dir = map[string][]treeEntry{}
+	}
+	t.dir[dir] = ents
+	return ents, true
+}
+
+// Kind is what a path is in the commit; a path Git cannot be asked about is
+// "other" (not trusted).
+func (t *commitTree) Kind(rel string) entryKind {
+	ents, ok := t.Entries(path.Dir(rel))
+	if !ok {
+		return entryOther
+	}
+	for _, e := range ents {
+		if e.Name == path.Base(rel) {
+			return e.Kind
+		}
+	}
+	return entryNone
 }
 
 func (t *commitTree) Read(rel string) ([]byte, bool) {

@@ -118,10 +118,10 @@ func TestHostVarsEditProblem(t *testing.T) {
 		"yml over the limit": {map[string]string{h + "a.yml": big}, true},
 	} {
 		tr := onDisk(t, c.files)
-		if got := hostVarsEditProblem(tr, "a") != ""; got != c.bad {
+		if got := hostVarsEditProblem(tr, "a", noHosts) != ""; got != c.bad {
 			t.Errorf("%s: got %v want %v", name, got, c.bad)
 		}
-		if got := hostVarsEditProblem(overlay{tr, map[string][]byte{}}, "a") != ""; got != c.bad {
+		if got := hostVarsEditProblem(overlay{tr, map[string][]byte{}}, "a", noHosts) != ""; got != c.bad {
 			t.Errorf("%s (overlay): got %v want %v", name, got, c.bad)
 		}
 	}
@@ -146,3 +146,4 @@ func TestHostFileRefusesAnUneditableForm(t *testing.T) {
 }
 
 func errorsAs(err error, target **EditError) bool { return errors.As(err, target) }
+func noHosts(string) bool                         { return false }

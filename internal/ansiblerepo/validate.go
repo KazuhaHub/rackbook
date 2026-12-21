@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -374,6 +375,7 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 			knownGroups[g] = true
 		}
 	}
+	out = append(out, nameIssues(t, inv)...)
 	for _, dir := range []string{hostVarsDir, groupVarsDir} {
 		known := knownGroups
 		if dir == hostVarsDir {
@@ -424,6 +426,49 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 		}
 		return a.Code < b.Code
 	})
+	return out
+}
+
+// groupNameRe is what Rackbook accepts as a group name: one that is a plain file
+// name for group_vars (no path separator, no leading dot, no trailing ~).
+var groupNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$`)
+
+// nameIssues refuses what Rackbook cannot map to the files Ansible loads: host and
+// group names that are not plain file names (Ansible expands ranges such as
+// web[01:02], strips a :port, and would follow a / or .. out of host_vars), two
+// hosts whose names make them share a file (a and a.yml), and host_vars or
+// group_vars directories next to the playbook at the repository root, which
+// Ansible loads for every host and group and which are not checked here.
+func nameIssues(t Tree, inv *inventoryGroups) []Issue {
+	var out []Issue
+	if inv != nil {
+		hosts := map[string]bool{}
+		for _, hs := range inv.direct {
+			for _, h := range hs {
+				hosts[h.name] = true
+				if !hostNameRe.MatchString(h.name) {
+					out = append(out, newIssue("inventory.bad_host_name", SevError, inventoryFile, h.path, "host name "+h.name+" is not a plain name (letters, digits, . _ -, starting with a letter or digit): ranges, ports and path characters are not supported", "host", h.name))
+				}
+			}
+		}
+		for h := range hosts {
+			for _, ext := range varsExts[1:] {
+				if hosts[h+ext] {
+					out = append(out, newIssue("inventory.host_name_clash", SevError, inventoryFile, "", h+ext+" and "+h+" would share host_vars/"+h+ext, "host", h+ext, "other", h))
+				}
+			}
+		}
+		for _, g := range inv.names {
+			if !groupNameRe.MatchString(g) {
+				out = append(out, newIssue("inventory.bad_group_name", SevError, inventoryFile, "", "group name "+g+" is not a plain name (letters, digits, . _ -, not starting with . or -)", "group", g))
+			}
+		}
+	}
+	for _, d := range []string{"host_vars", "group_vars"} {
+		if hostVarsKind(t, d) != entryNone {
+			out = append(out, newIssue("vars.root_dir", SevError, d, "", d+" next to the playbook is loaded by Ansible for every host and is not checked here; use inventory/"+d, "name", d))
+		}
+	}
 	return out
 }
 
@@ -529,7 +574,7 @@ func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 			if !hostFileSafe(h) {
 				continue
 			}
-			if _, ok := hostVarsPath(t, h); !ok {
+			if _, ok := hostVarsPath(t, h); !ok && len(hostVarsForms(t, h)) == 0 {
 				out = append(out, newIssue("inventory.no_host_vars", SevError, hostVarsDir+"/"+h+".yml", "", "managed host "+h+" has no host_vars file", "host", h))
 			}
 			if rules.SecretsFile != "" {
