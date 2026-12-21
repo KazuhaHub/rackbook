@@ -1914,6 +1914,7 @@ const messages = {
           'vars.template': () => '這裡編輯的主機變數不允許範本語法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 變數（連線、提權、直譯器）不在這裡編輯。`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_*、infra_console*、infra_hub_* 和 infra_ssh_* 變數（代理、遠端主控台、中心與管理員 SSH 公鑰；只有 infra_hub_release 可按主機設定）透過 PR 在 group_vars 裡設定，不在這裡編輯。`,
+          'vars.unreadable': () => 'Ansible 會載入這個檔案，但這裡無法檢查它（符號連結或其他特殊檔案、子目錄，或超過 1 MiB 的檔案）。',
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children 必須是群組的對映（或留空）。',

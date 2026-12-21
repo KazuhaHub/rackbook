@@ -59,9 +59,24 @@ type treeProber interface {
 	HasOddEntries(dir string) bool
 }
 
+// treeLister is a Tree that can list everything directly inside a directory,
+// whatever it is, for the host_vars and group_vars file checks; ok is false when
+// it cannot say. A Tree without it is checked through List only.
+type treeLister interface {
+	Entries(dir string) (ents []treeEntry, ok bool)
+}
+
+// treeEntry is one name inside a directory and what it is (symlinks not followed).
+type treeEntry struct {
+	Name string
+	Kind entryKind
+}
+
 var (
 	_ treeProber = dirTree{}
 	_ treeProber = overlay{}
+	_ treeLister = dirTree{}
+	_ treeLister = overlay{}
 )
 
 // oddEntry applies the rules of Ansible's _get_dir_vars_files to an entry List does
@@ -108,6 +123,63 @@ func (t dirTree) HasOddEntries(dir string) bool {
 		}
 	}
 	return false
+}
+
+func (t dirTree) Entries(dir string) ([]treeEntry, bool) {
+	ents, err := os.ReadDir(filepath.Join(t.r.o.Dir, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil, true // a directory that is not there has no entries
+	}
+	out := make([]treeEntry, 0, len(ents))
+	for _, e := range ents {
+		k := entryOther
+		switch {
+		case e.IsDir():
+			k = entryDir
+		case e.Type().IsRegular():
+			k = entryFile
+		}
+		out = append(out, treeEntry{e.Name(), k})
+	}
+	return out, true
+}
+
+func (o overlay) Entries(dir string) ([]treeEntry, bool) {
+	b, ok := o.base.(treeLister)
+	if !ok {
+		return nil, false
+	}
+	base, ok := b.Entries(dir)
+	if !ok {
+		return nil, false
+	}
+	set := map[string]entryKind{}
+	for _, e := range base {
+		set[e.Name] = e.Kind
+	}
+	for p, c := range o.over {
+		rest, found := strings.CutPrefix(p, dir+"/")
+		if !found {
+			continue
+		}
+		if i := strings.Index(rest, "/"); i >= 0 {
+			if c != nil {
+				set[rest[:i]] = entryDir
+			}
+			continue
+		}
+		if c == nil {
+			delete(set, rest)
+		} else {
+			set[rest] = entryFile
+		}
+	}
+	out := make([]treeEntry, 0, len(set))
+	for n, k := range set {
+		out = append(out, treeEntry{n, k})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, true
 }
 
 func (o overlay) Kind(rel string) entryKind {

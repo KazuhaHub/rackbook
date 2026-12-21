@@ -1916,6 +1916,7 @@ const messages = {
           'vars.template': () => '这里编辑的主机变量不允许模板语法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 变量（连接、提权、解释器）不在这里编辑。`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_*、infra_console*、infra_hub_* 和 infra_ssh_* 变量（代理、远程控制台、中心与管理员 SSH 公钥；只有 infra_hub_release 可按主机设置）通过 PR 在 group_vars 里设置，不在这里编辑。`,
+          'vars.unreadable': () => 'Ansible 会加载这个文件，但这里无法检查它（符号链接或其他特殊文件、子目录，或超过 1 MiB 的文件）。',
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children 必须是分组的映射（或留空）。',

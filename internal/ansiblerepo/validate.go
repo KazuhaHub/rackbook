@@ -361,13 +361,31 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 		return s, err
 	}
 
+	// every file Ansible loads from host_vars or group_vars, whatever its name or
+	// directory form, gets the same checks; one that cannot be read is an error
+	knownHosts, knownGroups := map[string]bool{}, map[string]bool{}
+	if inv != nil {
+		for _, hs := range inv.direct {
+			for _, h := range hs {
+				knownHosts[h.name] = true
+			}
+		}
+		for _, g := range inv.names {
+			knownGroups[g] = true
+		}
+	}
 	for _, dir := range []string{hostVarsDir, groupVarsDir} {
-		for _, name := range t.List(dir) {
-			if !isYAMLName(name) {
+		known := knownGroups
+		if dir == hostVarsDir {
+			known = knownHosts
+		}
+		for _, vf := range varsFilesIn(t, dir, known) {
+			file := vf.Path
+			b, ok := t.Read(file)
+			if vf.Unchecked || !ok {
+				out = append(out, newIssue("vars.unreadable", SevError, file, "", "Ansible loads this, but it cannot be checked here (a symlink or other special file, a subdirectory, or a file over 1 MiB)"))
 				continue
 			}
-			file := dir + "/" + name
-			b, _ := t.Read(file)
 			root, iss := parseMapFile(file, b)
 			out = append(out, iss...)
 			if root != nil {

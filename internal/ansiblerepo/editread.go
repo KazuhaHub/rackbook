@@ -2,6 +2,7 @@ package ansiblerepo
 
 import (
 	"context"
+	"errors"
 	"go.yaml.in/yaml/v3"
 	"os"
 	"sort"
@@ -55,6 +56,9 @@ func (r *Repo) HostFile(ctx context.Context, host string) (*FileState, error) {
 	}
 	if !found {
 		return nil, ErrNoHost
+	}
+	if why := hostVarsEditProblem(dirTree{r}, host); why != "" {
+		return nil, &EditError{Err: errors.New(why)}
 	}
 	rel := hostVarsDir + "/" + host + ".yml"
 	if p, ok := hostVarsPath(dirTree{r}, host); ok {

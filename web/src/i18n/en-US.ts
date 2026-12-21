@@ -1921,6 +1921,7 @@ const messages = {
           'vars.template': () => 'Templating ({{, {% or {#) is not allowed in host variables edited here.',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}: ansible_* variables (connection, privilege, interpreter) are not edited here.`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}: infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys; only infra_hub_release may be set per host) are set by a PR in group_vars, not edited here.`,
+          'vars.unreadable': () => 'Ansible loads this file, but it cannot be checked here (a symlink or other special file, a subdirectory, or a file over 1 MiB).',
           'inventory.missing': () => 'inventory/hosts.yml does not exist.',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children must be a mapping of groups (or empty).',
