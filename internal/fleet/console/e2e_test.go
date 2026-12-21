@@ -34,6 +34,9 @@ type e2eEnv struct {
 	cfg    agent.Config
 	id     *agent.Identity
 	rb     *consoletest.Rackbook
+	// pin is what console.json lists in rackbookKeys when it is not consoletest's key: the key of the Rackbook client of
+	// internal/infraconsole (rackbook_e2e_test.go).
+	pin    string
 	st     *stubs
 	se     settingsEnv
 	audit  *syncBuf
@@ -94,8 +97,12 @@ func contains(l []string, s string) bool {
 // writeSettings writes console.json for the first hub and Rackbook's key.
 func (e *e2eEnv) writeSettings() {
 	e.t.Helper()
+	pin := e.rb.Pin()
+	if e.pin != "" {
+		pin = e.pin
+	}
 	content := fmt.Sprintf(`{"apiVersion":"v1","host":%q,"hub":%q,"rackbookKeys":[%q],"capabilities":["actions"]}`,
-		agenttest.Host, e.hubs[0].URL, e.rb.Pin())
+		agenttest.Host, e.hubs[0].URL, pin)
 	if err := os.WriteFile(e.se.path, []byte(content), 0o644); err != nil {
 		e.t.Fatal(err)
 	}

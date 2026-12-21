@@ -243,6 +243,7 @@ func TestAuditorNeverGets2xxOnAWriteRoute(t *testing.T) {
 //	read    infra administrators and infra auditors
 //	secret  infra administrators (secrets, and the raw host_vars file)
 //	write   infra administrators (edits, groups, reverts)
+//	console infra administrators (the remote console of a machine; mounted only when it is configured)
 var infraRouteClass = map[string]string{
 	"GET /api/infra/hosts":                            "read",
 	"GET /api/infra/hosts/{name}":                     "read",
@@ -262,6 +263,8 @@ var infraRouteClass = map[string]string{
 	"POST /api/infra/hosts/{name}/features/{feature}": "write",
 	"POST /api/infra/groups":                          "write",
 	"POST /api/infra/commits/{hash}/revert":           "write",
+	"GET /api/infra/hosts/{name}/console":             "console",
+	"POST /api/infra/hosts/{name}/console/run":        "console",
 }
 
 func TestInfraRouteClasses(t *testing.T) {
@@ -287,6 +290,7 @@ func TestInfraRouteClasses(t *testing.T) {
 			t.Fatal(err)
 		}
 		io.Auditors = ia
+		io.Console = &api.ConsoleOptions{Client: &fakeConsole{}} // the console routes exist only when it is on
 		o.Infra = io
 		opts = *o
 	}, nil)
@@ -297,7 +301,7 @@ func TestInfraRouteClasses(t *testing.T) {
 		if strings.Contains(p, "/api/infra/") {
 			got[p] = true
 			if infraRouteClass[p] == "" {
-				t.Errorf("%s is not classified as read, secret or write", p)
+				t.Errorf("%s is not classified as read, secret, write or console", p)
 			}
 		}
 	}

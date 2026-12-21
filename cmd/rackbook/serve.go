@@ -111,6 +111,9 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.StringSlice("infra-admins", nil, "DEPRECATED, use the admin list of auth.roles with --infra-dir: exact identities (comma-separated) who may see /infra, and at most one group:<id> or app-role:<value> entry (the syntax of auth.roles; it needs the --infra-oidc-issuer, -client-id and -tenant pins, and counts for --infra-claims-absolute after the sign-in); they must sign in with --auth oidc (API tokens, MCP and OAuth tokens never count; not read from rackbook.yml)")
 	f.StringSlice("infra-auditors", nil, "DEPRECATED, use auth.auditors with --infra-dir: exact identities (comma-separated) who may read /infra but not its secrets and may change nothing; the same rules as --infra-admins, with its own single group:/app-role: entry, independent of the administrators' (OIDC login sessions only, the identity provider pinned by the --infra-oidc-* flags; needs --infra-admins)")
 	f.String("hub-status-file", "", "status.json of the infra hub (infra-hub status -o json), shown under /infra; kept fresh by a timer outside Rackbook (needs --infra-repo)")
+	f.Bool("infra-console", false, "turn on the remote console of the infra machines (a fixed list of actions run on a machine through the hub: service status and restart, journal, package upgrades, reboot); needs --infra-console-socket, --infra-console-key-file and --state-dir (every action is audited first), and is off under --read-only; an action also needs the fresh sign-in of an infra write (12 hours, any sign-in method)")
+	f.String("infra-console-socket", "", "the unix socket of the infra hub's console (the hub's console.socket); needs --infra-console")
+	f.String("infra-console-key-file", "", "the console key: a PEM file with one Ed25519 private key readable by its owner only (make it with `rackbook console-key init`); needs --infra-console")
 	f.StringSlice("trusted-proxy", nil, "CIDRs (or addresses) of reverse proxies whose CF-Connecting-IP header is believed when rate-limiting failed API-token attempts")
 	return cmd
 }
@@ -496,8 +499,16 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	shutdownErr := srv.Shutdown(shutdown)
+	// A console action that is still running is cancelled or waited for, and whatever is left gets its end recorded: before the
+	// audit log is closed (the deferred Close), and even when the streams of the browsers kept Shutdown from finishing.
+	if infra != nil && infra.Console != nil {
+		consoleWait, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		infra.Console.Shutdown(consoleWait)
+		stop()
+	}
+	if shutdownErr != nil && !errors.Is(shutdownErr, http.ErrServerClosed) {
+		return shutdownErr
 	}
 	return nil
 }
@@ -819,7 +830,7 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 	status, _ := f.GetString("hub-status-file")
 	key, _ := f.GetString("infra-ssh-key")
 	if dir == "" {
-		for _, name := range []string{"infra-admins", "infra-auditors", "hub-status-file", "infra-ssh-key", "infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-write", "sops-age-key-file", "infra-write-max-age", "infra-claims-absolute", "infra-managed-group", "infra-agent-group"} {
+		for _, name := range []string{"infra-admins", "infra-auditors", "hub-status-file", "infra-ssh-key", "infra-oidc-issuer", "infra-oidc-client-id", "infra-oidc-identity-claim", "infra-oidc-tenant", "infra-write", "sops-age-key-file", "infra-write-max-age", "infra-claims-absolute", "infra-managed-group", "infra-agent-group", "infra-console", "infra-console-socket", "infra-console-key-file"} {
 			if f.Changed(name) {
 				return nil, fmt.Errorf("--%s needs --infra-repo (or --infra-dir)", name)
 			}
@@ -828,6 +839,10 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 	}
 	if mode != auth.ModeOIDC {
 		return nil, errors.New(flagName + " needs --auth oidc (or its name login): /infra is open only to people who signed in with the console login")
+	}
+	console, cerr := newInfraConsole(f, auditLog, readOnly, logger)
+	if cerr != nil {
+		return nil, cerr
 	}
 	if f.Changed("infra-write-max-age") {
 		logger.Warn("--infra-write-max-age is ignored: infra writes need a fresh sign-in, fixed at 12 hours in the code")
@@ -990,7 +1005,7 @@ func newInfra(ctx context.Context, f *pflag.FlagSet, cfg *config.Config, store *
 	} else {
 		logger.Info("infra pages on", "repo", absDir, "branch", branch, "admins", ia.Len(), "adminClaim", ia.ClaimEntry(), "auditors", infraAuditors.Len(), "auditorClaim", infraAuditors.ClaimEntry(), "hubStatus", status != "", "editors", write && !readOnly, "issuer", issuer, "writeMaxAge", ia.WriteAge().String())
 	}
-	return &api.InfraOptions{Repo: repo, Access: access, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit}, nil
+	return &api.InfraOptions{Repo: repo, Access: access, Admins: ia, Auditors: infraAuditors, StatusFile: status, Write: write, Audit: infraAudit, Console: console}, nil
 }
 
 // inside reports whether path is dir or below it.
