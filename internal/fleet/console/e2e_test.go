@@ -368,11 +368,13 @@ func TestE2ERebootIsWitnessedFirst(t *testing.T) {
 		}
 		return false
 	})
-	// The stub is still waiting: the host has not been told to go down, and the hub already has both events.
+	// The stub is still waiting: the host has not been told to go down, and the hub already has the end event. Only the
+	// end is waited for before a reboot; the start event is sent without waiting, so it may still be on its way.
 	evs := e.hubs[0].ConsoleEvents(t)
-	if kinds := eventKinds(evs); !contains(kinds, "end") || !contains(kinds, "start") {
+	if kinds := eventKinds(evs); !contains(kinds, "end") {
 		t.Errorf("events when the reboot command ran: %v", kinds)
 	}
+	waitFor(t, 30*time.Second, "the start event", func() bool { return contains(eventKinds(e.hubs[0].ConsoleEvents(t)), "start") })
 	for _, ev := range evs {
 		if ev.Kind == "end" && ev.Reason != "reboot" {
 			t.Errorf("end event %+v", ev)
