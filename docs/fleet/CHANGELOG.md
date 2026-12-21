@@ -3,13 +3,16 @@
 From v0.16.0 the hub and the agent are released with Rackbook and carry its version; v0.15.0 and earlier are
 releases of KazuhaHub/infra-hub.
 
-## v0.16.2
+## v0.16.3
+
+v0.16.2 was tagged but not published: its release run stopped at the test matrix. v0.16.3 is that release with the
+tests fixed, the agent change below, and Rackbook's side of the console.
 
 ### Added
 
-- The remote console, phase 1, the hub and agent side ([console.md](console.md)); Rackbook's side follows in a later
-  release. With both, an administrator can run a fixed list of actions on a machine through Rackbook: `unit.status`,
-  `unit.restart`, `journal.tail`, `apt.update`, `apt.upgradable`, `apt.upgrade`, `packages.repair` and `system.reboot`.
+- The remote console, phase 1 ([console.md](console.md)). An administrator can run a fixed list of actions on a machine
+  through Rackbook (`--infra-console`, see Rackbook's README): `unit.status`, `unit.restart`, `journal.tail`,
+  `apt.update`, `apt.upgradable`, `apt.upgrade`, `packages.repair` and `system.reboot`.
 - Agent: an optional `/etc/infra/console.json` (and the off switch `/etc/infra/console.off`). The agent holds a request open
   to the hub named in it, runs a TLS 1.3 session with Rackbook inside the relayed stream, pins Rackbook's key and writes
   every action to the journal as a `console` line. `check-config` prints a `console:` line. `run --once` does not start it.
@@ -24,6 +27,9 @@ releases of KazuhaHub/infra-hub.
 ### Changed
 
 - Internal only: the challenge decryption and the infra lock are now shared helpers of the agent package.
+- Agent: before `system.reboot` the agent waits (still at most 5 seconds in all) for every console event still on its
+  way to the hubs, not only the `end` event, and a retry that is waiting goes at once, so the session's `start` event is
+  at the hubs before the host goes down.
 
 ### Compatibility
 
@@ -32,8 +38,6 @@ releases of KazuhaHub/infra-hub.
   alone for an hour at a time; its apply cycle is not affected.
 - Nothing changes on a host without `console.json`, or on a hub without the `console` block (the events endpoint is
   the only addition, and agents without a console never call it).
-- Rackbook's own side of the console (the endpoints behind the panel on the host page) is not in this release: the
-  panel stays hidden, so the console cannot be used from Rackbook yet.
 - Without `INFRA_AGENT_SOURCES` the agent trusts the one repository it trusts today. With it,
   `INFRA_AGENT_SIGSTORE_REPO_ID` is ignored with a warning if it is one of the listed IDs and a configuration error
   otherwise. An older agent stops on the unknown setting: upgrade the agent before adding it to `agent.env`.
