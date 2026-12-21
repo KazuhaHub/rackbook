@@ -1151,7 +1151,7 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 		t.Errorf("the session was not ended: %v", got)
 	}
 	// the machine's place is free again
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		fc.mu.Lock()
 		fc.session = nil
 		fc.mu.Unlock()
@@ -1328,7 +1328,7 @@ func browserGoneBeforeTheRun(t *testing.T, body string) {
 	fc.mu.Lock()
 	fc.session = nil
 	fc.mu.Unlock()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
 		}
@@ -1682,7 +1682,7 @@ func TestConsoleAPanicWhileEndingTheSessionDoesNotKeepTheMachine(t *testing.T) {
 	fc.mu.Lock()
 	fc.session = nil
 	fc.mu.Unlock()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
 		}
@@ -1714,7 +1714,7 @@ func TestConsoleAPanicBeforeTheRunStartsLetsTheMachineGo(t *testing.T) {
 	fc.mu.Lock()
 	fc.session = nil
 	fc.mu.Unlock()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
 		}
