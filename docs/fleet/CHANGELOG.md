@@ -6,7 +6,7 @@ releases of KazuhaHub/infra-hub.
 ## v0.16.3
 
 v0.16.2 was tagged but not published: its release run stopped at the test matrix. v0.16.3 is that release with the
-tests fixed, the agent change below, and Rackbook's side of the console.
+tests fixed, the order of console events before a reboot fixed, and Rackbook's side of the console.
 
 ### Added
 
@@ -16,6 +16,8 @@ tests fixed, the agent change below, and Rackbook's side of the console.
 - Agent: an optional `/etc/infra/console.json` (and the off switch `/etc/infra/console.off`). The agent holds a request open
   to the hub named in it, runs a TLS 1.3 session with Rackbook inside the relayed stream, pins Rackbook's key and writes
   every action to the journal as a `console` line. `check-config` prints a `console:` line. `run --once` does not start it.
+  Before `system.reboot` it gives every console event still on its way to the hubs, the session's `start` included, up
+  to 5 seconds in all, and a retry that is waiting goes at once; a hub that is down for that moment may miss them.
 - Hub: an optional `console` config block with a unix socket, `POST /v1/console/attach/<host>`, and `POST
   /v1/console/event` (always on) for the events that agents report. The newest 20 events per host show as
   `hosts[].console` in `status -o json` and as a `console:` line in the text status.
@@ -27,9 +29,6 @@ tests fixed, the agent change below, and Rackbook's side of the console.
 ### Changed
 
 - Internal only: the challenge decryption and the infra lock are now shared helpers of the agent package.
-- Agent: before `system.reboot` the agent waits (still at most 5 seconds in all) for every console event still on its
-  way to the hubs, not only the `end` event, and a retry that is waiting goes at once, so the session's `start` event is
-  at the hubs before the host goes down.
 
 ### Compatibility
 
