@@ -35,6 +35,8 @@ var invVarKinds = []struct{ name, vars, code string }{
 	{"infra_console", "infra_console: {}", "vars.infra_key"},
 	{"infra_console_hub", "Infra_Console_hub: x", "vars.infra_key"},
 	{"infra_agent_", "infra_agent_mode: verify", "vars.infra_key"},
+	{"infra_ssh_", "infra_ssh_admin_keys: []", "vars.infra_key"},
+	{"infra_ssh_ upper case", "Infra_SSH_admin_hosts: [a]", "vars.infra_key"},
 	{"infra_hub_", "infra_hub_url: https://x.example", "vars.infra_key"},
 	{"ansible_", "ansible_user: root", "vars.ansible_key"},
 	{"templated value", "x: '{{ lookup(\"pipe\", \"id\") }}'", "vars.template"},
@@ -104,15 +106,17 @@ func TestInfraHubKeysExceptTheReleaseAreRefusedInHostVars(t *testing.T) {
 func TestAddingAHostToAGroupWithSwitchVariablesIsRefused(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
-		"file":            {"inventory/group_vars/derp.yml": "ntp: x\nInfra_Console: {}\n"},
-		"yaml extension":  {"inventory/group_vars/derp.yaml": "infra_agent_mode: verify\n"},
-		"directory":       {"inventory/group_vars/derp/main.yml": "x: 1\n", "inventory/group_vars/derp/b.yaml": "infra_console_hub: x\n"},
-		"nested is text":  {"inventory/group_vars/derp.yml": "x:\n  infra_console: 1\n"},
-		"other group":     {"inventory/group_vars/other.yml": "infra_console: {}\n"},
-		"no such prefix":  {"inventory/group_vars/derp.yml": "infra_hub_release: v1\n"},
-		"directory empty": {},
+		"file":                      {"inventory/group_vars/derp.yml": "ntp: x\nInfra_Console: {}\n"},
+		"yaml extension":            {"inventory/group_vars/derp.yaml": "infra_agent_mode: verify\n"},
+		"directory":                 {"inventory/group_vars/derp/main.yml": "x: 1\n", "inventory/group_vars/derp/b.yaml": "infra_console_hub: x\n"},
+		"infra_ssh_":                {"inventory/group_vars/derp.yml": "infra_ssh_admin_keys: []\n"},
+		"infra_ssh_ nested is text": {"inventory/group_vars/derp.yml": "x:\n  infra_ssh_admin_keys: []\n"},
+		"nested is text":            {"inventory/group_vars/derp.yml": "x:\n  infra_console: 1\n"},
+		"other group":               {"inventory/group_vars/other.yml": "infra_console: {}\n"},
+		"no such prefix":            {"inventory/group_vars/derp.yml": "infra_hub_release: v1\n"},
+		"directory empty":           {},
 	} {
-		bad := name == "file" || name == "yaml extension" || name == "directory"
+		bad := name == "file" || name == "yaml extension" || name == "directory" || name == "infra_ssh_"
 		before := goodTree()
 		after := goodTree()
 		for k, v := range files {

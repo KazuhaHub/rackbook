@@ -183,6 +183,9 @@ func TestValidateTable(t *testing.T) {
 		{"infra_agent_ upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "INFRA_AGENT_token: x\n" }, []string{"vars.infra_key"}, ""},
 		{"infra_console", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console: {}\n" }, []string{"vars.infra_key"}, ""},
 		{"infra_console_hub", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console_hub: x\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh_admin_keys", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_ssh_admin_keys: []\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh_ upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "INFRA_SSH_admin_hosts: [b]\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  infra_ssh_admin_keys: 1\n" }, nil, ""},
 		{"infra_agent_ nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  infra_agent_mode: 1\n" }, nil, ""},
 		{"infra_hub_release is not an agent or console variable", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_hub_release: v1\n" }, nil, ""},
 		{"infra_agent_ and infra_console in group_vars", func(m memTree) {
