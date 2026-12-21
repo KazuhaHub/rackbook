@@ -3,6 +3,8 @@ package ansiblerepo
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -539,5 +541,103 @@ func TestSwitchGroupUngrouped(t *testing.T) {
 	}
 	if got := switchIssues(t, inv, map[string]string{"inventory/group_vars/ungrouped.yml": "x: 1\n"}); len(got) != 0 {
 		t.Errorf("clean: %v", got)
+	}
+}
+
+// onDisk writes the files (a value starting with "->" is a symlink to that target,
+// "dir" is an empty directory) and returns the work tree over them.
+func onDisk(t *testing.T, files map[string]string) Tree {
+	t.Helper()
+	root := t.TempDir()
+	for rel, c := range files {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		switch {
+		case c == "dir":
+			err = os.MkdirAll(p, 0o755)
+		case strings.HasPrefix(c, "->"):
+			err = os.Symlink(c[2:], p)
+		default:
+			err = os.WriteFile(p, []byte(c), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dirTree{&Repo{o: Options{Dir: root}}}
+}
+
+func TestSwitchGroupSymlinksAndDirectoriesOnDisk(t *testing.T) {
+	t.Parallel()
+	const g = "inventory/group_vars/derp"
+	for name, c := range map[string]struct {
+		files map[string]string
+		bad   bool
+	}{
+		"symlink .yml":            {map[string]string{g + ".yml": "->/etc/hostname"}, true},
+		"symlink .yaml":           {map[string]string{g + ".yaml": "->all.yml"}, true},
+		"symlink .json":           {map[string]string{g + ".json": "->all.yml"}, true},
+		"symlink bare":            {map[string]string{g: "->all.yml"}, true},
+		"directory named .yml":    {map[string]string{g + ".yml": "dir"}, true},
+		"plain directory form":    {map[string]string{g + "/x.yml": "ntp: 1\n"}, false},
+		"subdirectory":            {map[string]string{g + "/sub": "dir"}, true},
+		"hidden subdirectory":     {map[string]string{g + "/.git": "dir"}, false},
+		"subdirectory with ext":   {map[string]string{g + "/sub.d": "dir"}, false},
+		"backup subdirectory":     {map[string]string{g + "/sub~": "dir"}, false},
+		"symlink in dir .yml":     {map[string]string{g + "/x.yml": "->../all.yml"}, true},
+		"symlink in dir bare":     {map[string]string{g + "/x": "->../all.yml"}, true},
+		"symlink in dir .txt":     {map[string]string{g + "/x.txt": "->../all.yml"}, false},
+		"hidden symlink in dir":   {map[string]string{g + "/.x.yml": "->../all.yml"}, false},
+		"backup symlink in dir":   {map[string]string{g + "/x.yml~": "->../all.yml"}, false},
+		"no group_vars for group": {map[string]string{"inventory/group_vars/all.yml": "ntp: 1\n"}, false},
+	} {
+		if got := switchKeyIn(onDisk(t, c.files), "derp"); got != c.bad {
+			t.Errorf("%s: got %v want %v", name, got, c.bad)
+		}
+		// the same through an overlay over the work tree
+		if got := switchKeyIn(overlay{onDisk(t, c.files), map[string][]byte{}}, "derp"); got != c.bad {
+			t.Errorf("%s (overlay): got %v want %v", name, got, c.bad)
+		}
+	}
+	// an overlay file in a subdirectory, and one that removes nothing
+	o := overlay{memTree{}, map[string][]byte{g + "/sub/x.yml": []byte("a: 1\n")}}
+	if !switchKeyIn(o, "derp") {
+		t.Error("overlay subdirectory")
+	}
+	o = overlay{memTree{}, map[string][]byte{g + "/.hidden/x.yml": []byte("a: 1\n")}}
+	if switchKeyIn(o, "derp") {
+		t.Error("overlay hidden subdirectory")
+	}
+}
+
+// listOnly is a Tree that cannot tell what is not a regular file.
+type listOnly struct{ m memTree }
+
+func (l listOnly) Read(rel string) ([]byte, bool) { return l.m.Read(rel) }
+func (l listOnly) List(dir string) []string       { return l.m.List(dir) }
+
+func TestSwitchKeyRefusesATreeThatCannotProbe(t *testing.T) {
+	t.Parallel()
+	if !switchKeyIn(listOnly{memTree{}}, "derp") {
+		t.Error("a tree without Kind and HasOddEntries must be refused")
+	}
+}
+
+func TestInventoryShapeReasons(t *testing.T) {
+	t.Parallel()
+	head := "all:\n  children:\n    managed: {hosts: {a: , b: }}\n    infra_agent: {hosts: {a: , b: }}\n"
+	for want, inv := range map[string]string{
+		"children_not_mapping": head + "    parent:\n      children: leaf\n",
+		"group_not_mapping":    head + "    parent:\n      children:\n        mid: x\n",
+		"hosts_not_mapping":    head + "    parent:\n      children:\n        mid:\n          hosts: b\n",
+		"host_entry":           head + "    parent:\n      children:\n        mid:\n          hosts:\n            b: 1\n",
+	} {
+		iss := inventoryShapeIssues(inv)
+		if len(iss) == 0 || iss[0].Params["reason"] != want {
+			t.Errorf("%s: %+v", want, iss)
+		}
 	}
 }

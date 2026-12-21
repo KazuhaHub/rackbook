@@ -205,14 +205,14 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 			return nil
 		}
 		if h.Kind != yaml.MappingNode {
-			out = append(out, bad(p, "hosts must be a mapping of host names")...)
+			out = append(out, bad(p, "hosts must be a mapping of host names", "reason", "hosts_not_mapping")...)
 			return nil
 		}
 		var names []string
 		for j := 0; j+1 < len(h.Content); j += 2 {
 			v := h.Content[j+1]
 			if !isNull(v) && v.Kind != yaml.MappingNode {
-				out = append(out, bad(p+"."+h.Content[j].Value, "a host entry must be empty or a mapping of variables", "host", h.Content[j].Value)...)
+				out = append(out, bad(p+"."+h.Content[j].Value, "a host entry must be empty or a mapping of variables", "host", h.Content[j].Value, "reason", "host_entry")...)
 			}
 			names = append(names, h.Content[j].Value)
 		}
@@ -229,11 +229,11 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 			return
 		}
 		if ch.Kind != yaml.MappingNode {
-			out = append(out, bad(p+".children", "children must be a mapping of groups", "group", parent)...)
+			out = append(out, bad(p+".children", "children must be a mapping of groups", "group", parent, "reason", "children_not_mapping")...)
 			return
 		}
 		if depth >= maxGroupDepth {
-			out = append(out, bad(p+".children", "groups are nested too deeply", "group", parent)...)
+			out = append(out, bad(p+".children", "groups are nested too deeply", "group", parent, "reason", "too_deep")...)
 			return
 		}
 		for i := 0; i+1 < len(ch.Content); i += 2 {
@@ -245,7 +245,7 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 				continue
 			}
 			if cv.Kind != yaml.MappingNode {
-				out = append(out, bad(cp, "a group must be a mapping", "group", name)...)
+				out = append(out, bad(cp, "a group must be a mapping", "group", name, "reason", "group_not_mapping")...)
 				continue
 			}
 			for _, h := range checkHosts(cp+".hosts", mapGet(cv, "hosts")) {
@@ -330,7 +330,10 @@ func loadFeature(t Tree, name string) (*FeatureSpec, error) {
 }
 
 // Validate runs every check on the tree and returns all problems it finds,
-// sorted. scan may be nil (the default rules).
+// sorted. scan may be nil (the default rules). The tree must be a treeProber
+// (dirTree, overlay): the group_vars checks need to see entries List leaves out,
+// and refuse a group's hosts when the tree cannot say. commitTree is not one and
+// is only used to read a few files, never to validate.
 func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 	var out []Issue
 	invBytes, ok := t.Read(inventoryFile)
@@ -734,8 +737,17 @@ func switchKeyIn(t Tree, group string) bool {
 		files = append(files, groupVarsDir+"/"+group+ext)
 	}
 	dir := groupVarsDir + "/" + group
-	if o, ok := t.(oddEntrier); ok && o.HasOddEntries(dir) {
+	// A tree that cannot tell what is not a regular file is not trusted (fail closed).
+	pr, ok := t.(treeProber)
+	if !ok || pr.HasOddEntries(dir) {
 		return true
+	}
+	// Ansible follows a symlink here and loads a directory named like a file (the
+	// bare name as a directory is the directory form, read below).
+	for i, f := range files {
+		if k := pr.Kind(f); k == entryOther || (k == entryDir && i > 0) {
+			return true
+		}
 	}
 	for _, n := range t.List(dir) {
 		if ansibleVarsFileName(n) {

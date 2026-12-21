@@ -24,14 +24,28 @@ func (m memTree) List(dir string) []string {
 	return out
 }
 
-// HasOddEntries: a file deeper below dir stands for a subdirectory.
+// A file deeper below dir stands for a subdirectory.
 func (m memTree) HasOddEntries(dir string) bool {
 	for p := range m {
-		if strings.HasPrefix(p, dir+"/") && strings.Contains(strings.TrimPrefix(p, dir+"/"), "/") {
-			return true
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && strings.Contains(rest, "/") {
+			if oddEntry(rest[:strings.Index(rest, "/")], entryDir) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func (m memTree) Kind(rel string) entryKind {
+	if _, ok := m[rel]; ok {
+		return entryFile
+	}
+	for p := range m {
+		if strings.HasPrefix(p, rel+"/") {
+			return entryDir
+		}
+	}
+	return entryNone
 }
 
 const featSpec = `name: demo
