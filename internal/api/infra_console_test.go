@@ -815,7 +815,9 @@ func TestConsoleOpenErrorMapping(t *testing.T) {
 			t.Errorf("%s: refused %+v", name, evs[1])
 		}
 		// the machine's place is free again
+		fc.mu.Lock()
 		fc.openErr = nil
+		fc.mu.Unlock()
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
 			t.Errorf("%s: the next request got %d", name, code)
 		}
@@ -930,7 +932,9 @@ func TestConsoleState(t *testing.T) {
 	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "43199"}); body["fresh"] != true {
 		t.Errorf("%v", body)
 	}
+	fc.mu.Lock()
 	fc.hostsErr = errors.New("no hub")
+	fc.mu.Unlock()
 	if _, body = get("alpha", fresh); body["state"] != "hub_unavailable" {
 		t.Errorf("%v", body)
 	}

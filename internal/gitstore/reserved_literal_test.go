@@ -13,8 +13,9 @@ import (
 	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
-// File names are names, not patterns: a collection file called "*.yml" must not sweep a dirty file of infra/ into
-// the commit, and a pathspec such as ":(top)infra/x.yml" must not reach it either.
+// File names are names, not patterns: a collection file called "[o]ther.yml" must not sweep in other.yml or a dirty
+// file of infra/, and a pathspec such as ":(top)infra/x.yml" must not reach infra/ either. ("[o]ther.yml" rather than
+// "*.yml", which Windows does not allow as a file name.)
 func TestCommitTakesFileNamesLiterally(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -31,14 +32,14 @@ func TestCommitTakesFileNamesLiterally(t *testing.T) {
 	sh(t, dir, "add", "infra/x.yml")
 	sh(t, dir, "commit", "-m", "infra")
 	write("infra/x.yml", "a: 2\n") // dirty, tracked
-	write("star/*.yml", "k: 1\n")
+	write("star/[o]ther.yml", "k: 1\n")
 	write("star/other.yml", "k: 2\n")
 	r := &Repo{Dir: dir}
 	who := Identity{"A", "a@x"}
-	if _, err := r.Commit(ctx, []string{"star/*.yml"}, "m", who, who); err != nil {
+	if _, err := r.Commit(ctx, []string{"star/[o]ther.yml"}, "m", who, who); err != nil {
 		t.Fatal(err)
 	}
-	if files := sh(t, dir, "show", "--name-only", "--format=", "HEAD"); files != "star/*.yml" {
+	if files := sh(t, dir, "show", "--name-only", "--format=", "HEAD"); files != "star/[o]ther.yml" {
 		t.Fatalf("the commit has %q", files)
 	}
 	if st := sh(t, dir, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(st, "infra/x.yml") || !strings.Contains(st, "star/other.yml") {

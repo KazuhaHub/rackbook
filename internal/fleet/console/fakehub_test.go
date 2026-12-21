@@ -40,7 +40,10 @@ type fakeHub struct {
 	attachFn func(w http.ResponseWriter, r *http.Request)
 	// eventStatus is the status of an event (default 200); 404 answers without a code.
 	eventStatus int
-	challenges  int
+	// failEvents answers that many events with 500 before eventStatus applies; failedEvents counts them.
+	failEvents   int
+	failedEvents int
+	challenges   int
 	// noConsole makes every console path a plain 404, as an old hub does.
 	noConsole bool
 }
@@ -156,6 +159,11 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		h.mu.Lock()
 		status := h.eventStatus
+		if h.failEvents > 0 {
+			h.failEvents--
+			h.failedEvents++
+			status = http.StatusInternalServerError
+		}
 		if status == 0 || status == http.StatusOK {
 			doc.Event["host"] = doc.Host
 			doc.Event["_at"] = time.Now().UnixNano() // when the hub got it (tests compare it with other things)
@@ -376,3 +384,15 @@ func (c *pairedConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 func (c *pairedConn) SetWriteDeadline(t time.Time) error { return nil }
+
+func (h *fakeHub) failNextEvents(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failEvents = n
+}
+
+func (h *fakeHub) failedEventCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.failedEvents
+}

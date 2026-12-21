@@ -729,8 +729,10 @@ func (t *textTail) text() string {
 	return strings.ToValidUTF8(string(t.buf), "?")
 }
 
-// reboot is the one action with its own order: the lock first, then the audit line, the answer and the witness events,
-// and only then the command, with the lock still held (a configuration run must not start while the host goes down).
+// reboot is the one action with its own order: the lock first, then the audit line, the answer and the witness events
+// (the end event, and any earlier one still on its way, such as this session's start: up to 5 seconds for all of them,
+// their retries hurried), and only then the command, with the lock still held (a configuration run must not start while
+// the host goes down).
 // Nothing in it waits for the peer: a write that does not go through is dropped after the write time.
 //
 // Once done has been sent nothing more is sent to the peer for this id: the text the command prints goes to the agent's
