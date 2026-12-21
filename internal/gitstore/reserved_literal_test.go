@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,18 +32,22 @@ func TestCommitTakesFileNamesLiterally(t *testing.T) {
 	sh(t, dir, "add", "infra/x.yml")
 	sh(t, dir, "commit", "-m", "infra")
 	write("infra/x.yml", "a: 2\n") // dirty, tracked
-	write("star/*.yml", "k: 1\n")
 	write("star/other.yml", "k: 2\n")
 	r := &Repo{Dir: dir}
 	who := Identity{"A", "a@x"}
-	if _, err := r.Commit(ctx, []string{"star/*.yml"}, "m", who, who); err != nil {
-		t.Fatal(err)
-	}
-	if files := sh(t, dir, "show", "--name-only", "--format=", "HEAD"); files != "star/*.yml" {
-		t.Fatalf("the commit has %q", files)
-	}
-	if st := sh(t, dir, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(st, "infra/x.yml") || !strings.Contains(st, "star/other.yml") {
-		t.Fatalf("the others were swept in: %q", st)
+	if runtime.GOOS == "windows" {
+		t.Log("SKIPPED on Windows: a file cannot be called *.yml there, so only the names that must commit nothing are checked")
+	} else {
+		write("star/*.yml", "k: 1\n")
+		if _, err := r.Commit(ctx, []string{"star/*.yml"}, "m", who, who); err != nil {
+			t.Fatal(err)
+		}
+		if files := sh(t, dir, "show", "--name-only", "--format=", "HEAD"); files != "star/*.yml" {
+			t.Fatalf("the commit has %q", files)
+		}
+		if st := sh(t, dir, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(st, "infra/x.yml") || !strings.Contains(st, "star/other.yml") {
+			t.Fatalf("the others were swept in: %q", st)
+		}
 	}
 	// a pathspec magic prefix names no file
 	for _, name := range []string{":(top)infra/x.yml", ":/infra/x.yml", "star/o*.yml"} {
