@@ -77,6 +77,10 @@ func newWEnv(t *testing.T, mut func(o *api.Options, io *api.InfraOptions), admin
 type wExtra struct {
 	seed map[string]string
 	sops ansiblerepo.Sopser
+	// dir is the ledger directory the console serves (a copy of the example when empty), and local
+	// the local accounts that exist (none when nil)
+	dir   string
+	local auth.LocalAccounts
 }
 
 func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOptions), admins ...string) *wEnv {
@@ -155,7 +159,7 @@ func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOpti
 		t.Fatal(err)
 	}
 	e.fixture = newFixture(t, func(o *api.Options) {
-		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config})
+		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config, Local: x.local, Degraded: func() bool { return o.Store.ConfigProblem() != "" }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +171,7 @@ func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOpti
 			mut(o, io)
 		}
 		o.Infra = io
-	}, "")
+	}, x.dir)
 	return e
 }
 

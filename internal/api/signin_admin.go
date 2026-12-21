@@ -85,6 +85,10 @@ type SignInBackend interface {
 	ApplySecrets(u SecretUpdate, actor audit.Event) error
 	// Pins are RACKBOOK_OIDC_ISSUER and RACKBOOK_OIDC_CLIENT_ID ("" when not set).
 	Pins() (issuer, clientID string)
+	// ClaimPins are RACKBOOK_OIDC_IDENTITY_CLAIM ("" when not set) and RACKBOOK_OIDC_ALLOWED_TENANTS (nil when not set).
+	ClaimPins() (identityClaim string, tenants []string)
+	// OIDCRule is the deployment's rule for single sign-on settings (nil: none), as with --infra-dir.
+	OIDCRule() func(config.OIDC) error
 	SSO() SSOStatus
 	// Problems are the settings_problem codes that hold now.
 	Problems() []string
@@ -205,6 +209,8 @@ func (s *server) signinFacts(r *http.Request, cfg *config.Config, typedOIDC stri
 	f.CaptchaSecretSet, f.CaptchaSecretEnv = cs.Has, cs.Env
 	f.OIDCSecretEnv, f.OIDCSecretBound = os.Env, os.Bound
 	f.PinIssuer, f.PinClientID = b.Pins()
+	f.PinIdentityClaim, f.PinTenants = b.ClaimPins()
+	f.OIDCRule = b.OIDCRule()
 	who := s.who(r)
 	f.CaptchaSecretFor = b.CaptchaSecretFor
 	f.TrialPassed = func(oc config.OIDC) bool { return b.TrialPassed(oc, typedOIDC, who) }
@@ -265,7 +271,14 @@ func (s *server) signinView(r *http.Request) map[string]any {
 		st := b.SSO()
 		sso = map[string]any{"configured": st.Configured, "active": st.Active, "problem": st.Problem, "source": st.Source}
 		pi, pc := b.Pins()
-		pins = map[string]any{"pinned": pi != "" || pc != "", "issuer": pi != "", "clientId": pc != ""}
+		pclaim, ptenants := b.ClaimPins()
+		pins = map[string]any{"pinned": pi != "" || pc != "", "issuer": pi != "", "clientId": pc != "", "identityClaim": pclaim != "", "allowedTenants": ptenants != nil}
+		if pclaim != "" {
+			pins["identityClaimValue"] = pclaim
+		}
+		if ptenants != nil {
+			pins["allowedTenantsValue"] = ptenants
+		}
 		if pi != "" {
 			pins["issuerValue"] = pi
 		}
@@ -626,8 +639,10 @@ func (s *server) signinTrialStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cur = cur.Normalized()
-	if pi, pc := b.Pins(); (pi != "" && cur.OIDC.Issuer != pi) || (pc != "" && cur.OIDC.ClientID != pc) {
-		writeError(w, http.StatusUnprocessableEntity, signinedit.CodePinned, "the issuer and the client id are pinned by the deployment")
+	pclaim, ptenants := b.ClaimPins()
+	if pi, pc := b.Pins(); (pi != "" && cur.OIDC.Issuer != pi) || (pc != "" && cur.OIDC.ClientID != pc) ||
+		(pclaim != "" && cur.OIDCConfig().EffectiveIdentityClaim() != pclaim) || (ptenants != nil && !signinedit.SameTenants(cur.OIDC.AllowedTenants, ptenants)) {
+		writeError(w, http.StatusUnprocessableEntity, signinedit.CodePinned, "the issuer, the client id, the identity claim and the allowed tenants are pinned by the deployment where it sets them")
 		return
 	}
 	for _, fe := range cur.Validate() {

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -34,8 +36,21 @@ func newCheck() *cobra.Command {
 				infraDir = d
 			}
 			cfg, err := loadConfig(cmd)
+			// The admin list and auth.auditors are the infra people wherever infra lives in the data repository: with
+			// --infra-dir, and whenever the repository has an infra/ directory (the ledger's CI checks it without flags).
+			if err == nil && infraDir == "" {
+				if st, serr := os.Stat(filepath.Join(cfg.Dir, "infra")); serr == nil && st.IsDir() {
+					err = cfg.RequireExactInfraLists()
+				}
+			}
 			if err == nil && infraDir != "" {
 				err = cfg.ReserveDirs(infraDir)
+				if err == nil {
+					err = cfg.RequireExactInfraLists()
+				}
+				if err == nil && (cfg.Auth.Roles == nil || len(cfg.Auth.Roles.Admin) == 0) {
+					cfg.Warnings = append(cfg.Warnings, "auth.roles.admin is empty: with --infra-dir nobody is an infra administrator")
+				}
 			}
 			if err != nil {
 				issues = []ledger.Issue{{Rule: ledger.RuleConfig, Message: err.Error()}}
@@ -80,6 +95,6 @@ func newCheck() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("format", "text", "output format: text or json")
-	cmd.Flags().String("infra-dir", "", "the server's --infra-dir (a directory of the data repository): no path of the configuration may name or lead into it")
+	cmd.Flags().String("infra-dir", "", "the server's --infra-dir (a directory of the data repository): no path of the configuration may name or lead into it, and the admin list of auth.roles and auth.auditors (the infra administrators and auditors) may hold exact entries only")
 	return cmd
 }

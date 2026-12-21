@@ -261,6 +261,9 @@ func newEnv(t *testing.T, o options) *env {
 		t.Fatal(err)
 	}
 	e.svc.Bind(authn)
+	if lo.Infra != nil && lo.Infra.OneList {
+		lo.Infra.Bind(authn)
+	}
 	reg := &tokens.Registry{Store: st}
 	// API tokens and OAuth access tokens: the same bearer authentication the server wires
 	res := &mcpauth.Resource{Config: st.Config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: reg, Limiter: &tokens.Limiter{}}

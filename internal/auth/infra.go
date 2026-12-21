@@ -6,8 +6,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/roles"
 )
 
@@ -297,16 +299,109 @@ func (a *InfraAdmins) Len() int {
 	return len(a.ids)
 }
 
-// InfraAccess is the pair of lists, for the parts that look at both: the
-// sign-in event, the account page and the audit trail. Nil lists allow nobody.
+// InfraAccess says who may use /infra. It has two forms.
+//
+// The old one is the pair of lists from --infra-admins and --infra-auditors (Admins, Auditors),
+// pinned to one identity provider: single sign-on sessions only.
+//
+// The one-list form (OneList, the server started with --infra-dir) has no lists of its own: the
+// infra administrators are the admin role of auth.roles and the infra auditors are auth.auditors,
+// read from the live configuration on every request by the Authenticator bound with Bind (so a
+// reload that takes someone out revokes /infra from then on). The people who count are a person's own
+// session: single sign-on, passkey or local account. API tokens, MCP and OAuth grants, MCPHub and
+// Cloudflare Access identities never do.
+//
+// The parts that look at both lists use it: the sign-in event, the account page, the audit trail
+// and the /infra gates. Nil lists allow nobody.
 type InfraAccess struct {
 	Admins, Auditors *InfraAdmins
+	// OneList turns the one-list form on; Admins and Auditors are then not used.
+	OneList bool
+	// Pins, in the one-list form, are what the deployment fixes of the single sign-on provider
+	// (RACKBOOK_OIDC_*): a single sign-on session counts only if it was issued under them, so a
+	// session from a tenant that was taken out of the allowed tenants stops counting at once. Nil
+	// when no single sign-on is configured.
+	Pins *OIDCPins
+
+	roles atomic.Pointer[InfraRoles]
+}
+
+// OIDCPins are the values RACKBOOK_OIDC_ISSUER, RACKBOOK_OIDC_CLIENT_ID, RACKBOOK_OIDC_IDENTITY_CLAIM and
+// RACKBOOK_OIDC_ALLOWED_TENANTS fix, for the check of a session.
+type OIDCPins struct {
+	Issuer, ClientID, IdentityClaim string
+	AllowedTenants                  []string
+}
+
+// admits says a single sign-on session was issued under the pins.
+func (p *OIDCPins) admits(id *Identity) bool {
+	if p == nil {
+		return true
+	}
+	if id.OIDCIssuer != p.Issuer || id.OIDCClient != p.ClientID || id.OIDCClaim != p.IdentityClaim {
+		return false
+	}
+	if len(p.AllowedTenants) == 0 {
+		return true
+	}
+	for _, t := range p.AllowedTenants {
+		if id.OIDCTenant != "" && roles.FoldASCII(t) == roles.FoldASCII(id.OIDCTenant) {
+			return true
+		}
+	}
+	return false
+}
+
+// InfraRoles answers, for the one-list form, how a person is an infra administrator and an infra
+// auditor under the configuration now in force (InfraVia* constants, "" for not). The
+// Authenticator is one.
+type InfraRoles interface {
+	InfraVia(id *Identity) (admin, auditor string)
+	// InfraNoSecondFactor says id is a local account that the lists would admit if it had a second factor.
+	InfraNoSecondFactor(id *Identity) bool
+	// InfraGroupEntries says the admin list or auth.auditors holds a group entry.
+	InfraGroupEntries() bool
+}
+
+// Bind gives a one-list InfraAccess the Authenticator that evaluates people. Until it is bound,
+// nobody is an infra administrator or auditor.
+func (c *InfraAccess) Bind(r InfraRoles) {
+	if c != nil {
+		c.roles.Store(&r)
+	}
+}
+
+func (c *InfraAccess) bound() InfraRoles {
+	if r := c.roles.Load(); r != nil {
+		return *r
+	}
+	return nil
+}
+
+// IsOneList says /infra is open to the admin role and auth.auditors of rackbook.yml.
+func (c *InfraAccess) IsOneList() bool { return c != nil && c.OneList }
+
+// NoSecondFactor says id is a local account in the admin list or auth.auditors that has no second
+// factor, so it is not an infra administrator or auditor at all until it has one (one-list form only).
+func (c *InfraAccess) NoSecondFactor(id *Identity) bool {
+	if c == nil || !c.OneList || id == nil {
+		return false
+	}
+	r := c.bound()
+	return r != nil && r.InfraNoSecondFactor(id)
 }
 
 // Via is how id is an infra administrator and how an infra auditor ("" = not).
 func (c *InfraAccess) Via(id *Identity, now time.Time) (admin, auditor string) {
 	if c == nil {
 		return "", ""
+	}
+	if c.OneList {
+		r := c.bound()
+		if r == nil || id == nil || (id.Method == MethodOIDC && !c.Pins.admits(id)) {
+			return "", ""
+		}
+		return r.InfraVia(id)
 	}
 	return c.Admins.Via(id, now), c.Auditors.Via(id, now)
 }
@@ -315,9 +410,18 @@ func (c *InfraAccess) Via(id *Identity, now time.Time) (admin, auditor string) {
 // "groups", "app_roles" or both joined by a comma, or "" when nothing was lost that
 // mattered. cutGroups and cutRoles say that the list was dropped or cut at the
 // sign-in. It names only a list that a configured, unmatched claim entry needs, so
-// a person who was matched anyway (or who needs no claim) records nothing.
+// a person who was matched anyway (or who needs no claim) records nothing. In the one-list
+// form the claim entries are the group entries of the admin list and auth.auditors.
 func (c *InfraAccess) Overage(id *Identity, now time.Time, cutGroups, cutRoles bool) string {
 	if c == nil || (!cutGroups && !cutRoles) {
+		return ""
+	}
+	if c.OneList {
+		if r := c.bound(); cutGroups && r != nil && r.InfraGroupEntries() {
+			if admin, auditor := c.Via(id, now); admin == "" && auditor == "" {
+				return "groups"
+			}
+		}
 		return ""
 	}
 	var g, r bool
@@ -339,20 +443,8 @@ func (c *InfraAccess) Overage(id *Identity, now time.Time, cutGroups, cutRoles b
 	return ""
 }
 
-// isEntraIssuer recognises the issuer hosts of Microsoft Entra: the public, US government and China
-// clouds, the legacy sts.windows.net, and External ID (ciamlogin.com) and B2C tenants. The host is
-// matched without regard to case and an explicit :443 is ignored; any other port is not Entra.
-func isEntraIssuer(u *url.URL) bool {
-	if p := u.Port(); p != "" && p != "443" {
-		return false
-	}
-	h := strings.ToLower(u.Hostname())
-	switch h {
-	case "login.microsoftonline.com", "login.microsoftonline.us", "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "sts.windows.net":
-		return true
-	}
-	return strings.HasSuffix(h, ".b2clogin.com") || strings.HasSuffix(h, ".ciamlogin.com")
-}
+// isEntraIssuer recognises the issuer hosts of Microsoft Entra (config.IsEntraURL).
+func isEntraIssuer(u *url.URL) bool { return config.IsEntraURL(u) }
 
 // IsEntra says the pinned issuer is recognised as Microsoft Entra.
 func (a *InfraAdmins) IsEntra() bool { return a != nil && a.entra }

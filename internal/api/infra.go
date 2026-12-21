@@ -16,7 +16,10 @@ import (
 // SOPS repository and of the infra hub's status. They are not part of the
 // ledger and never appear on /mcp. Only a person named in --infra-admins or
 // --infra-auditors who signed in through the OIDC login may read them; roles,
-// API tokens and OAuth tokens do not count. An infra auditor reads everything
+// API tokens and OAuth tokens do not count. With --infra-dir the people are the
+// admin role of auth.roles and auth.auditors of rackbook.yml instead (the
+// one-list form, auth.InfraAccess): a person's own session (single sign-on,
+// passkey or local account), never a token or a grant. An infra auditor reads everything
 // an infra administrator reads except the secrets, and changes nothing.
 //
 // Every route here is one of three classes (TestInfraRouteClasses walks them):
@@ -34,7 +37,11 @@ import (
 
 // InfraOptions turns the infra pages on.
 type InfraOptions struct {
-	Repo   *ansiblerepo.Repo
+	Repo *ansiblerepo.Repo
+	// Access, when set, says who may use /infra and replaces Admins and Auditors: the one-list
+	// form of --infra-dir, where the administrators are the admin role of auth.roles and the
+	// auditors are auth.auditors, read from the live configuration.
+	Access *auth.InfraAccess
 	Admins *auth.InfraAdmins
 	// Auditors (--infra-auditors, may be nil) read what Admins read except the
 	// secrets. They are pinned to the same identity provider as Admins and are
@@ -52,6 +59,14 @@ type InfraOptions struct {
 	// RevealStatePath keeps the counts of revealed secrets across restarts
 	// (a file in --state-dir; empty = memory only).
 	RevealStatePath string
+}
+
+// access is who may use /infra: Access, or the pair of lists Admins and Auditors.
+func (o *InfraOptions) access() *auth.InfraAccess {
+	if o.Access != nil {
+		return o.Access
+	}
+	return &auth.InfraAccess{Admins: o.Admins, Auditors: o.Auditors}
 }
 
 func (s *server) infraRoutes(mux *routeMux) {
@@ -80,7 +95,8 @@ func (s *server) infraVia(who *auth.Identity) string {
 	if s.o.Infra == nil {
 		return ""
 	}
-	return s.o.Infra.Admins.Via(who, s.now())
+	admin, _ := s.o.Infra.access().Via(who, s.now())
+	return admin
 }
 
 // recordedVia is the way the gate admitted who when it stamped them, else (a refusal) what
@@ -108,7 +124,21 @@ func stampInfra(who *auth.Identity, via string) *auth.Identity {
 // canInfra reports whether the caller may read the infra pages: an infra
 // administrator or an infra auditor.
 func (s *server) canInfra(r *http.Request) bool {
-	return s.canInfraAdmin(r) || (s.o.Infra != nil && s.o.Infra.Auditors.Via(s.who(r), s.now()) != "")
+	if s.o.Infra == nil {
+		return false
+	}
+	admin, auditor := s.o.Infra.access().Via(s.who(r), s.now())
+	return admin != "" || auditor != ""
+}
+
+// infraForbidden answers a caller who is not admitted to /infra. A local account that the lists name but that has no
+// second factor is told why (fresh_signin_unavailable, reason no_second_factor); everyone else gets forbidden.
+func (s *server) infraForbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	if who := s.who(r); s.o.Infra != nil && s.o.Infra.access().NoSecondFactor(who) {
+		writeJSON(w, http.StatusForbidden, auth.FreshBody(who))
+		return
+	}
+	writeError(w, http.StatusForbidden, "forbidden", msg)
 }
 
 // infraAdmin gates the secrets and every write: infra administrators only.
@@ -122,7 +152,7 @@ func (s *server) infraAdmin(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, bool) {
 	via := s.infraVia(s.who(r))
 	if via == "" {
-		writeError(w, http.StatusForbidden, "forbidden", "this is for the infra administrators who signed in with the console login")
+		s.infraForbidden(w, r, "this is for the infra administrators who signed in with the console login")
 		return "", false
 	}
 	return via, true
@@ -131,7 +161,7 @@ func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, 
 // infraReader gates the read routes: infra administrators and infra auditors.
 func (s *server) infraReader(w http.ResponseWriter, r *http.Request) bool {
 	if !s.canInfra(r) {
-		writeError(w, http.StatusForbidden, "forbidden", "the infra pages are for the infra administrators and auditors who signed in with the console login")
+		s.infraForbidden(w, r, "the infra pages are for the infra administrators and auditors who signed in with the console login")
 		return false
 	}
 	return true

@@ -205,3 +205,36 @@ func TestAccountSaysANamedAuditorRemainsAfterTheClaimLapses(t *testing.T) {
 		t.Fatalf("%v", acc)
 	}
 }
+
+// In the one-list form (--infra-dir) the login events of every method say how the person is an infra administrator or
+// auditor, in the same fields, from the admin list and auth.auditors of rackbook.yml.
+func TestOneListLoginEventsSayHowInfraAdminCame(t *testing.T) {
+	roles := "  roles:\n    admin: [kazuha@kazuha.org]\n    viewer: [\"*@kazuha.org\", \"*@example.com\"]\n  auditors: [guest@example.com]\n"
+	e := newEnv(t, options{passkeys: true, remote: true, roles: roles, infra: func(e *env) *auth.InfraAccess {
+		return &auth.InfraAccess{OneList: true, Pins: &auth.OIDCPins{Issuer: e.idpS.URL, ClientID: clientID, IdentityClaim: "preferred_username", AllowedTenants: []string{tenant}}}
+	}})
+	b := e.browser()
+	b.loginFresh("admin", "")
+	if ev := e.kinds("login")[0]; ev.InfraVia != auth.InfraViaIdentity || ev.InfraAuditorVia != "" {
+		t.Fatalf("single sign-on: %+v", ev)
+	}
+	if acc := account(t, b); acc["infraFrom"] != "identity" {
+		t.Fatalf("account: %v", acc)
+	}
+	dev := e.newDevice()
+	if fin := dev.enrol(b, "MacBook"); fin.StatusCode != 201 {
+		t.Fatalf("enrol: %d %s", fin.StatusCode, fin.Body)
+	}
+	if lr := dev.login(e.browser(), "/"); lr.StatusCode != 200 {
+		t.Fatalf("passkey login: %d %s", lr.StatusCode, lr.Body)
+	}
+	if ev := e.kinds("login")[1]; ev.Method != auth.MethodPasskey || ev.InfraVia != auth.InfraViaIdentity {
+		t.Fatalf("passkey: %+v", ev)
+	}
+	// a viewer who is an auditor
+	e.idp.User = "viewer"
+	e.browser().login("viewer", "")
+	if ev := e.kinds("login")[2]; ev.InfraVia != "" || ev.InfraAuditorVia != auth.InfraViaIdentity {
+		t.Fatalf("auditor: %+v", ev)
+	}
+}
