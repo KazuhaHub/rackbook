@@ -578,3 +578,33 @@ func TestInfraWriteRoutesAreAbsentWithoutInfra(t *testing.T) {
 		}
 	}
 }
+
+func TestInfraEditorsRefuseAHostWithVarsInAnotherForm(t *testing.T) {
+	t.Parallel()
+	for name, rel := range map[string]string{
+		"json":      "inventory/host_vars/alpha.json",
+		"directory": "inventory/host_vars/alpha/x.yml",
+		"bare file": "inventory/host_vars/alpha",
+	} {
+		e := newWEnv(t, nil)
+		head := e.remote(t, "%H")
+		base := e.base(t, "/api/infra/hosts/alpha/vars")
+		e.upstream(t, rel, "infra_ssh_keys: []\n")
+		if err := e.repo.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		after := e.remote(t, "%H")
+		if code, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/vars", nil, me); code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" {
+			t.Errorf("%s GET: %d %v", name, code, body)
+		}
+		if code, body, _ := e.do(t, "POST", "/api/infra/hosts/alpha/vars", map[string]any{"base": base, "content": wAlpha + "x: 1\n"}, me); code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" {
+			t.Errorf("%s vars: %d %v", name, code, body)
+		}
+		if code, body, _ := e.do(t, "POST", "/api/infra/hosts/alpha/features/demo", map[string]any{"base": base, "enabled": true, "settings": map[string]any{"name": "two"}}, me); code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" {
+			t.Errorf("%s feature: %d %v", name, code, body)
+		}
+		if e.remote(t, "%H") != after || head == after {
+			t.Errorf("%s: something was committed", name)
+		}
+	}
+}

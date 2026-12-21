@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -130,6 +131,43 @@ func (m *Mirror) ShowFile(ctx context.Context, rev, path string) ([]byte, error)
 		return nil, err
 	}
 	return []byte(out), nil
+}
+
+// DirEntry is one entry of a directory in a commit: its name and its Git mode
+// (100644 or 100755 a file, 040000 a directory, 120000 a symlink, 160000 a submodule).
+type DirEntry struct{ Name, Mode string }
+
+// ListDir lists what is directly inside dir in rev, a full commit hash (empty
+// when dir is not there). A dir that is there but is not a directory (a symlink
+// or a submodule) is an error, not an empty listing.
+func (m *Mirror) ListDir(ctx context.Context, rev, dir string) ([]DirEntry, error) {
+	if err := safeRelWith(dir, readRelRe); err != nil {
+		return nil, err
+	}
+	if !fullRevRe.MatchString(rev) {
+		return nil, fmt.Errorf("unusable revision %q (a full commit hash is needed)", rev)
+	}
+	// "dir" names the entry itself, "dir/" what is inside it
+	out, err := m.repo().runRaw(ctx, nil, "", "ls-tree", "-z", rev, "--", dir, dir+"/")
+	if err != nil {
+		return nil, err
+	}
+	var ents []DirEntry
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		mode, _, _ := strings.Cut(meta, " ")
+		if name == dir {
+			if mode != "040000" {
+				return nil, fmt.Errorf("%s is not a directory in %s", dir, rev)
+			}
+			continue
+		}
+		ents = append(ents, DirEntry{Name: path.Base(name), Mode: mode})
+	}
+	return ents, nil
 }
 
 // FileChange is one file a commit touched.

@@ -1921,6 +1921,7 @@ const messages = {
           'vars.template': () => 'Templating ({{, {% or {#) is not allowed in host variables edited here.',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}: ansible_* variables (connection, privilege, interpreter) are not edited here.`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}: infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys; only infra_hub_release may be set per host) are set by a PR in group_vars, not edited here.`,
+          'vars.unreadable': () => 'Ansible loads this file, but it cannot be checked here (a symlink or other special file, a subdirectory, or a file over 1 MiB).',
           'inventory.missing': () => 'inventory/hosts.yml does not exist.',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children must be a mapping of groups (or empty).',
@@ -1931,6 +1932,10 @@ const messages = {
   } as Record<string, string>)[p.reason] ?? 'The inventory must be all.children.<group>.hosts.<host>.',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} is in ${p.group} but not in ${p.managed}.`,
           'inventory.no_host_vars': (p: Record<string, string>) => `Managed host ${p.host} has no host_vars file.`,
+          'inventory.bad_host_name': (p: Record<string, string>) => `Host name ${p.host} is not a plain name (letters, digits, . _ -, starting with a letter or digit): ranges, ports and path characters are not supported.`,
+          'inventory.bad_group_name': (p: Record<string, string>) => `Group name ${p.group} is not a plain name (letters, digits, . _ -, not starting with . or -).`,
+          'inventory.host_name_clash': (p: Record<string, string>) => `Hosts ${p.host} and ${p.other} would share one host_vars file.`,
+          'vars.root_dir': (p: Record<string, string>) => `${p.name} next to the playbook is loaded by Ansible for every host and is not checked here; use inventory/${p.name}.`,
           'inventory.no_secrets': (p: Record<string, string>) => `Managed host ${p.host} has no SOPS secrets file.`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} is managed but not in ${p.group}.`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} is in ${p.group} but not managed.`,

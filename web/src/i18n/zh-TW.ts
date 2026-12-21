@@ -1914,6 +1914,7 @@ const messages = {
           'vars.template': () => '這裡編輯的主機變數不允許範本語法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 變數（連線、提權、直譯器）不在這裡編輯。`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_*、infra_console*、infra_hub_* 和 infra_ssh_* 變數（代理、遠端主控台、中心與管理員 SSH 公鑰；只有 infra_hub_release 可按主機設定）透過 PR 在 group_vars 裡設定，不在這裡編輯。`,
+          'vars.unreadable': () => 'Ansible 會載入這個檔案，但這裡無法檢查它（符號連結或其他特殊檔案、子目錄，或超過 1 MiB 的檔案）。',
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children 必須是群組的對映（或留空）。',
@@ -1924,6 +1925,10 @@ const messages = {
   } as Record<string, string>)[p.reason] ?? '清單必須是 all.children.<群組>.hosts.<主機> 的形狀。',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} 在 ${p.group} 裡，但不在 ${p.managed} 裡。`,
           'inventory.no_host_vars': (p: Record<string, string>) => `受管主機 ${p.host} 沒有 host_vars 檔案。`,
+          'inventory.bad_host_name': (p: Record<string, string>) => `主機名稱 ${p.host} 不是一般名稱（字母、數字、. _ -，以字母或數字開頭）：不支援範圍、連接埠和路徑字元。`,
+          'inventory.bad_group_name': (p: Record<string, string>) => `群組名稱 ${p.group} 不是一般名稱（字母、數字、. _ -，不以 . 或 - 開頭）。`,
+          'inventory.host_name_clash': (p: Record<string, string>) => `主機 ${p.host} 與 ${p.other} 會共用同一個 host_vars 檔案。`,
+          'vars.root_dir': (p: Record<string, string>) => `劇本旁邊的 ${p.name} 會被 Ansible 對每台主機載入，這裡不檢查它；請改用 inventory/${p.name}。`,
           'inventory.no_secrets': (p: Record<string, string>) => `受管主機 ${p.host} 沒有 SOPS 金鑰檔案。`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} 是受管主機，但不在 ${p.group} 裡。`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} 在 ${p.group} 裡，但不是受管主機。`,

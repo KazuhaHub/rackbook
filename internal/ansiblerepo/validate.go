@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -361,13 +362,32 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 		return s, err
 	}
 
+	// every file Ansible loads from host_vars or group_vars, whatever its name or
+	// directory form, gets the same checks; one that cannot be read is an error
+	knownHosts, knownGroups := map[string]bool{}, map[string]bool{}
+	if inv != nil {
+		for _, hs := range inv.direct {
+			for _, h := range hs {
+				knownHosts[h.name] = true
+			}
+		}
+		for _, g := range inv.names {
+			knownGroups[g] = true
+		}
+	}
+	out = append(out, nameIssues(t, inv)...)
 	for _, dir := range []string{hostVarsDir, groupVarsDir} {
-		for _, name := range t.List(dir) {
-			if !isYAMLName(name) {
+		known := knownGroups
+		if dir == hostVarsDir {
+			known = knownHosts
+		}
+		for _, vf := range varsFilesIn(t, dir, known) {
+			file := vf.Path
+			b, ok := t.Read(file)
+			if vf.Unchecked || !ok {
+				out = append(out, newIssue("vars.unreadable", SevError, file, "", "Ansible loads this, but it cannot be checked here (a symlink or other special file, a subdirectory, or a file over 1 MiB)"))
 				continue
 			}
-			file := dir + "/" + name
-			b, _ := t.Read(file)
 			root, iss := parseMapFile(file, b)
 			out = append(out, iss...)
 			if root != nil {
@@ -406,6 +426,102 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 		}
 		return a.Code < b.Code
 	})
+	return out
+}
+
+// groupNameRe is what Rackbook accepts as a group name: one that is a plain file
+// name for group_vars (no path separator, no leading dot, no trailing ~).
+var groupNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,252}$`)
+
+// nameIssues refuses what Rackbook cannot map to the files Ansible loads: host and
+// group names that are not plain file names (Ansible expands ranges such as
+// web[01:02], strips a :port, and would follow a / or .. out of host_vars), two
+// hosts whose names make them share a file (a and a.yml), and host_vars or
+// group_vars directories next to the playbook at the repository root, which
+// Ansible loads for every host and group and which are not checked here.
+func nameIssues(t Tree, inv *inventoryGroups) []Issue {
+	var out []Issue
+	if inv != nil {
+		hosts := map[string]bool{}
+		for _, hs := range inv.direct {
+			for _, h := range hs {
+				hosts[h.name] = true
+				if !hostNameRe.MatchString(h.name) {
+					out = append(out, newIssue("inventory.bad_host_name", SevError, inventoryFile, h.path, "host name "+h.name+" is not a plain name (letters, digits, . _ -, starting with a letter or digit): ranges, ports and path characters are not supported", "host", h.name))
+				}
+			}
+		}
+		for h := range hosts {
+			for _, ext := range varsExts[1:] {
+				if hosts[h+ext] {
+					out = append(out, newIssue("inventory.host_name_clash", SevError, inventoryFile, "", h+ext+" and "+h+" would share host_vars/"+h+ext, "host", h+ext, "other", h))
+				}
+			}
+		}
+		for _, g := range inv.names {
+			if !groupNameRe.MatchString(g) {
+				out = append(out, newIssue("inventory.bad_group_name", SevError, inventoryFile, "", "group name "+g+" is not a plain name (letters, digits, . _ -, not starting with . or -)", "group", g))
+			}
+		}
+	}
+	for _, d := range []string{"host_vars", "group_vars"} {
+		if hostVarsKind(t, d) != entryNone {
+			out = append(out, rootVarsIssue(d, d))
+		}
+	}
+	out = append(out, playbookVarsDirs(t)...)
+	return out
+}
+
+func rootVarsIssue(p, name string) Issue {
+	return newIssue("vars.root_dir", SevError, p, "", name+" next to the playbook is loaded by Ansible for every host and is not checked here; use inventory/"+name, "name", name)
+}
+
+// playbookVarsDirs finds a host_vars or group_vars directory next to any .yml or
+// .yaml file outside inventory/ and roles/ at the root (a file that may be a
+// playbook: Ansible loads the vars directories beside the playbook for every
+// host and group). It needs a tree that can list directories.
+func playbookVarsDirs(t Tree) []Issue {
+	ls, ok := t.(treeLister)
+	if !ok {
+		return nil
+	}
+	var out []Issue
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		ents, ok := ls.Entries(dir)
+		if !ok || depth > 16 {
+			return
+		}
+		yml, vars := false, []string{}
+		for _, e := range ents {
+			switch {
+			case e.Kind == entryFile && isYAMLName(e.Name):
+				yml = true
+			case e.Name == "host_vars" || e.Name == "group_vars":
+				vars = append(vars, e.Name)
+			}
+		}
+		if yml {
+			for _, v := range vars {
+				out = append(out, rootVarsIssue(dir+"/"+v, v))
+			}
+		}
+		for _, e := range ents {
+			if e.Kind == entryDir && e.Name != ".git" {
+				walk(dir+"/"+e.Name, depth+1)
+			}
+		}
+	}
+	ents, ok := ls.Entries("")
+	if !ok {
+		return nil
+	}
+	for _, e := range ents {
+		if e.Kind == entryDir && e.Name != ".git" && e.Name != "inventory" && e.Name != "roles" {
+			walk(e.Name, 1)
+		}
+	}
 	return out
 }
 
@@ -511,7 +627,7 @@ func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 			if !hostFileSafe(h) {
 				continue
 			}
-			if _, ok := hostVarsPath(t, h); !ok {
+			if _, ok := hostVarsPath(t, h); !ok && len(hostVarsForms(t, h)) == 0 {
 				out = append(out, newIssue("inventory.no_host_vars", SevError, hostVarsDir+"/"+h+".yml", "", "managed host "+h+" has no host_vars file", "host", h))
 			}
 			if rules.SecretsFile != "" {

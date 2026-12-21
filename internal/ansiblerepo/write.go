@@ -410,7 +410,24 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 }
 
 func exemptFromRewrite(i Issue) bool {
-	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group")
+	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group" ||
+		i.Code == "inventory.bad_host_name" || i.Code == "inventory.bad_group_name" || i.Code == "inventory.host_name_clash")
+}
+
+// hostVarsFileProblem refuses a write to a host's variables file when, in the
+// tree as it is now (after the reset to the branch tip), the host has them in a
+// form the editors do not write: the check made when the editor was opened may
+// have run on an older tree.
+func hostVarsFileProblem(cur Tree, p string) error {
+	dir, name := path.Split(p)
+	if strings.TrimSuffix(dir, "/") != hostVarsDir {
+		return nil
+	}
+	host := strings.TrimSuffix(strings.TrimSuffix(name, ".yml"), ".yaml")
+	if why := hostVarsEditProblem(cur, host, inventoryHostSet(cur)); why != "" {
+		return &EditError{Err: errors.New(why)}
+	}
+	return nil
 }
 
 // planEdit computes the plan of an Edit against the current tree.
@@ -425,6 +442,9 @@ func (r *Repo) planEdit(ctx context.Context, e Edit) (*plan, error) {
 	for _, f := range e.Files {
 		if !editable(f.Path) && !isSecretsPath(f.Path) {
 			return nil, fmt.Errorf("%s is not a file the editors may change", f.Path)
+		}
+		if err := hostVarsFileProblem(cur, f.Path); err != nil {
+			return nil, err
 		}
 		blob, err := r.mirror.BlobID(ctx, "HEAD", f.Path)
 		if err != nil {
@@ -478,6 +498,11 @@ func (r *Repo) planRevert(ctx context.Context, commit string) (*plan, error) {
 		if c.Status != "A" {
 			content, err = r.mirror.ShowFile(ctx, rv.parent, c.Path)
 			if err != nil {
+				return nil, err
+			}
+		}
+		if content != nil { // deleting a file is how a shadowing one goes away
+			if err := hostVarsFileProblem(cur, c.Path); err != nil {
 				return nil, err
 			}
 		}

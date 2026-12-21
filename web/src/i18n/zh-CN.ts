@@ -1916,6 +1916,7 @@ const messages = {
           'vars.template': () => '这里编辑的主机变量不允许模板语法（{{、{% 或 {#）。',
           'vars.ansible_key': (p: Record<string, string>) => `${p.name}：ansible_* 变量（连接、提权、解释器）不在这里编辑。`,
           'vars.infra_key': (p: Record<string, string>) => `${p.name}：infra_agent_*、infra_console*、infra_hub_* 和 infra_ssh_* 变量（代理、远程控制台、中心与管理员 SSH 公钥；只有 infra_hub_release 可按主机设置）通过 PR 在 group_vars 里设置，不在这里编辑。`,
+          'vars.unreadable': () => 'Ansible 会加载这个文件，但这里无法检查它（符号链接或其他特殊文件、子目录，或超过 1 MiB 的文件）。',
           'inventory.missing': () => 'inventory/hosts.yml 不存在。',
           'inventory.shape': (p: Record<string, string>) => ({
             children_not_mapping: 'children 必须是分组的映射（或留空）。',
@@ -1926,6 +1927,10 @@ const messages = {
   } as Record<string, string>)[p.reason] ?? '清单必须是 all.children.<分组>.hosts.<主机> 的形状。',
           'inventory.not_managed': (p: Record<string, string>) => `${p.host} 在 ${p.group} 里，但不在 ${p.managed} 里。`,
           'inventory.no_host_vars': (p: Record<string, string>) => `受管主机 ${p.host} 没有 host_vars 文件。`,
+          'inventory.bad_host_name': (p: Record<string, string>) => `主机名 ${p.host} 不是普通名称（字母、数字、. _ -，以字母或数字开头）：不支持范围、端口和路径字符。`,
+          'inventory.bad_group_name': (p: Record<string, string>) => `组名 ${p.group} 不是普通名称（字母、数字、. _ -，不以 . 或 - 开头）。`,
+          'inventory.host_name_clash': (p: Record<string, string>) => `主机 ${p.host} 与 ${p.other} 会共用同一个 host_vars 文件。`,
+          'vars.root_dir': (p: Record<string, string>) => `剧本旁边的 ${p.name} 会被 Ansible 对每台主机加载，这里不检查它；请改用 inventory/${p.name}。`,
           'inventory.no_secrets': (p: Record<string, string>) => `受管主机 ${p.host} 没有 SOPS 密钥文件。`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} 是受管主机，但不在 ${p.group} 里。`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} 在 ${p.group} 里，但不是受管主机。`,

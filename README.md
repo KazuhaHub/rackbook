@@ -1010,7 +1010,11 @@ if Rackbook is killed or crashes does the audit log have the start and not the e
    that holds this key.
 3. Give each host its `age_public_key` in `inventory/host_vars/<host>.yml`, and make that key a recipient of the host's rule in
    `.sops.yaml`. Rackbook refuses a host whose key is missing, is not in the rule, or is also another host's `age_public_key`
-   (`host_key`).
+   (`host_key`). To check that no other host holds the key, Rackbook reads every host's `host_vars` files, in any form Ansible
+   loads (not group_vars or inline inventory variables). One host whose `host_vars` it cannot read as plain YAML (an Ansible Vault
+   file, a symlink, a subdirectory, a merge key, a repeated key), or one inventory host name it cannot map to a file (a range
+   such as `web[01:02]`, a `:port`), turns the console off for every host until it is fixed; the layout
+   `host_vars/<host>/vault` does this.
 4. Start Rackbook with `--infra-console --infra-console-socket <the hub's console socket> --infra-console-key-file <the key>`.
 
 ### Editing the infra repository
