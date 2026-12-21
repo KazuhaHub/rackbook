@@ -73,6 +73,13 @@ func (f *fakeConsole) Open(ctx context.Context, host string, recipient age.Recip
 	return s, nil
 }
 
+// setSession changes what Open returns, for the requests that come after.
+func (f *fakeConsole) setSession(fn func() *fakeSession) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.session = fn
+}
+
 func (f *fakeConsole) openCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -251,11 +258,27 @@ func kinds(evs []audit.Event) string {
 	return strings.Join(k, ",")
 }
 
-// waitEvents waits until the console events of the log are the given kinds.
+// consoleWait is how long a test waits for something that happens in another goroutine: an audit line, the end of a session, the
+// release of a machine's place. It costs nothing when things work, and the CI runners (macOS above all) are slow and run many of
+// these tests at once.
+const consoleWait = 60 * time.Second
+
+// waitCond polls cond until it holds, and fails the test when it does not within consoleWait. A wait that fell through silently
+// let the rest of a test run against a state it had not reached.
+func waitCond(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(consoleWait); !cond(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// waitKinds waits until the console events of the log are the given kinds.
 func (e *cEnv) waitKinds(t *testing.T, want string) []audit.Event {
 	t.Helper()
 	var evs []audit.Event
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(consoleWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if evs = e.events(t); kinds(evs) == want {
 			return evs
 		}
@@ -274,10 +297,7 @@ func (e *cEnv) waitFinished(t *testing.T, want string) []audit.Event {
 	sessions := append([]*fakeSession(nil), e.fc.sessions...)
 	e.fc.mu.Unlock()
 	for i, s := range sessions {
-		end := time.Now().Add(5 * time.Second)
-		for len(s.endsOf()) != 1 && time.Now().Before(end) {
-			time.Sleep(5 * time.Millisecond)
-		}
+		waitCond(t, fmt.Sprintf("session %d to be ended", i), func() bool { return len(s.endsOf()) >= 1 })
 		if got := s.endsOf(); len(got) != 1 {
 			t.Fatalf("session %d: ends %v, want one", i, got)
 		}
@@ -932,9 +952,28 @@ func TestConsoleStateIsCachedForAFewSeconds(t *testing.T) {
 	}
 }
 
+// gate is a channel that actions wait on, and the one way to let them go: opening it twice does nothing, and a test that fails
+// half way lets its actions go too, so that the server can be shut down.
+func gate(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	ch := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(open)
+	return ch, open
+}
+
+// One session per machine, and the stream says it is alive while the action runs.
+//
+// The order of the audit lines is guaranteed from the moment the first request has reached the hub: its console_started line
+// is durable before anything is dialled, so a request that comes after that is refused after it. Before that moment the order is
+// not guaranteed and is not meant to be: the machine's place is taken (consoleAcquire) before the line is written, so a second
+// request that comes while the first is still reading the host's key from the repository is answered busy, and its
+// console_refused line can come before the console_started line of the first. The test therefore does not send the second
+// request until the stream of the first has begun (the response headers come after the Open of the session).
 func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, open := gate(t)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			<-release
@@ -942,33 +981,26 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 		}}
 	}}
 	e := newCEnv(t, fc, func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions) { c.WaitEvery = 30 * time.Millisecond })
-	type res struct {
-		code int
-		out  map[string]any
-	}
-	first := make(chan res, 1)
-	go func() {
-		code, out, _ := e.run(t, "alpha", runOK, fresh)
-		first <- res{code, out}
-	}()
-	for end := time.Now().Add(5 * time.Second); fc.openCount() == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	br, _, _ := e.openStream(t, "alpha", `{"action":"unit.status","args":{"unit":"nginx.service"}}`)
+	next := func() map[string]any { return readEvent(t, br) }
+	if ev := next(); ev["type"] != "started" {
+		t.Fatalf("%v", ev)
 	}
 	// the machine is taken, and the global count does not matter for another machine
 	if code, body, _ := e.run(t, "alpha", runOK, fresh); code != 409 || body["error"] != "busy" || body["scope"] != "host" {
 		t.Errorf("a second session on the same machine: %d %v", code, body)
 	}
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-	r := <-first
-	evs := parseSSE(t, r.out["_body"].(string))
-	waits := 0
-	for _, ev := range evs {
-		if ev["type"] == "wait" {
+	// the stream keeps telling the browser that the session is alive while the action runs
+	for waits := 0; waits < 2; {
+		if ev := next(); ev["type"] == "wait" {
 			waits++
 		}
 	}
-	if r.code != 200 || waits < 2 || evs[0]["type"] != "started" || evs[len(evs)-1]["type"] != "done" {
-		t.Errorf("%d, %d waits: %v", r.code, waits, evs)
+	open()
+	for ev := next(); ev["type"] != "done"; ev = next() {
+		if ev["type"] != "wait" {
+			t.Errorf("unexpected event %v", ev)
+		}
 	}
 	got := e.waitFinished(t, "console_started,console_refused,console_finished")
 	if got[1].Code != "busy" {
@@ -981,7 +1013,7 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 
 func TestConsoleEightSessionsAtMost(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, open := gate(t)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			<-release
@@ -1004,12 +1036,11 @@ func TestConsoleEightSessionsAtMost(t *testing.T) {
 			e.run(t, fmt.Sprintf("h%d", i), runOK, fresh)
 		}(i)
 	}
-	for end := time.Now().Add(10 * time.Second); fc.openCount() < 8 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-	}
+	waitCond(t, "eight sessions to be open", func() bool { return fc.openCount() >= 8 })
 	if code, body, _ := e.run(t, "h8", runOK, fresh); code != 503 || body["error"] != "too_many" || body["detail"] != nil {
 		t.Errorf("the ninth session: %d %v", code, body)
 	}
-	close(release)
+	open()
 	wg.Wait()
 	refused := 0
 	for _, ev := range e.events(t) {
@@ -1110,7 +1141,7 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 	leave()
 	select {
 	case <-fc.sessions[0].cancelled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(consoleWait):
 		t.Fatal("the action was not cancelled when the browser left")
 	}
 	if got := fc.sessions[0].cancelsOf(); len(got) != 1 || got[0] != 1 {
@@ -1120,24 +1151,21 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 	if fin.Outcome != "failed" {
 		t.Errorf("%+v", fin)
 	}
-	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-	}
+	waitCond(t, "the session to be ended", func() bool { return len(fc.sessions[0].endsOf()) != 0 })
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Errorf("the session was not ended: %v", got)
 	}
 	// the machine's place is free again
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		fc.session = nil
-		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
-			return
-		}
-	}
-	t.Error("the machine stayed taken")
+	fc.setSession(nil)
+	waitCond(t, "the machine's place to be let go", func() bool {
+		code, _, _ := e.run(t, "alpha", runOK, fresh)
+		return code == 200
+	})
 }
 
 func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, open := gate(t)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
@@ -1150,6 +1178,8 @@ func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 	readEvent(t, br)
 	readEvent(t, br)
 	leave()
+	// Nothing must happen now, so there is nothing to wait for: the pause gives a cancel that the server would wrongly send time
+	// to arrive. A slow runner makes the pause less useful, never the test fail.
 	time.Sleep(300 * time.Millisecond)
 	if got := fc.sessions[0].cancelsOf(); len(got) != 0 {
 		t.Errorf("an action that cannot be cancelled was cancelled: %v", got)
@@ -1163,7 +1193,7 @@ func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 			t.Errorf("finished too early: %+v", ev)
 		}
 	}
-	close(release)
+	open()
 	got := e.waitFinished(t, "console_started,console_refused,console_finished")
 	if fin := got[2]; fin.Outcome != "ok" || fin.Action != "apt.upgrade" || detail(fin, "ref:") != fmt.Sprintf("rb-%d", got[0].Seq) {
 		t.Errorf("%+v", fin)
@@ -1193,9 +1223,7 @@ func TestConsoleSlowBrowserNeverHoldsTheSessionBack(t *testing.T) {
 		t.Fatalf("%v", ev)
 	}
 	// The browser reads nothing now. The session still ends: the audit line is written and the machine is let go.
-	e.waitFinished(t, "console_started,console_finished")
-	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-	}
+	e.waitFinished(t, "console_started,console_finished") // and every session ended once
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Fatalf("the session was not ended while the browser stalled: %v", got)
 	}
@@ -1241,7 +1269,7 @@ func TestConsoleASessionThatPanicsIsAnnouncedAndLetGo(t *testing.T) {
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Errorf("ends %v", got)
 	}
-	fc.session = nil
+	fc.setSession(nil)
 	if code, _, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
 		t.Errorf("the machine stayed taken: %d", code)
 	}
@@ -1266,9 +1294,11 @@ func browserGoneBeforeTheRun(t *testing.T, body string) {
 	leave := make(chan context.CancelFunc, 1)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{hubHook: func() {
-			// called when the stream begins: the browser leaves, and the server is given time to notice
+			// Called when the stream begins: the browser leaves, and the server is given time to notice that the connection is
+			// closed. Nothing in the test can see when it has; a pause that is too short makes the server send the run
+			// (it did not know), so it is long. It costs this much time on every run and cannot make the test fail.
 			(<-leave)()
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(5 * time.Second)
 		}}
 	}}
 	e := newCEnv(t, fc, nil)
@@ -1291,20 +1321,14 @@ func browserGoneBeforeTheRun(t *testing.T, body string) {
 	if len(s.ran) != 0 || len(s.cancelsOf()) != 0 {
 		t.Errorf("the run was sent: ran %v, cancels %v", s.ran, s.cancelsOf())
 	}
-	for end := time.Now().Add(5 * time.Second); len(s.endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-	}
-	if len(s.endsOf()) != 1 {
+	if len(s.endsOf()) != 1 { // waitFinished waited for the end
 		t.Errorf("ends %v", s.endsOf())
 	}
-	fc.session = nil
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the machine stayed taken")
-		}
-	}
+	fc.setSession(nil)
+	waitCond(t, "the machine's place to be let go", func() bool {
+		code, _, _ := e.run(t, "alpha", runOK, fresh)
+		return code == 200
+	})
 }
 
 func TestConsoleTheMachineIsFreeAsSoonAsTheStreamEnds(t *testing.T) {
@@ -1548,7 +1572,7 @@ func TestConsoleShutdownCancelsWhatCanBeCancelled(t *testing.T) {
 	br, _, _ := e.openStream(t, "alpha", `{"action":"journal.tail","args":{"lines":5}}`)
 	readEvent(t, br)
 	readEvent(t, br)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), consoleWait)
 	defer cancel()
 	e.console.Shutdown(ctx)
 	if ctx.Err() != nil {
@@ -1562,7 +1586,7 @@ func TestConsoleShutdownCancelsWhatCanBeCancelled(t *testing.T) {
 
 func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, open := gate(t)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
@@ -1585,13 +1609,25 @@ func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 		t.Errorf("%+v", fin)
 	}
 	// the run ends later: it must not write a second line, nor end the session twice
-	close(release)
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
-			break
+	open()
+	waitCond(t, "the machine's place to be let go", func() bool {
+		code, _, _ := e.run(t, "alpha", runOK, fresh)
+		return code == 200
+	})
+	// A request that comes before the run has let the place go is refused as busy, and that line is in the log too: only the
+	// lines of the sessions are compared.
+	sessionLines := func() string {
+		var out []string
+		for _, ev := range e.events(t) {
+			if ev.Event != "console_refused" {
+				out = append(out, ev.Event)
+			}
 		}
+		return strings.Join(out, ",")
 	}
-	if got := kinds(e.events(t)); !strings.HasPrefix(got, "console_started,console_finished,console_started,console_finished") || strings.Count(got, "console_finished") != 2 {
+	const want = "console_started,console_finished,console_started,console_finished"
+	waitCond(t, "the second session's console_finished line", func() bool { return strings.Count(sessionLines(), "console_finished") >= 2 })
+	if got := sessionLines(); got != want {
 		t.Errorf("%s", got)
 	}
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
@@ -1601,7 +1637,7 @@ func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 
 func TestConsoleShutdownWaitsForAnActionThatFinishes(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
+	release, open := gate(t)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
@@ -1613,8 +1649,8 @@ func TestConsoleShutdownWaitsForAnActionThatFinishes(t *testing.T) {
 	br, _, _ := e.openStream(t, "alpha", `{"action":"apt.upgrade","confirm":true}`)
 	readEvent(t, br)
 	readEvent(t, br)
-	time.AfterFunc(200*time.Millisecond, func() { close(release) })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	time.AfterFunc(200*time.Millisecond, open)
+	ctx, cancel := context.WithTimeout(context.Background(), consoleWait)
 	defer cancel()
 	e.console.Shutdown(ctx)
 	if ctx.Err() != nil {
@@ -1648,15 +1684,11 @@ func TestConsoleAPanicWhileEndingTheSessionDoesNotKeepTheMachine(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 	e.waitFinished(t, "console_started,console_finished")
-	fc.session = nil
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the machine stayed taken")
-		}
-	}
+	fc.setSession(nil)
+	waitCond(t, "the machine's place to be let go", func() bool {
+		code, _, _ := e.run(t, "alpha", runOK, fresh)
+		return code == 200
+	})
 }
 
 func TestConsoleAPanicBeforeTheRunStartsLetsTheMachineGo(t *testing.T) {
@@ -1678,13 +1710,9 @@ func TestConsoleAPanicBeforeTheRunStartsLetsTheMachineGo(t *testing.T) {
 	if fin.Outcome != "internal" {
 		t.Errorf("%+v", fin)
 	}
-	fc.session = nil
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("the machine stayed taken")
-		}
-	}
+	fc.setSession(nil)
+	waitCond(t, "the machine's place to be let go", func() bool {
+		code, _, _ := e.run(t, "alpha", runOK, fresh)
+		return code == 200
+	})
 }

@@ -23,8 +23,10 @@ func fastTiming() timing {
 		errMin: 100 * time.Millisecond, errMax: 400 * time.Millisecond,
 		failMin: 150 * time.Millisecond, failMax: 600 * time.Millisecond,
 		noConsoleFor: 5 * time.Second, faultWait: 200 * time.Millisecond,
-		handshake: 5 * time.Second, authWait: 2 * time.Second, settings: 100 * time.Millisecond,
-		witness: 5 * time.Second, witnessRetry: 100 * time.Millisecond, watchdog: 5 * time.Second,
+		// The waits that guard a step of a slow runner are long (they cost nothing when it is not slow); the pauses between two
+		// passes are short, because the tests need many of them.
+		handshake: 15 * time.Second, authWait: 10 * time.Second, settings: 100 * time.Millisecond,
+		witness: 15 * time.Second, witnessRetry: 100 * time.Millisecond, watchdog: 15 * time.Second,
 	}
 }
 
@@ -96,7 +98,7 @@ func (e *runEnv) stop() {
 	e.cancel()
 	select {
 	case <-e.done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(30 * time.Second):
 		e.t.Error("the console did not stop")
 	}
 }
@@ -115,7 +117,7 @@ func (e *runEnv) nextSession(streams <-chan *pairedStream) (*rbSide, *pairedStre
 			e.t.Fatalf("handshake: %v", err)
 		}
 		return side, ps
-	case <-time.After(15 * time.Second):
+	case <-time.After(60 * time.Second):
 		e.t.Fatal("the agent did not attach")
 		return nil, nil
 	}
@@ -125,7 +127,10 @@ func TestRunWithoutConsoleJSONNeverCallsAHub(t *testing.T) {
 	logs := logCapture(t, slog.LevelDebug)
 	e := newRunEnv(t, false)
 	e.start()
-	time.Sleep(700 * time.Millisecond)
+	// The loop has run once when it has said why it is off; then it is given time to do the wrong thing (several passes: the
+	// pause between two is 100 ms). A slow runner makes that time less useful, never the test fail.
+	waitFor(t, 30*time.Second, "the console to say that it is off", func() bool { return strings.Contains(logs.text(), "console.json is missing") })
+	time.Sleep(500 * time.Millisecond)
 	e.stop()
 	if rs := e.hub.requestList(); len(rs) != 0 {
 		t.Errorf("%d requests: %v", len(rs), rs)
@@ -147,7 +152,9 @@ func TestRunWithoutConsoleJSONLogsNothingAtInfo(t *testing.T) {
 	e := newRunEnv(t, false)
 	os.WriteFile(e.se.off, nil, 0o644) // a switch without a console.json is a host without a console
 	e.start()
-	time.Sleep(400 * time.Millisecond)
+	// Nothing is logged, so there is nothing to wait for: the pause lets several passes (100 ms apart) run. A slow runner makes
+	// it less useful, never the test fail.
+	time.Sleep(500 * time.Millisecond)
 	e.stop()
 	if txt := logs.text(); txt != "" {
 		t.Errorf("log output: %q", txt)
@@ -163,12 +170,14 @@ func TestRunInvalidSettingsAreLoggedOncePerReason(t *testing.T) {
 	os.WriteFile(e.se.path, []byte(`{"apiVersion":"v1"}`), 0o644)
 	os.Chmod(e.se.path, 0o644)
 	e.start()
-	time.Sleep(600 * time.Millisecond)
+	waitFor(t, 30*time.Second, "the first warning", func() bool { return strings.Count(logs.text(), "console is off") >= 1 })
+	time.Sleep(500 * time.Millisecond) // several passes: the same reason is not logged again
 	if n := strings.Count(logs.text(), "console is off"); n != 1 {
 		t.Errorf("%d warnings: %s", n, logs.text())
 	}
 	os.WriteFile(e.se.path, []byte(`{"apiVersion":"v2"}`), 0o644) // another reason: logged again
-	time.Sleep(600 * time.Millisecond)
+	waitFor(t, 30*time.Second, "the second warning", func() bool { return strings.Count(logs.text(), "console is off") >= 2 })
+	time.Sleep(500 * time.Millisecond)
 	e.stop()
 	if n := strings.Count(logs.text(), "console is off"); n != 2 {
 		t.Errorf("%d warnings: %s", n, logs.text())
@@ -193,7 +202,7 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	if r := s.doAction(2, ActionJournalTail, map[string]any{"lines": 3}); r.Done["ok"] != true {
 		t.Errorf("%+v", r)
 	}
-	s.send(map[string]any{"type": "end", "reason": "done"})
+	s.sendEnd("done")
 	s.expectEOF()
 	ps.close()
 
@@ -212,7 +221,7 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	// The agent listens again after the session.
 	s2, ps2 := e.nextSession(streams)
 	s2.open(testHost, "bob@example.org", "ref-2")
-	s2.send(map[string]any{"type": "end"})
+	s2.sendEnd("")
 	s2.expectEOF()
 	ps2.close()
 	if l := e.audit.events(t, "start"); len(l) != 2 || l[1]["who"] != "bob@example.org" {
@@ -238,23 +247,27 @@ func gaps(ts []attachInfo) []time.Duration {
 	return out
 }
 
+// The backoff tests measure the time between two attaches at the hub, which is the wait plus the round trips of the challenge and
+// the attach. The waits are chosen so that a step of the backoff (a doubling) is far larger than what a slow runner adds to a
+// gap, and the bounds leave room for that: the test shows that the wait grows and stops growing, not how fast the machine is.
 func TestRunBacksOffAfterErrors(t *testing.T) {
 	e := newRunEnv(t, true)
+	e.tune.timing.errMin, e.tune.timing.errMax = 300*time.Millisecond, 1200*time.Millisecond // waits of 300, 600, 1200, 1200 ms
 	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { errJSON(w, http.StatusInternalServerError, "internal") })
 	logCapture(t, slog.LevelError)
 	e.start()
-	waitFor(t, 15*time.Second, "five attaches", func() bool { return e.attachCount() >= 5 })
+	waitFor(t, 60*time.Second, "five attaches", func() bool { return e.attachCount() >= 5 })
 	e.stop()
 	gs := gaps(e.hub.attachList())
 	if gs[1] <= gs[0] {
 		t.Errorf("the second wait (%v) is not longer than the first (%v)", gs[1], gs[0])
 	}
 	for _, g := range gs {
-		if g < 80*time.Millisecond || g > 1500*time.Millisecond {
+		if g < 250*time.Millisecond || g > 1320*time.Millisecond+10*time.Second {
 			t.Errorf("gap %v out of range: %v", g, gs)
 		}
 	}
-	if gs[len(gs)-1] < 300*time.Millisecond {
+	if gs[len(gs)-1] < 1000*time.Millisecond {
 		t.Errorf("the backoff did not grow to its maximum: %v", gs)
 	}
 }
@@ -264,8 +277,11 @@ func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
 	e.hub.setNoConsole(true)
 	logs := logCapture(t, slog.LevelInfo)
 	e.start()
-	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
-	time.Sleep(800 * time.Millisecond) // many offWaits
+	waitFor(t, 30*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
+	waitFor(t, 30*time.Second, "the console to leave the hub alone", func() bool { return strings.Contains(logs.text(), "no console endpoints") })
+	// The hub is left alone for noConsoleFor (5 s here); the pause lets many passes (100 ms apart) go by. A slow runner makes it
+	// less useful, never the test fail.
+	time.Sleep(800 * time.Millisecond)
 	if n := e.hub.countRequests("/v1/console/attach/"); n != 1 {
 		t.Errorf("%d attaches", n)
 	}
@@ -280,12 +296,13 @@ func TestRunSuspensionEnds(t *testing.T) {
 	e.tune.timing.noConsoleFor = 400 * time.Millisecond
 	e.hub.setNoConsole(true)
 	e.start()
-	waitFor(t, 10*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
-	waitFor(t, 10*time.Second, "the second attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 2 })
+	waitFor(t, 30*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
+	waitFor(t, 30*time.Second, "the second attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 2 })
 }
 
 func TestRunFailedSessionsBackOff(t *testing.T) {
 	e := newRunEnv(t, true)
+	e.tune.timing.failMin, e.tune.timing.failMax = 400*time.Millisecond, 1600*time.Millisecond // waits of 400, 800, 1600 ms
 	streams := e.hub.pairWith(strings.Repeat("ab", 16))
 	logCapture(t, slog.LevelError)
 	e.start()
@@ -304,7 +321,7 @@ func TestRunFailedSessionsBackOff(t *testing.T) {
 			}
 		}
 	}()
-	waitFor(t, 20*time.Second, "four pairings", func() bool { return e.attachCount() >= 4 })
+	waitFor(t, 60*time.Second, "four pairings", func() bool { return e.attachCount() >= 4 })
 	e.stop()
 	gs := gaps(e.hub.attachList())
 	if gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
@@ -319,7 +336,7 @@ func TestRunFailedSessionsBackOff(t *testing.T) {
 	if n := len(e.audit.events(t, "refused")); n < 3 {
 		t.Errorf("%d refused lines", n)
 	}
-	waitFor(t, 10*time.Second, "refused events", func() bool {
+	waitFor(t, 30*time.Second, "refused events", func() bool {
 		n := 0
 		for _, k := range e.hub.eventKinds() {
 			if k == "refused" {
@@ -355,7 +372,9 @@ func TestRunStopsListeningAfterAReboot(t *testing.T) {
 func TestRunListensAgainWhenTheHostDoesNotGoDown(t *testing.T) {
 	logCapture(t, slog.LevelError)
 	e := newRunEnv(t, true)
-	e.tune.timing.rebootHold = 1500 * time.Millisecond
+	// The hold is long enough for the test to look at the agent while it is still on: the checks below start when the reboot is
+	// done, and a runner that is slow for a second must not let the hold end before them.
+	e.tune.timing.rebootHold = 4 * time.Second
 	streams := e.hub.pairWith(strings.Repeat("ce", 16))
 	e.start()
 	s, ps := e.nextSession(streams)
@@ -372,7 +391,7 @@ func TestRunListensAgainWhenTheHostDoesNotGoDown(t *testing.T) {
 	if m := e.attachCount(); m != n {
 		t.Errorf("the agent attached again during the hold: %d -> %d", n, m)
 	}
-	waitFor(t, 20*time.Second, "the agent to listen again", func() bool { return e.attachCount() > n })
+	waitFor(t, 60*time.Second, "the agent to listen again", func() bool { return e.attachCount() > n })
 	// And the lock is free again for a configuration run.
 	l, err := agent.LockFile(context.Background(), e.opts.InfraLock, 0)
 	if err != nil {
@@ -385,17 +404,17 @@ func TestRunListensAgainWhenTheHostDoesNotGoDown(t *testing.T) {
 func TestRunBacksOffAfterAnEarlyNoContent(t *testing.T) {
 	logCapture(t, slog.LevelError)
 	e := newRunEnv(t, true)
-	e.tune.timing.shortHold = 5 * time.Second // the fake hub answers 204 at once
-	e.tune.timing.shortMin, e.tune.timing.shortMax = 200*time.Millisecond, 800*time.Millisecond
+	e.tune.timing.shortHold = 5 * time.Second                                                    // the fake hub answers 204 at once
+	e.tune.timing.shortMin, e.tune.timing.shortMax = 400*time.Millisecond, 1600*time.Millisecond // waits of 400, 800, 1600 ms
 	e.start()
-	waitFor(t, 20*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
+	waitFor(t, 60*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
 	e.stop()
 	gs := gaps(e.hub.attachList())
-	if gs[0] < 150*time.Millisecond || gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
+	if gs[0] < 350*time.Millisecond || gs[1] <= gs[0] || gs[2] <= gs[1]*9/10 {
 		t.Errorf("the waits do not grow: %v", gs)
 	}
 	for _, g := range gs {
-		if g > 1500*time.Millisecond {
+		if g > 1760*time.Millisecond+10*time.Second {
 			t.Errorf("a wait of %v is above the maximum: %v", g, gs)
 		}
 	}
@@ -405,7 +424,7 @@ func TestRunBacksOffAfterAnEarlyNoContent(t *testing.T) {
 func TestRunNormalHoldIsNotBackedOff(t *testing.T) {
 	e := newRunEnv(t, true)
 	e.tune.timing.shortHold = 200 * time.Millisecond
-	e.tune.timing.shortMin, e.tune.timing.shortMax = 2*time.Second, 4*time.Second
+	e.tune.timing.shortMin, e.tune.timing.shortMax = 10*time.Second, 20*time.Second // what a backoff would wait: far above the bound below
 	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(300 * time.Millisecond): // the hub's hold
@@ -414,10 +433,10 @@ func TestRunNormalHoldIsNotBackedOff(t *testing.T) {
 		}
 	})
 	e.start()
-	waitFor(t, 20*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
+	waitFor(t, 60*time.Second, "four attaches", func() bool { return e.attachCount() >= 4 })
 	e.stop()
 	for _, g := range gaps(e.hub.attachList()) {
-		if g > 1500*time.Millisecond {
+		if g > 5*time.Second {
 			t.Errorf("a wait of %v after a normal hold", g)
 		}
 	}
@@ -446,7 +465,7 @@ func TestRunPanicIsRecoveredAndTheLoopGoesOn(t *testing.T) {
 	if r := s2.doAction(1, ActionAptList, nil); r.Done["ok"] != true {
 		t.Errorf("%+v", r.Done)
 	}
-	s2.send(map[string]any{"type": "end"})
+	s2.sendEnd("")
 	s2.expectEOF()
 	ps2.close()
 	if !strings.Contains(logs.text(), "console stopped by a fault") || !strings.Contains(logs.text(), "level=ERROR") {
@@ -455,23 +474,24 @@ func TestRunPanicIsRecoveredAndTheLoopGoesOn(t *testing.T) {
 }
 
 func TestRunReadsTheSettingsAgainBeforeEveryAttach(t *testing.T) {
-	logCapture(t, slog.LevelError)
+	logs := logCapture(t, slog.LevelWarn)
 	e := newRunEnv(t, true)
 	e.start()
-	waitFor(t, 10*time.Second, "an attach", func() bool { return e.attachCount() >= 2 })
-	// The off switch: no more attaches.
+	waitFor(t, 30*time.Second, "an attach", func() bool { return e.attachCount() >= 2 })
+	// The off switch: no more attaches. An attach that was on its way when the file was written still comes; the loop has read
+	// the settings again, and so has none on its way, once it has said that it is off.
 	os.WriteFile(e.se.off, nil, 0o644)
-	time.Sleep(300 * time.Millisecond) // an attach that was on its way
+	waitFor(t, 30*time.Second, "the console to see console.off", func() bool { return strings.Count(logs.text(), "console is off") >= 1 })
 	n := e.attachCount()
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond) // several passes (100 ms apart): none attaches
 	if m := e.attachCount(); m != n {
 		t.Errorf("attached with console.off present: %d -> %d", n, m)
 	}
 	os.Remove(e.se.off)
-	waitFor(t, 10*time.Second, "attaching again", func() bool { return e.attachCount() > n })
-	// A settings file that became invalid.
+	waitFor(t, 30*time.Second, "attaching again", func() bool { return e.attachCount() > n })
+	// A settings file that became invalid: the reason is a new one, and it is logged again.
 	os.WriteFile(e.se.path, []byte("{}"), 0o644)
-	time.Sleep(300 * time.Millisecond)
+	waitFor(t, 30*time.Second, "the console to see the invalid settings", func() bool { return strings.Count(logs.text(), "console is off") >= 2 })
 	n = e.attachCount()
 	time.Sleep(600 * time.Millisecond)
 	if m := e.attachCount(); m != n {
@@ -483,10 +503,10 @@ func TestRunStopsWhileHoldingARequest(t *testing.T) {
 	e := newRunEnv(t, true)
 	e.hub.setAttachFn(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	e.start()
-	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
+	waitFor(t, 30*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
 	start := time.Now()
 	e.stop()
-	if time.Since(start) > 10*time.Second {
+	if time.Since(start) > 15*time.Second {
 		t.Errorf("stopping took %v", time.Since(start))
 	}
 }
@@ -502,7 +522,7 @@ func TestRunStopsAnOpenSession(t *testing.T) {
 	ps.close()
 	select {
 	case <-e.done:
-	case <-time.After(15 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the console did not stop")
 	}
 	if l := e.audit.events(t, "end"); len(l) != 1 || l[0]["reason"] != "agent stopping" {
@@ -523,7 +543,7 @@ func TestRunSettingsChangedWhileTheHubHeldTheRequest(t *testing.T) {
 		pair(w, r)
 	})
 	e.start()
-	waitFor(t, 10*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
+	waitFor(t, 30*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
 	os.WriteFile(e.se.off, nil, 0o644) // switched off while the hub holds the request
 	close(released)
 	select {
@@ -534,11 +554,11 @@ func TestRunSettingsChangedWhileTheHubHeldTheRequest(t *testing.T) {
 		go func() { ps.r.Read(buf); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("the agent kept the stream open")
 		}
 		ps.close()
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("not paired")
 	}
 	if n := len(e.audit.events(t, "start")); n != 0 {

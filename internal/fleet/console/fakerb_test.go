@@ -12,10 +12,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +169,39 @@ func (s *rbSide) sendRaw(b []byte) {
 	}
 }
 
+// peerGone reports whether err is what a write or a read gets when the other end has legitimately gone away: the agent ended
+// the session and closed the stream (an HTTP/2 stream says "client disconnected", a pipe is closed). Nothing else counts.
+func peerGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "client disconnected") || strings.Contains(msg, "stream closed") ||
+		strings.Contains(msg, "broken pipe") || strings.Contains(msg, "connection reset")
+}
+
+// sendEnd writes the end message of a session whose work is done. The agent may have ended the session already (after a fault,
+// the agent's own limits and so on), and a stream that the agent has closed refuses the write: that is not a failure of the
+// test, the end is only a courtesy and what follows (expectEOF) is the proof that the connection ends. Any other error fails it.
+func (s *rbSide) sendEnd(reason string) {
+	s.t.Helper()
+	m := map[string]any{"type": "end"}
+	if reason != "" {
+		m["reason"] = reason
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.tc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if _, err := s.tc.Write(append(b, '\n')); err != nil && !peerGone(err) {
+		s.t.Fatalf("fake rackbook: write: %v", err)
+	}
+}
+
 // writeAsync writes bytes in the background and ignores a failure: for a line that the agent will not read to its end.
 func (s *rbSide) writeAsync(b []byte) {
 	go func() {
@@ -244,14 +280,15 @@ func (s *rbSide) challenge(mode authMode) string {
 }
 
 // authenticate sends the challenge and, for a good one, checks the agent's answer. It returns the agent's answer for
-// any mode that gets one within a short time, and nil when the agent says nothing.
+// any mode that gets one, and nil when the agent says nothing or closes the connection (a refusal). The wait is long: a
+// reader that gave up early would leave the answer in the stream, where the next read finds it.
 func (s *rbSide) authenticate(host string, mode authMode) map[string]any {
 	s.t.Helper()
 	if mode == authNone {
 		return nil
 	}
 	s.send(map[string]any{"type": "auth", "challenge": s.challenge(mode)})
-	line, err := s.recvLine(2 * time.Second)
+	line, err := s.recvLine(10 * time.Second)
 	if err != nil {
 		return nil
 	}
@@ -334,7 +371,9 @@ func (s *rbSide) doAction(id int64, action string, args any) result {
 // session performs the whole opening: authentication, hello and ready.
 func (s *rbSide) open(host, who, ref string) map[string]any {
 	s.t.Helper()
-	s.authenticate(host, authGood)
+	if s.authenticate(host, authGood) == nil {
+		s.t.Fatal("fake rackbook: the agent did not answer the challenge")
+	}
 	s.hello(who, ref)
 	return s.ready()
 }

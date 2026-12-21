@@ -260,7 +260,7 @@ func (h *fakeHub) eventKinds() []string {
 
 func (h *fakeHub) waitEvents(n int) []map[string]any {
 	h.t.Helper()
-	waitFor(h.t, 10*time.Second, "witness events", func() bool { return len(h.eventList()) >= n })
+	waitFor(h.t, 30*time.Second, "witness events", func() bool { return len(h.eventList()) >= n })
 	return h.eventList()
 }
 

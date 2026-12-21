@@ -200,7 +200,7 @@ func TestAttachWatchdogEndsAHoldThatNeverAnswers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no answer") {
 		t.Fatalf("%v", err)
 	}
-	if time.Since(start) > 10*time.Second {
+	if time.Since(start) > 30*time.Second {
 		t.Errorf("took %v", time.Since(start))
 	}
 }
