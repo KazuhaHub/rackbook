@@ -1,0 +1,51 @@
+# The configuration always applies to the machine it runs on
+ansible_connection: local
+
+infra_repo: git@github.com:example/infra.git
+
+# Fixed ports every managed host reserves.
+reserved_ports:
+  - 41641   # Tailscale (UDP)
+  - 45876   # monitoring agent (dials out)
+# The hubs clients try in order (primary first).
+
+hub_https_port: 11883
+hub_endpoints:
+  - {name: web-hostco-ashburn-va-us-dc, address: 100.88.32.1}
+  - {name: db-hostco-denver-co-us-dc, address: 100.88.32.3}
+
+# The pin of the hub identity key shared by all hubs. A list so a key rotation can trust two at once.
+hub_identity_pins:
+  - "sha256//Zm9vYmFyYmF6cXV4ZXhhbXBsZXBpbm9ubHkwMDA="
+
+# The release the agent and the hub install.
+# If a new agent cannot apply anything, run on the host:
+#   ln -sfn /usr/local/lib/agent/<old tag>/agent /usr/local/lib/agent/agent && systemctl restart agent
+infra_hub_release: v1.2.3
+agent_sigstore_repo_id: 1000000001
+agent_sigstore_owner_id: 1000000002
+
+# The agent's join token: base64url of hub URLs and pins, no secret.
+infra_agent_token: "ih1.eyJ2IjoxLCJwaW5zIjpbInNoYTI1Ni8vWm05dlltRnlZbUY2Y1hWNFpYaGhiWEJzWlhCcGJtOXViSGt3TURBPSJdLCJodWJzIjpbImh0dHBzOi8vMTAwLjg4LjMyLjE6MTE4ODMiLCJodHRwczovLzEwMC44OC4zMi4zOjExODgzIl19"
+
+sops_version: "3.0.0"
+sops_sha256:
+  amd64: 0000000000000000000000000000000000000000000000000000000000000001
+  arm64: 0000000000000000000000000000000000000000000000000000000000000002
+
+# The hub the agents ask for pairings.
+infra_console_hub: https://100.88.32.1:11883
+infra_console_rackbook_keys: []
+infra_console_socket: /run/hub-console/console.sock
+infra_console_gid: 588
+# True when the two values above are usable. A $ would let a trailing newline through.
+infra_console_socket_ok: >-
+  {{ infra_console_socket is string
+     and infra_console_socket is match('^/run/hub-console/[A-Za-z0-9_-][A-Za-z0-9._-]*(?!(?s:.))')
+     and (infra_console_socket | length) <= 93 }}
+infra_console_gid_ok: "{{ (infra_console_gid | string) is match('^[1-9][0-9]{0,8}(?!(?s:.))') }}"
+
+infra_console_client: false
+infra_console_min_image: "1.0.0"
+# Per host, optional: {session_seconds: 1800, idle_seconds: 600}.
+infra_console: {}

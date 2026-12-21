@@ -47,15 +47,15 @@ func TestHostAndGroupNamesRackbookCannotMap(t *testing.T) {
 	}
 	// the names of the real fleet, and others that are fine, raise nothing
 	is := Validate(diskTree(t, map[string]string{
-		"inventory/hosts.yml":                               invWith("4c6g-racknerd-sanjose-ca-us-vps", "a.b_c-d", "web.example.com"),
-		h + "4c6g-racknerd-sanjose-ca-us-vps.yml":           "ip: 1\n",
-		h + "a.b_c-d.yml":                                   "ip: 1\n",
-		h + "web.example.com.yml":                           "ip: 1\n",
-		"secrets/4c6g-racknerd-sanjose-ca-us-vps.sops.yaml": "sops: {}\n",
-		"secrets/a.b_c-d.sops.yaml":                         "sops: {}\n",
-		"secrets/web.example.com.sops.yaml":                 "sops: {}\n",
-		h + "a.yml":                                         "-",
-		h + "b.yaml":                                        "-",
+		"inventory/hosts.yml":                           invWith("web-hostco-ashburn-va-us-dc", "a.b_c-d", "web.example.com"),
+		h + "web-hostco-ashburn-va-us-dc.yml":           "ip: 1\n",
+		h + "a.b_c-d.yml":                               "ip: 1\n",
+		h + "web.example.com.yml":                       "ip: 1\n",
+		"secrets/web-hostco-ashburn-va-us-dc.sops.yaml": "sops: {}\n",
+		"secrets/a.b_c-d.sops.yaml":                     "sops: {}\n",
+		"secrets/web.example.com.sops.yaml":             "sops: {}\n",
+		h + "a.yml":                                     "-",
+		h + "b.yaml":                                    "-",
 	}), DefaultRules(), nil)
 	for _, i := range is {
 		if strings.HasPrefix(i.Code, "inventory.bad_") || i.Code == "inventory.host_name_clash" || i.Code == "vars.root_dir" {

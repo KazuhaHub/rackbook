@@ -396,13 +396,25 @@ func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 				out = append(out, indirectionIssues(file, root)...)
 				if dir == hostVarsDir {
 					out = append(out, hostVarsIssues(file, root)...)
+				} else if file == allVarsFile {
+					out = append(out, sshAdminIssues(file, root, managedPredicate(inv))...)
+				} else {
+					out = append(out, sshLocationIssues(file, root)...)
 				}
 				out = append(out, featureIssues(file, root, spec)...)
 			}
 			if len(iss) > 0 {
 				continue
 			}
+			publicKeys := map[string]bool{}
+			if file == allVarsFile && root != nil {
+				publicKeys = sshPublicKeyPaths(root)
+			}
 			for _, f := range scan.ScanYAML(file, b) {
+				// an SSH public key is base64 the entropy heuristic takes for a token; it is not a secret
+				if f.Rule == secretscan.RuleEntropy && publicKeys[f.Path] {
+					continue
+				}
 				sev := SevError
 				if f.Tier == secretscan.TierConfirm {
 					sev = SevConfirm
@@ -759,8 +771,11 @@ func varsIssuesAt(file string, root *yaml.Node, prefix string) []Issue {
 			if strings.HasPrefix(lk, "ansible_") {
 				out = append(out, newIssue("vars.ansible_key", SevError, file, join(prefix, k), "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
 			}
-			if infraKey(lk) {
-				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys) are set by a PR in group_vars, not edited here", "name", k))
+			if strings.HasPrefix(lk, "infra_ssh_") {
+				// the admin SSH keys have their own editor, which is the only place that writes them (group_vars/all.yml)
+				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), k+": infra_ssh_* variables (the admin SSH keys) are set on the SSH admin keys page (/infra/ssh-keys), in inventory/group_vars/all.yml, not edited here", "name", k))
+			} else if infraKey(lk) {
+				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console* and infra_hub_* variables (the agent, the remote console and the hub) are set by a PR in group_vars, not edited here", "name", k))
 			}
 		}
 	}

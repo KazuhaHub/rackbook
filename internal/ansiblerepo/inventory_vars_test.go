@@ -141,7 +141,14 @@ func TestAddingAHostToAGroupWithSwitchVariablesIsRefused(t *testing.T) {
 		// a member that was already there is only a warning
 		if bad {
 			iss = newIssues(Validate(after, DefaultRules(), nil), Validate(after, DefaultRules(), nil))
-			if len(iss) != 2 || len(blocking(iss, false)) != 0 {
+			// (infra_ssh_* in a group_vars file other than all.yml is one more finding, ssh.location)
+			var sw []Issue
+			for _, i := range iss {
+				if i.Code == "inventory.switch_group" {
+					sw = append(sw, i)
+				}
+			}
+			if len(sw) != 2 || len(blocking(iss, false)) != 0 {
 				t.Errorf("%s existing: %+v", name, iss)
 			}
 		}

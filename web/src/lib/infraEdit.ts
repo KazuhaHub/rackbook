@@ -32,6 +32,17 @@ export type SettingSpec = {
 export type FeatureSpec = { name: string; description?: string; type?: string; settings: SettingSpec[] }
 export type Membership = { groups: string[]; hosts: string[]; direct: Record<string, string[]> }
 export type InventoryFile = { base: string; membership: Membership }
+export type SSHAdminKey = { name: string; key: string; options?: string[]; from?: string }
+export type SSHAdminKeyInfo = SSHAdminKey & { type: string; fingerprint: string; comment?: string }
+export type SSHAdminState = {
+  base: string
+  configured: boolean
+  keys: SSHAdminKeyInfo[]
+  hosts: string[]
+  managed: string[]
+  problems: Issue[]
+}
+export type SSHKeyInfo = { key: string; type: string; fingerprint: string; comment?: string }
 export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number; method?: string; signin?: string; reason?: string }
 
 /** How to renew the sign-in, from the write state of the server. */
@@ -64,6 +75,9 @@ export const useFeatureSpecs = (enabled: boolean) =>
   useQuery({ queryKey: ['rb', 'infra', 'features'], queryFn: () => apiFetch<{ features: FeatureSpec[]; invalid: string[] }>('/infra/features'), enabled, ...quiet })
 export const useInfraGroups = (enabled: boolean) =>
   useQuery({ queryKey: ['rb', 'infra', 'groups'], queryFn: () => apiFetch<InventoryFile>('/infra/groups'), enabled, ...quiet })
+
+export const useInfraSSHKeys = (enabled: boolean) =>
+  useQuery({ queryKey: ['rb', 'infra', 'ssh-keys'], queryFn: () => apiFetch<SSHAdminState>('/infra/ssh-keys'), enabled, ...quiet })
 
 /** The English-free text of an issue: the translation of its code, else the server's message. */
 export function issueText(i: Issue): string {

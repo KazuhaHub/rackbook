@@ -33,6 +33,7 @@
 // the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
 // ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
+// MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
 // with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
@@ -866,6 +867,30 @@ export function mockApi(root: string): Plugin {
       const body = await readBody(req)
       const preview = body.preview === true
       if (cname === 'hosts' && rest[1] === 'secrets' && rest[2] === 'reveal') return send(res, 200, { key: body.key, value: 'mock-secret-value' }), true
+      if (cname === 'ssh-keys' && rest[0] === 'inspect') {
+        const line = String(body.key ?? '').trim().split(/\s+/)
+        if (line[0] === 'ssh-rsa') return send(res, 422, { error: 'invalid', message: 'RSA keys are not accepted', issues: [{ code: 'ssh.key_rsa', severity: 'error', message: 'RSA keys are not accepted' }] }), true
+        if (!/^(ssh-ed25519|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/.test(line[0] ?? '') || !line[1]) {
+          return send(res, 422, { error: 'invalid', message: 'not a public key line', issues: [{ code: 'ssh.key_format', severity: 'error', message: 'not a public key line' }] }), true
+        }
+        return send(res, 200, { key: line.join(' '), type: line[0], fingerprint: 'SHA256:' + (line[1] + 'x'.repeat(43)).slice(-43), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }), true
+      }
+      if (cname === 'ssh-keys') {
+        const keys = Array.isArray(body.keys) ? body.keys : []
+        const hostsNow = Array.isArray(body.hosts) ? body.hosts : []
+        const blocked = keys.length === 0
+        const lines = [...keys.map((k: { name: string }) => '+  - name: ' + k.name), ...hostsNow.map((h: string) => '+  - ' + h)]
+        return send(res, 200, {
+          ...(preview || blocked ? {} : { commit: infraHead }),
+          blocked,
+          diffs: [{ path: 'inventory/group_vars/all.yml', status: 'modified', diff: '--- a/inventory/group_vars/all.yml\n+++ b/inventory/group_vars/all.yml\n@@ -1,3 +1,3 @@\n ntp: pool\n-infra_ssh_admin_keys: []\n+infra_ssh_admin_keys:\n' + lines.join('\n') + '\n' }],
+          issues: blocked
+            ? [{ code: 'ssh.empty', severity: 'error', file: 'inventory/group_vars/all.yml', message: 'infra_ssh_admin_keys is empty' }]
+            : hostsNow.length === 0
+              ? [{ code: 'ssh.no_hosts', severity: 'warning', file: 'inventory/group_vars/all.yml', message: 'no host is listed' }]
+              : [],
+        }), true
+      }
       const path = cname === 'groups' ? 'inventory/hosts.yml' : 'inventory/host_vars/alpha-host.yml'
       return send(res, 200, {
         ...(preview ? {} : { commit: infraHead }),
@@ -930,6 +955,19 @@ export function mockApi(root: string): Plugin {
         { name: 'docker_stats', type: 'bool', default: false },
         { name: 'token', type: 'string', secret: true },
       ] }] }), true
+      if (cname === 'ssh-keys') {
+        // MOCK_SSH_KEYS=none: the list does not exist yet; hosts-empty: keys but no host is listed (not enabled anywhere)
+        const mode = process.env.MOCK_SSH_KEYS ?? ''
+        const fp = (s: string) => 'SHA256:' + s.padEnd(43, 'x').slice(0, 43)
+        const keys = mode === 'none' ? [] : [
+          { name: 'alice-laptop', key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock alice@laptop', type: 'ssh-ed25519', fingerprint: fp('3q2+7wMockFingerprintAliceLaptop'), comment: 'alice@laptop' },
+          { name: 'bob-yubikey', key: 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMockMock', type: 'sk-ssh-ed25519@openssh.com', fingerprint: fp('9fKq1pMockFingerprintYubikey'), options: ['verify-required'], from: '100.64.0.0/10' },
+        ]
+        return send(res, 200, {
+          base: mode === 'none' ? '' : 'd'.repeat(40), configured: mode !== 'none', keys,
+          hosts: mode === 'none' || mode === 'hosts-empty' ? [] : ['alpha-host'], managed: ['alpha-host', 'beta-host'], problems: [],
+        }), true
+      }
       if (cname === 'groups') return send(res, 200, { base: 'b'.repeat(40), membership: { groups: ['hub', 'managed'], hosts: ['alpha-host', 'beta-host'], direct: { 'alpha-host': ['hub', 'managed'], 'beta-host': ['managed'] } } }), true
       if (cname === 'hosts' && rest[1] === 'vars') return send(res, 200, { path: 'inventory/host_vars/' + rest[0] + '.yml', exists: true, base: 'a'.repeat(40), hidden: 0, content: 'tailscale_ip: 100.64.0.1\nfeatures: {}\n' }), true
       if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: [

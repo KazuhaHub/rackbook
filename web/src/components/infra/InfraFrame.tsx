@@ -11,6 +11,7 @@ import { useMeta } from '@/providers/meta'
 const tabs = [
   { to: '/infra', end: true, label: () => t.infra.tabs.hosts },
   { to: '/infra/groups', end: false, label: () => t.infra.tabs.groups, write: true },
+  { to: '/infra/ssh-keys', end: false, label: () => t.infra.tabs.sshKeys },
   { to: '/infra/certs', end: false, label: () => t.infra.tabs.certs },
   { to: '/infra/iplists', end: false, label: () => t.infra.tabs.iplists },
   { to: '/infra/commits', end: false, label: () => t.infra.tabs.commits },
