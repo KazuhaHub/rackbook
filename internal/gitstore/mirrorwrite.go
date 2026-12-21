@@ -52,7 +52,7 @@ func validRevOrHead(rev string) error {
 
 // BlobID is the object ID of the file at path in rev ("" when the file does not exist there).
 func (m *Mirror) BlobID(ctx context.Context, rev, path string) (string, error) {
-	if err := safeRel(path); err != nil {
+	if err := safeRelWith(path, readRelRe); err != nil {
 		return "", err
 	}
 	if err := validRevOrHead(rev); err != nil {
@@ -222,8 +222,14 @@ func (m *Mirror) ChangedSince(ctx context.Context, commit string, paths []string
 var relRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@+/-]*$`)
 
 // safeRel accepts only a plain relative path inside the clone.
-func safeRel(p string) error {
-	if !relRe.MatchString(p) || len(p) > 300 {
+func safeRel(p string) error { return safeRelWith(p, relRe) }
+
+// readRelRe is relRe for reading: a segment may also start with a dot (.sops.yaml), as the checks below still refuse ".", ".."
+// and anything starting with ".git".
+var readRelRe = regexp.MustCompile(`^[A-Za-z0-9.][A-Za-z0-9._@+/-]*$`)
+
+func safeRelWith(p string, re *regexp.Regexp) error {
+	if !re.MatchString(p) || len(p) > 300 {
 		return fmt.Errorf("unusable path %q", p)
 	}
 	for _, seg := range strings.Split(p, "/") {

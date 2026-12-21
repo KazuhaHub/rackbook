@@ -327,7 +327,7 @@ func (s *server) infraConsoleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	key, head, err := s.o.Infra.Repo.ConsoleRecipient(host)
+	key, head, err := s.o.Infra.Repo.ConsoleRecipient(r.Context(), host)
 	if err != nil {
 		reason := ""
 		switch {

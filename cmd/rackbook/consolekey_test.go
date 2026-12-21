@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
+
+	"github.com/kazuhahub/rackbook/internal/audit"
 	"github.com/kazuhahub/rackbook/internal/infraconsole"
 )
 
@@ -75,5 +80,40 @@ func TestConsoleKeyPinRefusals(t *testing.T) {
 		if _, err := run(t, "console-key", "pin", "--key-file", open); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 			t.Errorf("a key others can read: %v", err)
 		}
+	}
+}
+
+// Under --read-only the console is switched off for every action, but the flags are still checked and the key still loaded: a
+// wrong key file stops the start, a good one gives the client and a warning.
+func TestInfraConsoleReadOnlyStillLoadsTheKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "console.key")
+	if _, err := infraconsole.CreateKeyFile(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	newFlags := func(args ...string) *pflag.FlagSet {
+		f := pflag.NewFlagSet("t", pflag.ContinueOnError)
+		f.Bool("infra-console", false, "")
+		f.String("infra-console-socket", "", "")
+		f.String("infra-console-key-file", "", "")
+		if err := f.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	auditLog, err := audit.Open(filepath.Join(dir, "audit"), audit.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auditLog.Close()
+	c, err := newInfraConsole(newFlags("--infra-console", "--infra-console-socket", filepath.Join(dir, "c.sock"), "--infra-console-key-file", keyFile), auditLog, true, logger)
+	if err != nil || c == nil || !strings.Contains(logs.String(), "--read-only switches the infra console off") {
+		t.Fatalf("%v %v %s", c, err, logs.String())
+	}
+	if _, err := newInfraConsole(newFlags("--infra-console", "--infra-console-socket", filepath.Join(dir, "c.sock"), "--infra-console-key-file", filepath.Join(dir, "none")), auditLog, true, logger); err == nil {
+		t.Error("a missing key file was accepted under --read-only")
 	}
 }

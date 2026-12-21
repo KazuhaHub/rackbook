@@ -78,6 +78,7 @@ export function createConsoleMock(scenarios: Set<string>, gate?: FreshGate) {
     return {
       state: state(),
       fresh: ok,
+      ...(ok ? {} : { method: 'sso', signin: '/auth/oidc/start?fresh=1&return=/' }),
       ...(ok ? { freshUntil: new Date((alwaysFresh ? Date.now() : freshAt) + FRESH_SECONDS * 1000).toISOString() } : {}),
       ...(ok ? { signedInAt: new Date(alwaysFresh ? Date.now() - 60_000 : freshAt).toISOString() } : {}),
       maxAgeSeconds: FRESH_SECONDS,
@@ -182,7 +183,7 @@ export function createConsoleMock(scenarios: Set<string>, gate?: FreshGate) {
       const args = body?.args && typeof body.args === 'object' ? body.args : {}
       if (!fresh()) {
         if (gate?.kind) return json(res, 403, gate.refusal())
-        return json(res, 403, { error: 'fresh_signin_required', message: 'sign in again to use the console', signin: '/auth/oidc/start?fresh=1&return=/', maxAgeSeconds: FRESH_SECONDS })
+        return json(res, 403, { error: 'fresh_signin_required', message: 'sign in again to use the console', method: 'sso', signin: '/auth/oidc/start?fresh=1&return=/', maxAgeSeconds: FRESH_SECONDS })
       }
       if (!CATALOG.includes(action)) return json(res, 400, { error: 'bad_request', message: `unknown action ${action}` })
       const bad = argsError(action, args)

@@ -996,8 +996,9 @@ packages, repairing them and rebooting also ask for a confirmation, and cannot b
 next configuration run does not know about it (a service you restarted by hand may be started again, or a package you upgraded
 may be held back, by what the repository says). Each action is recorded in three places under one reference
 (`rb-<number>`): Rackbook's [audit log](#audit-log) (`console_started` before anything is sent, `console_finished` after), the hub
-and the machine's own journal. If Rackbook cannot write the audit log, the console refuses to run. If Rackbook itself stops
-while an action runs, the audit log has the start and not the end; the machine's journal has the result.
+and the machine's own journal. If Rackbook cannot write the audit log, the console refuses to run. If Rackbook is stopped in an
+orderly way while an action runs, it waits up to 30 seconds and records the end (`lost` when the action is still running then). Only
+if Rackbook is killed or crashes does the audit log have the start and not the end; the machine's journal has the result.
 
 **Setting it up.**
 
