@@ -141,7 +141,19 @@ func isNull(n *yaml.Node) bool { return n == nil || (n.Kind == yaml.ScalarNode &
 type inventoryGroups struct {
 	order []string
 	hosts map[string][]string
+
+	// The nesting, for the checks that follow Ansible's group membership: a host
+	// of a child group is a member of its parents. children maps a group to the
+	// groups listed under its `children:` (top level or defined inline there);
+	// direct maps any group, inline ones included, to the hosts listed directly
+	// in it. hosts and order keep describing the top-level groups only.
+	children map[string][]string
+	direct   map[string][]groupHost
+	names    []string // every group name, top level first, then inline ones
 }
+
+// groupHost is a host listed in a group, with its path in the inventory file.
+type groupHost struct{ name, path string }
 
 func (g *inventoryGroups) has(group string) bool { _, ok := g.hosts[group]; return ok }
 
@@ -167,7 +179,14 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 	if all == nil || all.Kind != yaml.MappingNode {
 		return nil, bad("all", "the top level must be `all:` with `children:` below it")
 	}
-	g := &inventoryGroups{hosts: map[string][]string{}}
+	g := &inventoryGroups{hosts: map[string][]string{}, children: map[string][]string{}, direct: map[string][]groupHost{}}
+	seenName := map[string]bool{}
+	addName := func(n string) {
+		if !seenName[n] {
+			seenName[n] = true
+			g.names = append(g.names, n)
+		}
+	}
 	var out []Issue
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value != "all" {
@@ -186,20 +205,55 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 			return nil
 		}
 		if h.Kind != yaml.MappingNode {
-			out = append(out, bad(p, "hosts must be a mapping of host names")...)
+			out = append(out, bad(p, "hosts must be a mapping of host names", "reason", "hosts_not_mapping")...)
 			return nil
 		}
 		var names []string
 		for j := 0; j+1 < len(h.Content); j += 2 {
 			v := h.Content[j+1]
 			if !isNull(v) && v.Kind != yaml.MappingNode {
-				out = append(out, bad(p+"."+h.Content[j].Value, "a host entry must be empty or a mapping of variables", "host", h.Content[j].Value)...)
+				out = append(out, bad(p+"."+h.Content[j].Value, "a host entry must be empty or a mapping of variables", "host", h.Content[j].Value, "reason", "host_entry")...)
 			}
 			names = append(names, h.Content[j].Value)
 		}
 		return names
 	}
-	checkHosts("all.hosts", mapGet(all, "hosts"))
+	allHosts := checkHosts("all.hosts", mapGet(all, "hosts"))
+	// nested records the children of a group and the hosts of the groups defined
+	// inline there. Like the top level, a children or hosts entry must be a mapping
+	// (or empty): Ansible would read a string as a name, which this does not follow.
+	var nested func(parent string, v *yaml.Node, p string, depth int)
+	nested = func(parent string, v *yaml.Node, p string, depth int) {
+		ch := mapGet(v, "children")
+		if isNull(ch) {
+			return
+		}
+		if ch.Kind != yaml.MappingNode {
+			out = append(out, bad(p+".children", "children must be a mapping of groups", "group", parent, "reason", "children_not_mapping")...)
+			return
+		}
+		if depth >= maxGroupDepth {
+			out = append(out, bad(p+".children", "groups are nested too deeply", "group", parent, "reason", "too_deep")...)
+			return
+		}
+		for i := 0; i+1 < len(ch.Content); i += 2 {
+			name, cv := ch.Content[i].Value, ch.Content[i+1]
+			cp := p + ".children." + name
+			g.children[parent] = append(g.children[parent], name)
+			addName(name)
+			if isNull(cv) {
+				continue
+			}
+			if cv.Kind != yaml.MappingNode {
+				out = append(out, bad(cp, "a group must be a mapping", "group", name, "reason", "group_not_mapping")...)
+				continue
+			}
+			for _, h := range checkHosts(cp+".hosts", mapGet(cv, "hosts")) {
+				g.direct[name] = append(g.direct[name], groupHost{h, cp + ".hosts." + h})
+			}
+			nested(name, cv, cp, depth+1)
+		}
+	}
 	ch := mapGet(all, "children")
 	if ch == nil || (ch.Kind != yaml.MappingNode && !isNull(ch)) {
 		return nil, append(out, bad("all.children", "all.children must be a mapping of groups")...)
@@ -209,6 +263,7 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 		p := "all.children." + name
 		g.order = append(g.order, name)
 		g.hosts[name] = nil
+		addName(name)
 		if isNull(v) {
 			continue
 		}
@@ -220,14 +275,35 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 			switch v.Content[j].Value {
 			case "hosts":
 				g.hosts[name] = checkHosts(p+".hosts", v.Content[j+1])
-			case "children", "vars":
+				for _, h := range g.hosts[name] {
+					g.direct[name] = append(g.direct[name], groupHost{h, p + ".hosts." + h})
+				}
+			case "children":
+				nested(name, v, p, 0)
+			case "vars":
 			default:
 				out = append(out, bad(p+"."+v.Content[j].Value, "unknown key in a group", "group", name, "name", v.Content[j].Value)...)
 			}
 		}
 	}
+	// hosts only in all.hosts are in Ansible's `ungrouped` group
+	grouped := map[string]bool{}
+	for _, hs := range g.direct {
+		for _, h := range hs {
+			grouped[h.name] = true
+		}
+	}
+	for _, h := range allHosts {
+		if !grouped[h] {
+			g.direct["ungrouped"] = append(g.direct["ungrouped"], groupHost{h, "all.hosts." + h})
+			addName("ungrouped")
+		}
+	}
 	return g, out
 }
+
+// maxGroupDepth bounds how deep inline groups may be nested in the inventory.
+const maxGroupDepth = 64
 
 func hostVarsPath(t Tree, host string) (string, bool) {
 	for _, ext := range []string{".yml", ".yaml"} {
@@ -254,7 +330,10 @@ func loadFeature(t Tree, name string) (*FeatureSpec, error) {
 }
 
 // Validate runs every check on the tree and returns all problems it finds,
-// sorted. scan may be nil (the default rules).
+// sorted. scan may be nil (the default rules). The tree must be a treeProber
+// (dirTree, overlay): the group_vars checks need to see entries List leaves out,
+// and refuse a group's hosts when the tree cannot say. commitTree is not one and
+// is only used to read a few files, never to validate.
 func Validate(t Tree, rules Rules, scan *secretscan.Scanner) []Issue {
 	var out []Issue
 	invBytes, ok := t.Read(inventoryFile)
@@ -387,13 +466,30 @@ func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 	var out []Issue
 	// The per-host switch of the remote console is a map in group_vars/all.yml,
 	// never a group: a host must not join a group whose variables switch it on.
-	for _, g := range inv.order {
-		if len(inv.hosts[g]) == 0 || !switchKeyIn(t, g) {
+	// Hosts of a child group are members of its parents and get their group_vars,
+	// so the check follows `children:` down (cycles are cut by the visited set).
+	for _, g := range inv.names {
+		if len(inv.direct[g]) == 0 && len(inv.children[g]) == 0 || !switchKeyIn(t, g) {
 			continue
 		}
-		for _, h := range inv.hosts[g] {
-			out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, "all.children."+g+".hosts."+h,
-				fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", h, g), "host", h, "group", g))
+		seen := map[string]bool{g: true}
+		queue := []string{g}
+		for len(queue) > 0 {
+			d := queue[0]
+			queue = queue[1:]
+			for _, m := range inv.direct[d] {
+				msg := fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", m.name, g)
+				if d != g {
+					msg = fmt.Sprintf("%s is in %s, a child of %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", m.name, d, g)
+				}
+				out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, m.path, msg, "host", m.name, "group", g, "in", d))
+			}
+			for _, c := range inv.children[d] {
+				if !seen[c] {
+					seen[c] = true
+					queue = append(queue, c)
+				}
+			}
 		}
 	}
 	managed := rules.ManagedGroup
@@ -610,33 +706,80 @@ func inventoryVarsIssues(file string, root *yaml.Node) []Issue {
 	return out
 }
 
+// ansibleVarsFileName says whether Ansible's host_group_vars plugin loads a file
+// found inside a group_vars/<group>/ directory: no name starting with a dot, none
+// ending in "~", and an extension that is .yml, .yaml, .json or none at all.
+func ansibleVarsFileName(n string) bool {
+	if n == "" || strings.HasPrefix(n, ".") || strings.HasSuffix(n, "~") {
+		return false
+	}
+	switch path.Ext(n) {
+	case "", ".yml", ".yaml", ".json":
+		return true
+	}
+	return false
+}
+
 // switchKeyIn reports whether a group's own group_vars (a file or a directory
 // of files named after the group) define a top-level infra_console*, infra_agent_* or infra_ssh_* variable.
+// What cannot be read as a plain mapping counts as a switch: a file that does not
+// parse, is not a mapping, is a vault (Ansible may decrypt it), or merges keys with
+// `<<`; and so does a subdirectory or a symlink inside the group's directory, which
+// Ansible loads recursively and this check cannot list.
 func switchKeyIn(t Tree, group string) bool {
 	if group == "" || strings.ContainsAny(group, "/\\") || group == "." || group == ".." {
 		return false
 	}
+	// Ansible loads only the first of these that exists; every one is read here, which
+	// is the safe side.
 	var files []string
-	for _, ext := range []string{".yml", ".yaml"} {
+	for _, ext := range []string{"", ".yml", ".yaml", ".json"} {
 		files = append(files, groupVarsDir+"/"+group+ext)
 	}
-	for _, n := range t.List(groupVarsDir + "/" + group) {
-		if isYAMLName(n) {
-			files = append(files, groupVarsDir+"/"+group+"/"+n)
+	dir := groupVarsDir + "/" + group
+	// A tree that cannot tell what is not a regular file is not trusted (fail closed).
+	pr, ok := t.(treeProber)
+	if !ok || pr.HasOddEntries(dir) {
+		return true
+	}
+	// Ansible follows a symlink here and loads a directory named like a file (the
+	// bare name as a directory is the directory form, read below).
+	for i, f := range files {
+		if k := pr.Kind(f); k == entryOther || (k == entryDir && i > 0) {
+			return true
+		}
+	}
+	for _, n := range t.List(dir) {
+		if ansibleVarsFileName(n) {
+			files = append(files, dir+"/"+n)
 		}
 	}
 	for _, f := range files {
 		b, ok := t.Read(f)
 		if !ok {
+			// a file that exists but cannot be read here (over the size limit, outside
+			// the clone) is still loaded by Ansible
+			if pr.Kind(f) == entryFile {
+				return true
+			}
 			continue
 		}
-		root, _ := parseMapFile(f, b)
-		if root == nil || root.Kind != yaml.MappingNode {
-			continue
+		if bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) {
+			return true
+		}
+		root, iss := parseMapFile(f, b)
+		if root == nil {
+			if len(iss) > 0 {
+				return true
+			}
+			continue // empty
+		}
+		if root.Kind != yaml.MappingNode {
+			return true
 		}
 		for i := 0; i+1 < len(root.Content); i += 2 {
 			lk := strings.ToLower(root.Content[i].Value)
-			if strings.HasPrefix(lk, "infra_console") || strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_ssh_") {
+			if lk == "<<" || strings.HasPrefix(lk, "infra_console") || strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_ssh_") {
 				return true
 			}
 		}

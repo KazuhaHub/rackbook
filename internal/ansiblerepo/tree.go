@@ -41,6 +41,107 @@ func (t dirTree) List(dir string) []string {
 	return out
 }
 
+// entryKind is what a path is in the tree, symlinks not followed.
+type entryKind int
+
+const (
+	entryNone  entryKind = iota
+	entryFile            // a regular file
+	entryDir             // a directory
+	entryOther           // a symlink or anything else that is not a regular file
+)
+
+// treeProber is what a Tree can say beyond Read and List, for the group_vars
+// checks: what a path is (Lstat style), and whether a directory holds an entry
+// Ansible would load that List leaves out.
+type treeProber interface {
+	Kind(rel string) entryKind
+	HasOddEntries(dir string) bool
+}
+
+var (
+	_ treeProber = dirTree{}
+	_ treeProber = overlay{}
+)
+
+// oddEntry applies the rules of Ansible's _get_dir_vars_files to an entry List does
+// not return: hidden names and names ending in "~" are skipped; a directory is
+// searched only when its name has no extension; a symlink (or other entry) is
+// loaded when its name has no extension or .yml, .yaml or .json.
+func oddEntry(name string, k entryKind) bool {
+	switch k {
+	case entryDir:
+		return !strings.HasPrefix(name, ".") && !strings.HasSuffix(name, "~") && path.Ext(name) == ""
+	case entryOther:
+		return ansibleVarsFileName(name)
+	}
+	return false
+}
+
+func (t dirTree) Kind(rel string) entryKind {
+	st, err := os.Lstat(filepath.Join(t.r.o.Dir, filepath.FromSlash(rel)))
+	switch {
+	case err != nil:
+		return entryNone
+	case st.Mode().IsRegular():
+		return entryFile
+	case st.IsDir():
+		return entryDir
+	}
+	return entryOther
+}
+
+func (t dirTree) HasOddEntries(dir string) bool {
+	ents, err := os.ReadDir(filepath.Join(t.r.o.Dir, filepath.FromSlash(dir)))
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		k := entryOther
+		if e.IsDir() {
+			k = entryDir
+		} else if e.Type().IsRegular() {
+			continue
+		}
+		if oddEntry(e.Name(), k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (o overlay) Kind(rel string) entryKind {
+	if b, ok := o.over[rel]; ok {
+		if b == nil {
+			return entryNone
+		}
+		return entryFile
+	}
+	for p, b := range o.over {
+		if b != nil && strings.HasPrefix(p, rel+"/") {
+			return entryDir
+		}
+	}
+	if b, ok := o.base.(treeProber); ok {
+		return b.Kind(rel)
+	}
+	return entryOther // a base that cannot say: not trusted
+}
+
+func (o overlay) HasOddEntries(dir string) bool {
+	if b, ok := o.base.(treeProber); !ok || b.HasOddEntries(dir) {
+		return true
+	}
+	for p, b := range o.over {
+		if rest, found := strings.CutPrefix(p, dir+"/"); found && b != nil && strings.Contains(rest, "/") {
+			if oddEntry(rest[:strings.Index(rest, "/")], entryDir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // overlay is a Tree with some files replaced (a nil value = removed).
 type overlay struct {
 	base Tree
