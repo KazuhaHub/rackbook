@@ -3,8 +3,11 @@ package ansiblerepo
 import (
 	"context"
 	"errors"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // invWithVars puts the variable lines (indented as members of a mapping) at each place the inventory can carry variables.
@@ -264,3 +267,163 @@ func TestInfraKeyCommittedOutsideThroughTheEditPath(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// switchIssues validates a tree with the given inventory and extra files and
+// returns the inventory.switch_group issues as "host@group" strings.
+func switchIssues(t *testing.T, inv string, files map[string]string) []string {
+	t.Helper()
+	tr := goodTree()
+	tr["inventory/hosts.yml"] = inv
+	for k, v := range files {
+		tr[k] = v
+	}
+	var out []string
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, i := range Validate(tr, DefaultRules(), nil) {
+			if i.Code == "inventory.switch_group" {
+				out = append(out, i.Params["host"]+"@"+i.Params["group"])
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Validate does not return")
+	}
+	sort.Strings(out)
+	return out
+}
+
+const nestedInv = `all:
+  children:
+    managed:
+      hosts:
+        a:
+        b:
+    infra_agent:
+      hosts:
+        a:
+        b:
+    parent:
+      children:
+        mid:
+          children:
+            leaf:
+              hosts:
+                b:
+          hosts:
+            a:
+`
+
+func TestSwitchGroupFollowsChildren(t *testing.T) {
+	t.Parallel()
+	bad := map[string]string{"inventory/group_vars/parent.yml": "infra_console: {}\n"}
+	// two levels, the children defined inline: every host below parent is refused
+	if got := switchIssues(t, nestedInv, bad); !reflect.DeepEqual(got, []string{"a@parent", "b@parent"}) {
+		t.Errorf("inline: %v", got)
+	}
+	// the same with top-level groups listed as children of the parent
+	top := `all:
+  children:
+    managed: {hosts: {a: , b: }}
+    infra_agent: {hosts: {a: , b: }}
+    parent:
+      children:
+        mid: {}
+    mid:
+      children:
+        leaf: {}
+    leaf:
+      hosts:
+        b:
+`
+	if got := switchIssues(t, top, bad); !reflect.DeepEqual(got, []string{"b@parent"}) {
+		t.Errorf("top level children: %v", got)
+	}
+	// the key sits on the middle group: only its descendants, not the parent's own hosts
+	mid := map[string]string{"inventory/group_vars/mid.yml": "infra_agent_mode: verify\n"}
+	if got := switchIssues(t, nestedInv, mid); !reflect.DeepEqual(got, []string{"a@mid", "b@mid"}) {
+		t.Errorf("middle: %v", got)
+	}
+	// a clean group with clean children, and a key on a group nobody joins
+	if got := switchIssues(t, nestedInv, map[string]string{"inventory/group_vars/parent.yml": "ntp: x\n", "inventory/group_vars/leaf.yml": "x: 1\n"}); len(got) != 0 {
+		t.Errorf("clean: %v", got)
+	}
+	if got := switchIssues(t, nestedInv, map[string]string{"inventory/group_vars/leaf.yml": "infra_ssh_admin_keys: []\n"}); !reflect.DeepEqual(got, []string{"b@leaf"}) {
+		t.Errorf("leaf: %v", got)
+	}
+}
+
+func TestSwitchGroupChildrenCycle(t *testing.T) {
+	t.Parallel()
+	inv := `all:
+  children:
+    managed: {hosts: {a: , b: }}
+    infra_agent: {hosts: {a: , b: }}
+    p:
+      hosts:
+        a:
+      children:
+        q: {}
+    q:
+      hosts:
+        b:
+      children:
+        p: {}
+        q: {}
+`
+	got := switchIssues(t, inv, map[string]string{"inventory/group_vars/p.yml": "infra_console: 1\n"})
+	if !reflect.DeepEqual(got, []string{"a@p", "b@p"}) {
+		t.Errorf("cycle: %v", got)
+	}
+}
+
+func TestSwitchGroupVarsFileNames(t *testing.T) {
+	t.Parallel()
+	const key = "infra_console: {}\n"
+	for name, c := range map[string]struct {
+		file string
+		bad  bool
+	}{
+		"extensionless":         {"inventory/group_vars/derp", true},
+		"json":                  {"inventory/group_vars/derp.json", true},
+		"dir json":              {"inventory/group_vars/derp/x.json", true},
+		"dir extensionless":     {"inventory/group_vars/derp/main", true},
+		"dir yml":               {"inventory/group_vars/derp/x.yml", true},
+		"dir hidden":            {"inventory/group_vars/derp/.x.yml", false},
+		"dir backup tilde":      {"inventory/group_vars/derp/x.yml~", false},
+		"dir swap":              {"inventory/group_vars/derp/.x.yml.swp", false},
+		"dir other extension":   {"inventory/group_vars/derp/x.yml.bak", false},
+		"dir txt":               {"inventory/group_vars/derp/x.txt", false},
+		"file with other ext":   {"inventory/group_vars/derp.yml.bak", false},
+		"file json upper ext":   {"inventory/group_vars/derp.JSON", false},
+		"file other group json": {"inventory/group_vars/derp2.json", false},
+	} {
+		content := key
+		if strings.HasSuffix(c.file, ".json") {
+			content = `{"infra_console": {}}`
+		}
+		got := switchIssues(t, goodInvWithDerpB, map[string]string{c.file: content})
+		if c.bad != (len(got) == 2) || (!c.bad && len(got) != 0) {
+			t.Errorf("%s: bad=%v got %v", name, c.bad, got)
+		}
+	}
+}
+
+const goodInvWithDerpB = `all:
+  children:
+    managed:
+      hosts:
+        a:
+        b:
+    infra_agent:
+      hosts:
+        a:
+        b:
+    derp:
+      hosts:
+        a:
+        b:
+`

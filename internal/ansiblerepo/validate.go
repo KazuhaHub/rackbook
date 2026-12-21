@@ -141,7 +141,19 @@ func isNull(n *yaml.Node) bool { return n == nil || (n.Kind == yaml.ScalarNode &
 type inventoryGroups struct {
 	order []string
 	hosts map[string][]string
+
+	// The nesting, for the checks that follow Ansible's group membership: a host
+	// of a child group is a member of its parents. children maps a group to the
+	// groups listed under its `children:` (top level or defined inline there);
+	// direct maps any group, inline ones included, to the hosts listed directly
+	// in it. hosts and order keep describing the top-level groups only.
+	children map[string][]string
+	direct   map[string][]groupHost
+	names    []string // every group name, top level first, then inline ones
 }
+
+// groupHost is a host listed in a group, with its path in the inventory file.
+type groupHost struct{ name, path string }
 
 func (g *inventoryGroups) has(group string) bool { _, ok := g.hosts[group]; return ok }
 
@@ -167,7 +179,38 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 	if all == nil || all.Kind != yaml.MappingNode {
 		return nil, bad("all", "the top level must be `all:` with `children:` below it")
 	}
-	g := &inventoryGroups{hosts: map[string][]string{}}
+	g := &inventoryGroups{hosts: map[string][]string{}, children: map[string][]string{}, direct: map[string][]groupHost{}}
+	seenName := map[string]bool{}
+	addName := func(n string) {
+		if !seenName[n] {
+			seenName[n] = true
+			g.names = append(g.names, n)
+		}
+	}
+	// nested records the children of a group (and the hosts of the ones defined
+	// inline) without judging their shape: only the top-level groups are checked.
+	var nested func(parent string, v *yaml.Node, p string, depth int)
+	nested = func(parent string, v *yaml.Node, p string, depth int) {
+		ch := mapGet(v, "children")
+		if ch == nil || ch.Kind != yaml.MappingNode || depth > 64 {
+			return
+		}
+		for i := 0; i+1 < len(ch.Content); i += 2 {
+			name, cv := ch.Content[i].Value, ch.Content[i+1]
+			g.children[parent] = append(g.children[parent], name)
+			addName(name)
+			if cv == nil || cv.Kind != yaml.MappingNode {
+				continue
+			}
+			cp := p + ".children." + name
+			if h := mapGet(cv, "hosts"); h != nil && h.Kind == yaml.MappingNode {
+				for j := 0; j+1 < len(h.Content); j += 2 {
+					g.direct[name] = append(g.direct[name], groupHost{h.Content[j].Value, cp + ".hosts." + h.Content[j].Value})
+				}
+			}
+			nested(name, cv, cp, depth+1)
+		}
+	}
 	var out []Issue
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value != "all" {
@@ -209,6 +252,7 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 		p := "all.children." + name
 		g.order = append(g.order, name)
 		g.hosts[name] = nil
+		addName(name)
 		if isNull(v) {
 			continue
 		}
@@ -220,7 +264,12 @@ func parseInventoryShape(b []byte) (*inventoryGroups, []Issue) {
 			switch v.Content[j].Value {
 			case "hosts":
 				g.hosts[name] = checkHosts(p+".hosts", v.Content[j+1])
-			case "children", "vars":
+				for _, h := range g.hosts[name] {
+					g.direct[name] = append(g.direct[name], groupHost{h, p + ".hosts." + h})
+				}
+			case "children":
+				nested(name, v, p, 0)
+			case "vars":
 			default:
 				out = append(out, bad(p+"."+v.Content[j].Value, "unknown key in a group", "group", name, "name", v.Content[j].Value)...)
 			}
@@ -387,13 +436,27 @@ func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 	var out []Issue
 	// The per-host switch of the remote console is a map in group_vars/all.yml,
 	// never a group: a host must not join a group whose variables switch it on.
-	for _, g := range inv.order {
-		if len(inv.hosts[g]) == 0 || !switchKeyIn(t, g) {
+	// Hosts of a child group are members of its parents and get their group_vars,
+	// so the check follows `children:` down (cycles are cut by the visited set).
+	for _, g := range inv.names {
+		if len(inv.direct[g]) == 0 && len(inv.children[g]) == 0 || !switchKeyIn(t, g) {
 			continue
 		}
-		for _, h := range inv.hosts[g] {
-			out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, "all.children."+g+".hosts."+h,
-				fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", h, g), "host", h, "group", g))
+		seen := map[string]bool{g: true}
+		queue := []string{g}
+		for len(queue) > 0 {
+			d := queue[0]
+			queue = queue[1:]
+			for _, m := range inv.direct[d] {
+				out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, m.path,
+					fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", m.name, g), "host", m.name, "group", g))
+			}
+			for _, c := range inv.children[d] {
+				if !seen[c] {
+					seen[c] = true
+					queue = append(queue, c)
+				}
+			}
 		}
 	}
 	managed := rules.ManagedGroup
@@ -610,6 +673,20 @@ func inventoryVarsIssues(file string, root *yaml.Node) []Issue {
 	return out
 }
 
+// ansibleVarsFileName says whether Ansible's host_group_vars plugin loads a file
+// found inside a group_vars/<group>/ directory: no name starting with a dot, none
+// ending in "~", and an extension that is .yml, .yaml, .json or none at all.
+func ansibleVarsFileName(n string) bool {
+	if n == "" || strings.HasPrefix(n, ".") || strings.HasSuffix(n, "~") {
+		return false
+	}
+	switch path.Ext(n) {
+	case "", ".yml", ".yaml", ".json":
+		return true
+	}
+	return false
+}
+
 // switchKeyIn reports whether a group's own group_vars (a file or a directory
 // of files named after the group) define a top-level infra_console*, infra_agent_* or infra_ssh_* variable.
 func switchKeyIn(t Tree, group string) bool {
@@ -617,11 +694,11 @@ func switchKeyIn(t Tree, group string) bool {
 		return false
 	}
 	var files []string
-	for _, ext := range []string{".yml", ".yaml"} {
+	for _, ext := range []string{"", ".yml", ".yaml", ".json"} {
 		files = append(files, groupVarsDir+"/"+group+ext)
 	}
 	for _, n := range t.List(groupVarsDir + "/" + group) {
-		if isYAMLName(n) {
+		if ansibleVarsFileName(n) {
 			files = append(files, groupVarsDir+"/"+group+"/"+n)
 		}
 	}
