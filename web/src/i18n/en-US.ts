@@ -1928,7 +1928,7 @@ const messages = {
           'inventory.no_secrets': (p: Record<string, string>) => `Managed host ${p.host} has no SOPS secrets file.`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} is managed but not in ${p.group}.`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} is in ${p.group} but not managed.`,
-          'inventory.switch_group': (p: Record<string, string>) => `${p.host} cannot be added to ${p.group}: the group_vars of ${p.group} set infra_agent_*, infra_console* or infra_ssh_* variables, and a host does not join such a group here.`,
+          'inventory.switch_group': (p: Record<string, string>) => (p.in && p.in !== p.group ? `${p.host} cannot be added to ${p.in}, a child of ${p.group}: the group_vars of ${p.group} set infra_agent_*, infra_console* or infra_ssh_* variables, and a host does not join such a group here.` : `${p.host} cannot be added to ${p.group}: the group_vars of ${p.group} set infra_agent_*, infra_console* or infra_ssh_* variables, and a host does not join such a group here.`),
           'feature.unknown': (p: Record<string, string>) => `${p.feature} is not a feature of this repository.`,
           'feature.not_mapping': () => 'features must be a mapping of feature names.',
           'feature.settings_not_mapping': (p: Record<string, string>) => `The settings of ${p.feature} must be a mapping.`,

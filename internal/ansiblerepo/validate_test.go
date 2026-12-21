@@ -24,6 +24,16 @@ func (m memTree) List(dir string) []string {
 	return out
 }
 
+// HasOddEntries: a file deeper below dir stands for a subdirectory.
+func (m memTree) HasOddEntries(dir string) bool {
+	for p := range m {
+		if strings.HasPrefix(p, dir+"/") && strings.Contains(strings.TrimPrefix(p, dir+"/"), "/") {
+			return true
+		}
+	}
+	return false
+}
+
 const featSpec = `name: demo
 description: demo feature
 type: package

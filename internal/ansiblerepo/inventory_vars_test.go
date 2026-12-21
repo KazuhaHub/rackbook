@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -427,3 +428,116 @@ const goodInvWithDerpB = `all:
         a:
         b:
 `
+
+func inventoryShapeIssues(inv string) []Issue {
+	tr := goodTree()
+	tr["inventory/hosts.yml"] = inv
+	var out []Issue
+	for _, i := range Validate(tr, DefaultRules(), nil) {
+		if i.Code == "inventory.shape" {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func TestInventoryChildrenAndHostsMustBeMappings(t *testing.T) {
+	t.Parallel()
+	head := "all:\n  children:\n    managed: {hosts: {a: , b: }}\n    infra_agent: {hosts: {a: , b: }}\n"
+	for name, inv := range map[string]string{
+		"children string":        head + "    parent:\n      children: leaf\n",
+		"children list":          head + "    parent:\n      children: [leaf]\n",
+		"inline children string": head + "    parent:\n      children:\n        mid:\n          children: leaf\n",
+		"inline hosts string":    head + "    parent:\n      children:\n        mid:\n          hosts: b\n",
+		"inline group scalar":    head + "    parent:\n      children:\n        mid: x\n",
+		"inline host entry":      head + "    parent:\n      children:\n        mid:\n          hosts:\n            b: 1\n",
+	} {
+		if len(inventoryShapeIssues(inv)) == 0 {
+			t.Errorf("%s: no inventory.shape issue", name)
+		}
+	}
+	// empty values stay fine
+	if iss := inventoryShapeIssues(head + "    parent:\n      children:\n        mid:\n          hosts:\n          children:\n"); len(iss) != 0 {
+		t.Errorf("empty values: %+v", iss)
+	}
+}
+
+func TestInventoryNestingDepthIsBounded(t *testing.T) {
+	t.Parallel()
+	nest := func(n int) string {
+		var b strings.Builder
+		b.WriteString("all:\n  children:\n    managed: {hosts: {a: , b: }}\n    infra_agent: {hosts: {a: , b: }}\n    g0:\n")
+		for i := 1; i <= n; i++ {
+			ind := strings.Repeat(" ", 6+4*(i-1))
+			b.WriteString(ind + "children:\n" + ind + "  g" + strconv.Itoa(i) + ":\n")
+		}
+		return b.String()
+	}
+	if iss := inventoryShapeIssues(nest(10)); len(iss) != 0 {
+		t.Errorf("shallow: %+v", iss)
+	}
+	if iss := inventoryShapeIssues(nest(80)); len(iss) == 0 {
+		t.Error("80 levels: no inventory.shape issue")
+	}
+}
+
+func TestSwitchGroupVarsThatCannotBeReadCount(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		files map[string]string
+		bad   bool
+	}{
+		"subdirectory":  {map[string]string{"inventory/group_vars/derp/sub/x.yml": "infra_console: 1\n"}, true},
+		"vault":         {map[string]string{"inventory/group_vars/derp.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}, true},
+		"vault in dir":  {map[string]string{"inventory/group_vars/derp/v.yml": "$ANSIBLE_VAULT;1.1;AES256\n6162\n"}, true},
+		"unparseable":   {map[string]string{"inventory/group_vars/derp.yml": "a: [\n"}, true},
+		"list":          {map[string]string{"inventory/group_vars/derp.yml": "- infra_console\n"}, true},
+		"merge key":     {map[string]string{"inventory/group_vars/derp.yml": "x: &x {infra_console: 1}\n<<: *x\n"}, true},
+		"empty":         {map[string]string{"inventory/group_vars/derp.yml": ""}, false},
+		"plain mapping": {map[string]string{"inventory/group_vars/derp.yml": "ntp: x\n"}, false},
+	} {
+		got := switchIssues(t, goodInvWithDerpB, c.files)
+		if c.bad != (len(got) == 2) || (!c.bad && len(got) != 0) {
+			t.Errorf("%s: bad=%v got %v", name, c.bad, got)
+		}
+	}
+}
+
+func TestSwitchGroupIssueNamesTheGroupTheHostIsIn(t *testing.T) {
+	t.Parallel()
+	tr := goodTree()
+	tr["inventory/hosts.yml"] = nestedInv
+	tr["inventory/group_vars/parent.yml"] = "infra_console: {}\n"
+	seen := map[string]Issue{}
+	for _, i := range Validate(tr, DefaultRules(), nil) {
+		if i.Code == "inventory.switch_group" {
+			seen[i.Params["host"]] = i
+		}
+	}
+	if i := seen["b"]; i.Params["group"] != "parent" || i.Params["in"] != "leaf" || !strings.Contains(i.Message, "b is in leaf, a child of parent") {
+		t.Errorf("b: %+v", i)
+	}
+	if i := seen["a"]; i.Params["group"] != "parent" || i.Params["in"] != "mid" {
+		t.Errorf("a: %+v", i)
+	}
+	// directly in the group: the same wording as before
+	tr = goodTree()
+	tr["inventory/group_vars/derp.yml"] = "infra_console: {}\n"
+	for _, i := range Validate(tr, DefaultRules(), nil) {
+		if i.Code == "inventory.switch_group" && (i.Params["in"] != "derp" || strings.Contains(i.Message, "child of")) {
+			t.Errorf("direct: %+v", i)
+		}
+	}
+}
+
+func TestSwitchGroupUngrouped(t *testing.T) {
+	t.Parallel()
+	inv := "all:\n  hosts:\n    c:\n    a:\n  children:\n    managed: {hosts: {a: , b: }}\n    infra_agent: {hosts: {a: , b: }}\n"
+	got := switchIssues(t, inv, map[string]string{"inventory/group_vars/ungrouped.yml": "infra_agent_mode: verify\n"})
+	if !reflect.DeepEqual(got, []string{"c@ungrouped"}) {
+		t.Errorf("ungrouped: %v", got)
+	}
+	if got := switchIssues(t, inv, map[string]string{"inventory/group_vars/ungrouped.yml": "x: 1\n"}); len(got) != 0 {
+		t.Errorf("clean: %v", got)
+	}
+}

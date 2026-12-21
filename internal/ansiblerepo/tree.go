@@ -41,6 +41,37 @@ func (t dirTree) List(dir string) []string {
 	return out
 }
 
+// oddEntrier is what a Tree can say beyond List: whether a directory holds an
+// entry that is not a regular file (a subdirectory, a symlink), which List leaves out.
+type oddEntrier interface {
+	HasOddEntries(dir string) bool
+}
+
+func (t dirTree) HasOddEntries(dir string) bool {
+	ents, err := os.ReadDir(filepath.Join(t.r.o.Dir, filepath.FromSlash(dir)))
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func (o overlay) HasOddEntries(dir string) bool {
+	if b, ok := o.base.(oddEntrier); ok && b.HasOddEntries(dir) {
+		return true
+	}
+	for p, b := range o.over {
+		if b != nil && strings.HasPrefix(p, dir+"/") && strings.Contains(strings.TrimPrefix(p, dir+"/"), "/") {
+			return true
+		}
+	}
+	return false
+}
+
 // overlay is a Tree with some files replaced (a nil value = removed).
 type overlay struct {
 	base Tree

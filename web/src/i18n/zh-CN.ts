@@ -1923,7 +1923,7 @@ const messages = {
           'inventory.no_secrets': (p: Record<string, string>) => `受管主机 ${p.host} 没有 SOPS 密钥文件。`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} 是受管主机，但不在 ${p.group} 里。`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} 在 ${p.group} 里，但不是受管主机。`,
-          'inventory.switch_group': (p: Record<string, string>) => `${p.host} 不能加入 ${p.group}：${p.group} 的 group_vars 设置了 infra_agent_*、infra_console* 或 infra_ssh_* 变量，这里不能把主机加入这样的组。`,
+          'inventory.switch_group': (p: Record<string, string>) => (p.in && p.in !== p.group ? `${p.host} 不能加入 ${p.in}（${p.group} 的子组）：${p.group} 的 group_vars 设置了 infra_agent_*、infra_console* 或 infra_ssh_* 变量，这里不能把主机加入这样的组。` : `${p.host} 不能加入 ${p.group}：${p.group} 的 group_vars 设置了 infra_agent_*、infra_console* 或 infra_ssh_* 变量，这里不能把主机加入这样的组。`),
           'feature.unknown': (p: Record<string, string>) => `${p.feature} 不是这个仓库的功能。`,
           'feature.not_mapping': () => 'features 必须是功能名到设置的映射。',
           'feature.settings_not_mapping': (p: Record<string, string>) => `${p.feature} 的设置必须是映射。`,

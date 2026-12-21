@@ -1921,7 +1921,7 @@ const messages = {
           'inventory.no_secrets': (p: Record<string, string>) => `受管主機 ${p.host} 沒有 SOPS 金鑰檔案。`,
           'inventory.agent_missing': (p: Record<string, string>) => `${p.host} 是受管主機，但不在 ${p.group} 裡。`,
           'inventory.agent_extra': (p: Record<string, string>) => `${p.host} 在 ${p.group} 裡，但不是受管主機。`,
-          'inventory.switch_group': (p: Record<string, string>) => `${p.host} 不能加入 ${p.group}：${p.group} 的 group_vars 設定了 infra_agent_*、infra_console* 或 infra_ssh_* 變數，這裡不能把主機加入這樣的群組。`,
+          'inventory.switch_group': (p: Record<string, string>) => (p.in && p.in !== p.group ? `${p.host} 不能加入 ${p.in}（${p.group} 的子群組）：${p.group} 的 group_vars 設定了 infra_agent_*、infra_console* 或 infra_ssh_* 變數，這裡不能把主機加入這樣的群組。` : `${p.host} 不能加入 ${p.group}：${p.group} 的 group_vars 設定了 infra_agent_*、infra_console* 或 infra_ssh_* 變數，這裡不能把主機加入這樣的群組。`),
           'feature.unknown': (p: Record<string, string>) => `${p.feature} 不是這個儲存庫的功能。`,
           'feature.not_mapping': () => 'features 必須是功能名稱到設定的對應。',
           'feature.settings_not_mapping': (p: Record<string, string>) => `${p.feature} 的設定必須是對應。`,
