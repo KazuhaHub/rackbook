@@ -795,7 +795,9 @@ func TestConsoleOpenErrorMapping(t *testing.T) {
 			t.Errorf("%s: refused %+v", name, evs[1])
 		}
 		// the machine's place is free again
+		fc.mu.Lock()
 		fc.openErr = nil
+		fc.mu.Unlock()
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
 			t.Errorf("%s: the next request got %d", name, code)
 		}
@@ -910,7 +912,9 @@ func TestConsoleState(t *testing.T) {
 	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "43199"}); body["fresh"] != true {
 		t.Errorf("%v", body)
 	}
+	fc.mu.Lock()
 	fc.hostsErr = errors.New("no hub")
+	fc.mu.Unlock()
 	if _, body = get("alpha", fresh); body["state"] != "hub_unavailable" {
 		t.Errorf("%v", body)
 	}
@@ -1165,6 +1169,8 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	stop := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(stop) // a failure below must not leave the request waiting, or the server's Close would hang
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
@@ -1190,7 +1196,7 @@ func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 			t.Errorf("finished too early: %+v", ev)
 		}
 	}
-	close(release)
+	stop()
 	got := e.waitFinished(t, "console_started,console_refused,console_finished")
 	if fin := got[2]; fin.Outcome != "ok" || fin.Action != "apt.upgrade" || detail(fin, "ref:") != fmt.Sprintf("rb-%d", got[0].Seq) {
 		t.Errorf("%+v", fin)
@@ -1594,6 +1600,8 @@ func TestConsoleShutdownCancelsWhatCanBeCancelled(t *testing.T) {
 func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	stop := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(stop) // a failure below must not leave the request waiting, or the server's Close would hang
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
@@ -1616,7 +1624,7 @@ func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 		t.Errorf("%+v", fin)
 	}
 	// the run ends later: it must not write a second line, nor end the session twice
-	close(release)
+	stop()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
