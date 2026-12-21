@@ -548,7 +548,7 @@ func varsIssuesAt(file string, root *yaml.Node, prefix string) []Issue {
 				out = append(out, newIssue("vars.ansible_key", SevError, file, join(prefix, k), "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
 			}
 			if infraKey(lk) {
-				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys) are set by a PR to group_vars/all.yml, not edited here", "name", k))
+				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys) are set by a PR in group_vars, not edited here", "name", k))
 			}
 		}
 	}

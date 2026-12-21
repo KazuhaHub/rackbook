@@ -1128,7 +1128,7 @@ console in the current language and nothing is committed):
 - **host_vars are evaluated by Ansible as root on every machine, so**: no key or string value at any depth
   (block scalars included) contains `{{`, `{%` or `{#`, and no top-level key starts with `ansible_`
   (connection, privilege and interpreter variables), no top-level key starts with `infra_agent_`, `infra_console`,
-  `infra_hub_` or `infra_ssh_` (the agent, the remote console, the hub and the admin SSH keys are set by a PR to `group_vars/all.yml`; only `infra_hub_release`, which pins a release, may
+  `infra_hub_` or `infra_ssh_` (the agent, the remote console, the hub and the admin SSH keys are set by a PR in `group_vars`; only `infra_hub_release`, which pins a release, may
   be set per host; refused as `vars.infra_key`);
 - the same variable checks apply to every variable `inventory/hosts.yml` carries (`all.vars`, the `vars:` of every group at any
   depth, and every host entry that is a mapping), where what was already committed stays a warning and what an edit adds is refused,
