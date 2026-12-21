@@ -18,6 +18,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/githubapp/githubapptest"
 	"github.com/kazuhahub/rackbook/internal/gitstore"
 	"github.com/kazuhahub/rackbook/internal/mcpserver"
+	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
 const wInventory = `all:
@@ -81,6 +82,8 @@ type wExtra struct {
 	// the local accounts that exist (none when nil)
 	dir   string
 	local auth.LocalAccounts
+	// store changes the options of the data repository's store
+	store func(*gitstore.Options)
 }
 
 func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOptions), admins ...string) *wEnv {
@@ -158,8 +161,12 @@ func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOpti
 	if err := ia.Pin(testIssuer, testClient, "", testTenant, 12*time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	e.fixture = newFixture(t, func(o *api.Options) {
-		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config, Local: x.local, Degraded: func() bool { return o.Store.ConfigProblem() != "" }})
+	dir := x.dir
+	if dir == "" {
+		dir = testutil.CopyExample(t)
+	}
+	e.fixture = newFixtureOpts(t, func(o *api.Options) {
+		a, err := auth.New(context.Background(), auth.Config{Mode: auth.ModeOIDC, Sessions: testSessions{now: func() time.Time { return e.now }}, Config: o.Store.Config, Local: x.local, Degraded: func() bool { return o.Store.ConfigProblem() != "" }, InfraState: o.Store.ConfigState})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +178,11 @@ func newWEnvX(t *testing.T, x wExtra, mut func(o *api.Options, io *api.InfraOpti
 			mut(o, io)
 		}
 		o.Infra = io
-	}, x.dir)
+	}, dir, func(so *gitstore.Options) {
+		if x.store != nil {
+			x.store(so)
+		}
+	}, new(*gitstore.Store))
 	return e
 }
 

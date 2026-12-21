@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/auth"
 )
 
 // --infra-dir: the infra tree is a directory of the ledger. Its commits and diffs are infra content, for the infra
@@ -208,6 +210,24 @@ func TestInfraDirEditorsCommitUnderInfraOnly(t *testing.T) {
 	e.write(t, editorU, "after the infra edit")
 	if files := sh(t, e.bare, "show", "--name-only", "--format=", "main"); strings.Contains(files, "infra/") {
 		t.Fatalf("a record edit touches %q", files)
+	}
+}
+
+// The store checks again, under its lock and after syncing, that the writer may still change infra; a person
+// who lost that in the meantime gets 403 (not a 500) and nothing is committed.
+func TestInfraDirWriteRefusedWhenTheGateSaysNo(t *testing.T) {
+	t.Parallel()
+	e := newActEnv(t, actOpts{infraDir: true})
+	hdr := map[string]string{"X-User": infraU}
+	_, vars, _ := e.do(t, "GET", "/api/infra/hosts/beta/vars", nil, hdr)
+	e.store.SetInfraWriteGate(func(*auth.Identity) bool { return false })
+	tip := sh(t, e.bare, "rev-parse", "main")
+	code, out, _ := e.do(t, "POST", "/api/infra/hosts/beta/vars", map[string]any{"base": vars["base"], "content": "tailscale_ip: 100.64.0.2\n"}, hdr)
+	if code != http.StatusForbidden || out["error"] != "forbidden" {
+		t.Fatalf("%d %v", code, out)
+	}
+	if sh(t, e.bare, "rev-parse", "main") != tip {
+		t.Fatal("a refused write committed")
 	}
 }
 

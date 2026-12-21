@@ -832,8 +832,14 @@ With `--infra-dir` there is **one list of people**, the one in `rackbook.yml`, a
   read `/infra`, see host variables and infra commit diffs, and change nothing.
 - **The lists are read live.** Taking someone out of `admin` ends their `/infra` access as soon as the server has the
   new `rackbook.yml`: after its next pull (with Git; `--pull-interval` or the webhook), or on the next request without
-  Git. No restart. A person who is both is an administrator. While `rackbook.yml` does not load, nobody is an infra
-  administrator (the admin role is held back like for every other function), and the lists come back with a good file.
+  Git. No restart. A person who is both is an administrator. While `rackbook.yml` does not load, the server keeps the
+  last good configuration, and a person is an infra administrator (or auditor) only if they are in the last good `admin`
+  list (`auth.auditors`) **and** in the same list of the file as it is now, which is read on its own even when the rest
+  of the file fails to load. They can read `/infra` and use the console to fix things, but infra writes are off
+  (`409 paused`). An entry in the current file that is not exact matches nobody; someone added to the broken file gets
+  nothing; someone taken out of it is out at the next reload. If the current list cannot be read at all (broken YAML
+  around it, a missing file, not a list), nobody is an infra administrator until the file is fixed with Git. Every
+  other role stays capped at viewer.
 - **Who counts.** A person's own session: single sign-on, a passkey or a local account. API tokens, MCP and OAuth
   grants, MCPHub and Cloudflare Access identities never count, whatever role they have (as with the old flags).
   A `group:<guid>` entry counts through the session's groups and lapses with `auth.session` (there is no separate

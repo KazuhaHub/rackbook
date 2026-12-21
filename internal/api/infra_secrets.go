@@ -152,6 +152,9 @@ func (s *server) infraSecretsGate(w http.ResponseWriter, r *http.Request, needWr
 		writeError(w, http.StatusForbidden, "secrets_off", "editing secrets is not set up here")
 		return nil, false
 	}
+	if needWrite && s.infraPausedAnswer(w) {
+		return nil, false
+	}
 	if needWrite && !s.writesOn() {
 		writeError(w, http.StatusForbidden, "read_only", "editing the infra repository is switched off here")
 		return nil, false
