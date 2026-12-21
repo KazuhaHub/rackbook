@@ -85,9 +85,10 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 	ch := &consoleHub{testHub: h, ts: ts, sock: filepath.Join(dir, "s")}
 	go h.s.Console.ServeSocket(ctx, ch.sock)
 	deadline := time.Now().Add(5 * time.Second)
+	var probe net.Conn
 	for {
 		if c, err := net.Dial("unix", ch.sock); err == nil {
-			c.Close()
+			probe = c
 			break
 		}
 		if time.Now().After(deadline) {
@@ -95,7 +96,11 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	// The probe above held a slot until the hub saw it close; a test that counts slots starts from none.
+	// The probe holds a slot while it sends nothing. Wait until the hub counts it, then close it and wait until the
+	// slot is given back, so that a test that counts slots starts from none. Closing it first could let the count be
+	// read as 0 before the hub accepted the probe, which then takes a slot in the middle of the test.
+	ch.waitSocketConns(t, 1)
+	probe.Close()
 	ch.waitSocketConns(t, 0)
 	return ch
 }
