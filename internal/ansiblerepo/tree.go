@@ -125,11 +125,11 @@ func (o overlay) Kind(rel string) entryKind {
 	if b, ok := o.base.(treeProber); ok {
 		return b.Kind(rel)
 	}
-	return entryNone
+	return entryOther // a base that cannot say: not trusted
 }
 
 func (o overlay) HasOddEntries(dir string) bool {
-	if b, ok := o.base.(treeProber); ok && b.HasOddEntries(dir) {
+	if b, ok := o.base.(treeProber); !ok || b.HasOddEntries(dir) {
 		return true
 	}
 	for p, b := range o.over {

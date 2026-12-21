@@ -641,3 +641,34 @@ func TestInventoryShapeReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchGroupVarsThatCannotBeReadHere(t *testing.T) {
+	t.Parallel()
+	big := "ntp: x\n" + strings.Repeat("# padding\n", (maxFile/10)+10)
+	for name, files := range map[string]map[string]string{
+		"file over the size limit":     {"inventory/group_vars/derp.yml": big},
+		"dir file over the size limit": {"inventory/group_vars/derp/x.yml": big},
+		"extensionless over the limit": {"inventory/group_vars/derp": big},
+		"file outside the clone":       {"inventory/group_vars/derp/x.yml": "->/etc/hostname"},
+	} {
+		if !switchKeyIn(onDisk(t, files), "derp") {
+			t.Errorf("%s: not refused", name)
+		}
+	}
+	if switchKeyIn(onDisk(t, map[string]string{"inventory/group_vars/derp.yml": "ntp: x\n"}), "derp") {
+		t.Error("a small clean file is refused")
+	}
+	// a removed file is not there
+	o := overlay{memTree{"inventory/group_vars/derp.yml": "infra_console: 1\n"}, map[string][]byte{"inventory/group_vars/derp.yml": nil}}
+	if switchKeyIn(o, "derp") {
+		t.Error("removed file still counts")
+	}
+}
+
+func TestOverlayOverATreeThatCannotProbeFailsClosed(t *testing.T) {
+	t.Parallel()
+	o := overlay{listOnly{memTree{}}, map[string][]byte{}}
+	if o.Kind("inventory/group_vars/derp.yml") != entryOther || !o.HasOddEntries("inventory/group_vars/derp") || !switchKeyIn(o, "derp") {
+		t.Error("overlay over a plain tree must fail closed")
+	}
+}

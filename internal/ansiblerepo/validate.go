@@ -757,6 +757,11 @@ func switchKeyIn(t Tree, group string) bool {
 	for _, f := range files {
 		b, ok := t.Read(f)
 		if !ok {
+			// a file that exists but cannot be read here (over the size limit, outside
+			// the clone) is still loaded by Ansible
+			if pr.Kind(f) == entryFile {
+				return true
+			}
 			continue
 		}
 		if bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) {
