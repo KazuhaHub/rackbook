@@ -23,7 +23,8 @@ table, or a key set twice, is an error: the agent exits with code 2 and names th
 | `INFRA_AGENT_SIGNERS` | ignored | Retired in v0.15.0 (the allowed_signers file of the ssh signature). Still accepted, so that a host that has it keeps updating; the agent logs a warning and does nothing with it. |
 | `INFRA_AGENT_MODE` | `verify` | `verify` or `apply` (below). |
 | `INFRA_AGENT_SIGNATURE` | `sigstore` | Retired in v0.15.0: the agent always requires the Sigstore signature. `ssh` and `either` are still accepted (with a deprecation warning in the journal) so that a host configured with them keeps updating; any other value is an error. |
-| `INFRA_AGENT_SIGSTORE_REPO_ID`, `INFRA_AGENT_SIGSTORE_OWNER_ID` | required | GitHub's numeric IDs of the infra repository and of its owner, which the signing certificate must carry. For `KazuhaHub/infra`: `1462297697` and `165913136` (`gh api repos/KazuhaHub/infra -q .id`, `gh api orgs/KazuhaHub -q .id`). |
+| `INFRA_AGENT_SIGSTORE_REPO_ID`, `INFRA_AGENT_SIGSTORE_OWNER_ID` | required (the repository ID not with `INFRA_AGENT_SOURCES`) | GitHub's numeric IDs of the infra repository and of its owner, which the signing certificate must carry. For `KazuhaHub/infra`: `1462297697` and `165913136` (`gh api repos/KazuhaHub/infra -q .id`, `gh api orgs/KazuhaHub -q .id`). The owner ID is always one value. |
+| `INFRA_AGENT_SOURCES` | empty (the one repository `KazuhaHub/infra`) | The repositories whose signed bundles the agent accepts, as comma-separated `owner/name=<numeric repository ID>` pairs with no spaces, for example `KazuhaHub/infra=1462297697,KazuhaHub/ledger=1462697883`. At least one; a malformed pair, a repository ID that is not a number and a repository listed twice are errors. A bundle is accepted only if its statement and its Sigstore certificate (identity and numeric repository ID) name the same listed repository; a statement of one with a certificate of the other is rejected, and so is any repository that is not listed. The forward-only rule compares signing times across all the sources. Names are compared with exact case, so write them as GitHub spells them; a statement whose repository matches a listed name only apart from case is rejected, and the reason says so. The setting replaces `INFRA_AGENT_SIGSTORE_REPO_ID`: if both are set and the single ID is one of the listed IDs, the agent starts, ignores it and logs a warning (so that a host whose `agent.env` still has it can take the bundle that removes it); an ID that is none of the listed ones is a configuration error. An agent older than the release that added it stops on the unknown setting. The hidden `--repo` flag (tests only) cannot be combined with it. |
 | `INFRA_AGENT_INTERVAL` | `5m` | Time between cycles, at least 10 s. Every wait gets a random difference of up to 10 %. |
 | `INFRA_AGENT_STATE_DIR` | `/var/lib/infra-agent` | State directory (below). |
 | `INFRA_AGENT_GITHUB_REPO` | empty (off) | Git URL of the infra repository, for the GitHub fallback (below), for example `git@github.com:KazuhaHub/infra.git`. |
@@ -138,12 +139,12 @@ trusted root (kept current as described below), without contacting Fulcio or Rek
   the certificate chains to a Fulcio certificate authority of the trusted root and was valid at the time of the log entry;
 - the certificate's OIDC issuer is `https://token.actions.githubusercontent.com`;
 - its subject alternative name is exactly `https://github.com/<repo>/.github/workflows/attest-main.yml@refs/heads/main`,
-  where `<repo>` is the repository the agent is configured for (`KazuhaHub/infra`; the statement must name the same one):
+  where `<repo>` is the repository the agent is configured for (`KazuhaHub/infra`, or, with `INFRA_AGENT_SOURCES`, the listed repository that the statement names; the statement must name the same one):
   another repository, another workflow file or another ref (`refs/heads/feature`, a tag) is rejected;
 - the certificate's GitHub extensions agree: build signer URI equal to that name, source
   repository URI `https://github.com/<repo>`, source ref `refs/heads/main`, source repository owner URI
-  `https://github.com/<owner>`, the numeric repository and owner IDs from `INFRA_AGENT_SIGSTORE_REPO_ID` and
-  `INFRA_AGENT_SIGSTORE_OWNER_ID` (so a deleted and re-created repository, or a new owner of the same name, does not
+  `https://github.com/<owner>`, the numeric repository and owner IDs from `INFRA_AGENT_SIGSTORE_REPO_ID` (or the ID of that
+  source in `INFRA_AGENT_SOURCES`) and `INFRA_AGENT_SIGSTORE_OWNER_ID` (so a deleted and re-created repository, or a new owner of the same name, does not
   match), runner environment `github-hosted`, and source repository digest equal to the statement's commit;
 - a signed certificate timestamp (SCT) in the certificate;
 - at least one Rekor transparency log entry whose inclusion is verified against the trusted root, and a verified timestamp

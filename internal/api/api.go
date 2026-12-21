@@ -522,6 +522,9 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 			user["canInfraConsole"] = true
 		}
 	}
+	if s.o.Infra != nil && s.o.Infra.access().NoSecondFactor(s.who(r)) {
+		user["infraNoSecondFactor"] = true // in the admin list or auth.auditors, but a local account with no second factor
+	}
 	if id := s.who(r); id != nil {
 		user["role"], user["authMethod"] = id.EffectiveRole().String(), id.Method
 		for k, v := range map[string]string{"id": id.ID, "email": id.Email, "name": id.Name} {
@@ -590,7 +593,7 @@ func (s *server) meta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) check(w http.ResponseWriter, r *http.Request) {
-	confirmed, _ := gitstore.ConfirmedRecords(r.Context(), s.o.Store.Config().Dir)
+	confirmed, _ := gitstore.ConfirmedRecords(r.Context(), s.o.Store.Config().Dir, s.o.Store.InfraDir())
 	issues, warnings := validate.Split(validate.RunWith(s.o.Store.Ledger(), validate.Options{Confirmed: func(coll, id string) bool { return confirmed[edit.RecordRef(coll, id)] }}))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": len(issues) == 0, "errors": issues, "warnings": warnings})
 }
@@ -773,6 +776,13 @@ func (s *server) acceptRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	if !auth.Can(r.Context(), roles.Manage) {
 		writeError(w, http.StatusForbidden, "forbidden", "only administrators may accept the remote history")
+		return
+	}
+	if id := s.who(r); id == nil || humanOnly(id) != nil {
+		writeError(w, http.StatusForbidden, "forbidden", "only an administrator signed in on the console may accept the remote history")
+		return
+	}
+	if s.needFresh(w, r) { // accepting a rewritten history replaces what every record and the configuration say
 		return
 	}
 	var b struct {

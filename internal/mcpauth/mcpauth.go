@@ -309,6 +309,7 @@ func (r *Resource) MetadataHandler() http.Handler {
 		}
 		doc := map[string]any{
 			"resource":                 m.Resource,
+			"resource_name":            r.Config().MCPDisplayName(),
 			"authorization_servers":    issuers,
 			"bearer_methods_supported": []string{"header"},
 		}

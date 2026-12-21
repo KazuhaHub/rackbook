@@ -28,7 +28,7 @@ func newMCP() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return mcpserver.RunStdio(ctx, mcpserver.New(store.Ledger, version))
+			return mcpserver.RunStdio(ctx, mcpserver.NewWithOptions(mcpserver.Options{Source: store.Ledger, Version: version, Title: store.Config().MCPDisplayName()}))
 		},
 	}
 }

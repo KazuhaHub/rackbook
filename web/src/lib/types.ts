@@ -58,13 +58,15 @@ export type MetaUser = {
   canAdmin?: boolean
   /** on auth.auditors: reads the audit areas of Activity and the audit status; a capability next to the role, no write */
   auditor?: boolean
-  /** may see the read-only /infra pages (listed in --infra-admins, signed in with the console login) */
+  /** may see the /infra pages (an infra administrator or auditor, signed in as a person) */
   canInfra?: boolean
   /** may also edit it: the editors are on and the server is not read-only (a recent sign-in is still needed per save) */
   canInfraWrite?: boolean
+  /** named in the admin list or auditors, but a local account with no second factor: not an infra administrator or auditor until it has one */
+  infraNoSecondFactor?: boolean
   /** may use the remote console of the machines under /infra (an infra administrator, the console is on and the server is not read-only) */
   canInfraConsole?: boolean
-  /** listed in --infra-auditors: reads /infra without secrets, edits nothing */
+  /** an infra auditor: reads /infra without secrets, edits nothing */
   infraAuditor?: boolean
   /** the language this person chose (server-side preference); absent = none chosen */
   locale?: string

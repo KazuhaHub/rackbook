@@ -28,7 +28,7 @@ commit. That takes minutes and leaves git history.
 |---|---|---|
 | A hub | Can hold back or delay configuration and read reports. Cannot make a machine run anything. | The same. It also sees that a session exists (host, time, size). It cannot read or change what is sent. |
 | The Rackbook server | Root on every host through a commit: minutes, visible in git. | Root on every host with the console on, at once, with no commit. The machine's own log and the second hub record it. |
-| An administrator's browser session | Can use the editors while the sign-in is recent (12 hours). | Can also open a console, but only within a shorter window (15 minutes). |
+| An administrator's browser session | Can use the editors while the sign-in is recent (12 hours). | Can also open a console, with the same single window (12 hours). |
 | Whoever manages the identity provider | Can make someone an infra administrator. | The same. |
 
 What no design removes: Rackbook serves the page. A compromised Rackbook can
@@ -88,7 +88,7 @@ carries (`all.vars`, group `vars`, host entries).
 If the setting is missing or wrong, the console is off and the agent carries
 on with everything else. One session per machine at a time. A session ends
 after 30 minutes, or 10 minutes idle. Opening one needs a sign-in in the last
-15 minutes.
+12 hours, the same fresh sign-in as the editors.
 
 Ways to switch it off, any one enough: remove the setting; create
 `/etc/infra/console.off` on the machine; turn off the flag on Rackbook;
@@ -161,8 +161,9 @@ parts are wanted: (a) first, and (b) planned as phase 5.
    together with the same for commits.
 3. **Terminal as root.** Recommended: every tier already means root.
 4. **No terminal transcripts.** Recommended: they would collect secrets.
-5. **Limits:** 30 minutes, 10 idle, one session per machine, sign-in within 15
-   minutes with a real prompt. Recommended.
+5. **Limits:** 30 minutes, 10 idle, one session per machine, a fresh sign-in
+   (the one of every path that acts as root: 12 hours, with any sign-in
+   method). Recommended.
 6. **Packages.** The owner asked for package management. Upgrades are in
    phase 1. Installing and removing by hand makes machines differ from the
    repository. Two choices: (a) install and remove stay in the repository, as
@@ -193,10 +194,13 @@ settled something the design left open.
    interrupted package install without SSH.
 4. **The console hub is named in the host's setting** (`hub` in `console.json`). "Tell both hubs" means every hub of the
    token gets the witness events, but only the named hub carries console traffic.
-5. **The 15-minute sign-in window needs forced re-authentication.** Today a repeated sign-in can complete silently when the
-   identity provider still has a session, so it proves nothing. Making the window real needs a sign-in that asks the
-   provider to authenticate again and checks when it happened. That belongs to the Rackbook side and is done there; it is
-   not part of the hub and agent release.
+5. **The sign-in is the shared fresh sign-in, not a rule of the console's own.** The console first had a window of its own (15
+   minutes, single sign-on only). The fresh sign-in that Rackbook now asks of everything that acts as root replaced it: 12 hours
+   (`auth.FreshSignInWindow`), by single sign-on (a sign-in that asked the provider again, checked against `auth_time`), a
+   passkey with user verification, or a local account's password and second factor. The console uses the same gate and the
+   same refusal as the infra editors and the secrets. Who may use it is whoever the infra administrators are, by either form of
+   the list (`--infra-admins`, or with `--infra-dir` the `admin` role of `auth.roles`). It is not part of the hub and agent
+   release.
 6. **One session per action.** Rackbook opens a session for each action and ends it when the action is done, so the run id is
    always 1 and a browser that leaves cannot leave a session open. The cost is one challenge per action; the gain is that the
    audit entry, the hub's session and the agent's journal all describe the same single action.

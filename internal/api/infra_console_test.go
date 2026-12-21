@@ -184,6 +184,12 @@ const cInventory = `all:
 // newCEnv makes a repository whose alpha has an age key that is in its SOPS rule, beta one that is not, and gamma none.
 func newCEnv(t *testing.T, fc *fakeConsole, tweak func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions), admins ...string) *cEnv {
 	t.Helper()
+	return newCEnvX(t, fc, wExtra{}, tweak, admins...)
+}
+
+// newCEnvX is newCEnv with the ledger directory and the local accounts of the environment given (x.seed is the console's own).
+func newCEnvX(t *testing.T, fc *fakeConsole, x wExtra, tweak func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions), admins ...string) *cEnv {
+	t.Helper()
 	hostID, _ := age.GenerateX25519Identity()
 	betaID, _ := age.GenerateX25519Identity()
 	adminID, _ := age.GenerateX25519Identity()
@@ -200,7 +206,8 @@ func newCEnv(t *testing.T, fc *fakeConsole, tweak func(o *api.Options, io *api.I
 		".sops.yaml": "creation_rules:\n  - path_regex: ^secrets/alpha\\.sops\\.yaml$\n    age: " + adminID.Recipient().String() + "," + e.hostKey + "\n" +
 			"  - path_regex: ^secrets/beta\\.sops\\.yaml$\n    age: " + adminID.Recipient().String() + "\n",
 	}
-	e.wEnv = newWEnvX(t, wExtra{seed: seed}, func(o *api.Options, io *api.InfraOptions) {
+	x.seed = seed
+	e.wEnv = newWEnvX(t, x, func(o *api.Options, io *api.InfraOptions) {
 		o.Audit = e.log
 		c := &api.ConsoleOptions{Client: fc, HostsCache: -1}
 		e.console = c
@@ -391,7 +398,7 @@ func TestConsoleIsForInfraAdministratorsOnly(t *testing.T) {
 			t.Errorf("%s: state %d %v", name, code, body)
 		}
 	}
-	// a local account never gets as far as an infra route (the test sessions give it no role at all)
+	// with the --infra-admins list only the identity provider's sessions count: a local account is not on it
 	local := map[string]string{"X-User": "me@kazuha.org", "X-Method": auth.MethodLocal, "X-Fresh-Age": "30"}
 	if code, _, _ := e.run(t, "alpha", runOK, local); code != http.StatusForbidden {
 		t.Errorf("local account: run %d", code)
@@ -411,20 +418,100 @@ func TestConsoleIsForInfraAdministratorsOnly(t *testing.T) {
 	}
 }
 
+// newOneListConsole is a console in the one-list form (--infra-dir): the infra administrators are the admin role of auth.roles.
+func newOneListConsole(t *testing.T, fc *fakeConsole) *cEnv {
+	t.Helper()
+	dir := testutil.CopyExample(t)
+	p := filepath.Join(dir, "rackbook.yml")
+	base, _ := os.ReadFile(p)
+	if err := os.WriteFile(p, append(append([]byte{}, base...), oneListBlock...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return newCEnvX(t, fc, wExtra{dir: dir, local: activeLocal{"ops": true, "nofa": true, "audnofa": true}}, func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions) {
+		io.Admins = nil
+		io.Access = &auth.InfraAccess{OneList: true}
+		io.Access.Bind(o.Auth)
+	})
+}
+
+// With one list (--infra-dir) the console is for whoever the admin role of auth.roles names, by any of a person's own sign-ins.
+func TestConsoleOneListAdministrators(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{hosts: []string{"alpha"}}
+	e := newOneListConsole(t, fc)
+	for name, hdr := range map[string]map[string]string{
+		"single sign-on":   {"X-User": "me@kazuha.org"},
+		"passkey":          {"X-User": "me@kazuha.org", "X-Method": auth.MethodPasskey},
+		"local account":    {"X-User": "local:ops", "X-Method": auth.MethodLocal},
+		"subject identity": {"X-User": "oidc:sub-9"},
+		"group by GUID":    {"X-User": "someone@else.org", "X-Groups": entraGroup},
+	} {
+		if code, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, hdr); code != 200 || body["state"] != "listening" || body["fresh"] != true {
+			t.Errorf("%s: state %d %v", name, code, body)
+		}
+		if code, body, _ := e.run(t, "alpha", runOK, hdr); code != 200 {
+			t.Errorf("%s: run %d %v", name, code, body)
+		}
+	}
+	for name, hdr := range map[string]map[string]string{
+		"editor":                        {"X-User": "editor@kazuha.org"},
+		"viewer":                        {"X-User": "viewer@kazuha.org"},
+		"infra auditor":                 {"X-User": "aud@kazuha.org"},
+		"another person's local name":   {"X-User": "local:other", "X-Method": auth.MethodLocal},
+		"a look-alike of a local admin": {"X-User": "local:ops"},
+		"admin, API token":              {"Authorization": "Bearer token"},
+		"admin, OAuth token":            {"Authorization": "Bearer oauth"},
+		"admin, MCP token":              {"Authorization": "Bearer mcphub"},
+	} {
+		// 403 whichever gate says it: the infra one (forbidden), or the sign-in's own for a name that has no role at all
+		if code, body, _ := e.run(t, "alpha", runOK, hdr); code != http.StatusForbidden {
+			t.Errorf("%s: run %d %v", name, code, body)
+		}
+		if code, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, hdr); code != http.StatusForbidden {
+			t.Errorf("%s: state %d %v", name, code, body)
+		}
+	}
+	// a local administrator with no second factor is nobody, and is told why
+	noFactor := map[string]string{"X-User": "local:nofa", "X-Method": auth.MethodLocal, "X-No-Second-Factor": "1"}
+	for _, code := range []func() (int, map[string]any){
+		func() (int, map[string]any) { c, b, _ := e.run(t, "alpha", runOK, noFactor); return c, b },
+		func() (int, map[string]any) {
+			c, b, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, noFactor)
+			return c, b
+		},
+	} {
+		if c, b := code(); c != http.StatusForbidden || b["error"] != "fresh_signin_unavailable" || b["reason"] != "no_second_factor" {
+			t.Errorf("no second factor: %d %v", c, b)
+		}
+	}
+	// the page is told who has the console
+	if _, m, _ := e.do(t, "GET", "/api/meta", nil, map[string]string{"X-User": "local:ops", "X-Method": auth.MethodLocal}); m["user"].(map[string]any)["canInfraConsole"] != true {
+		t.Errorf("meta: %v", m["user"])
+	}
+	if fc.openCount() != 3+2 { // the five administrators' runs: the refused ones never reached the machine
+		t.Errorf("opens %d", fc.openCount())
+	}
+}
+
 func TestConsoleNeedsAFreshSignIn(t *testing.T) {
 	t.Parallel()
 	fc := &fakeConsole{}
 	e := newCEnv(t, fc, nil)
-	for name, hdr := range map[string]map[string]string{
-		"never signed in again": {"X-User": "me@kazuha.org"},
-		"16 minutes ago":        {"X-User": "me@kazuha.org", "X-Fresh-Age": "960"},
-		"15 minutes ago":        {"X-User": "me@kazuha.org", "X-Fresh-Age": "900"},
-	} {
+	// the window is auth.FreshSignInWindow (12 hours), the one of every path that acts as root; the sign-in of an ordinary session
+	// (a minute ago) is fresh
+	stale := map[string]map[string]string{
+		"never signed in again":  {"X-User": "me@kazuha.org", "X-Fresh-Age": "none"},
+		"just over twelve hours": {"X-User": "me@kazuha.org", "X-Fresh-Age": "43201"},
+		"exactly twelve hours":   {"X-User": "me@kazuha.org", "X-Fresh-Age": "43200"},
+		"a day ago":              {"X-User": "me@kazuha.org", "X-Fresh-Age": "86400"},
+	}
+	for name, hdr := range stale {
 		code, body, _ := e.run(t, "alpha", runOK, hdr)
-		if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["maxAgeSeconds"] != float64(900) || body["signin"] == "" {
+		if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["maxAgeSeconds"] != float64(43200) ||
+			body["method"] != "sso" || body["signin"] != auth.FreshSignInPath {
 			t.Errorf("%s: %d %v", name, code, body)
 		}
-		if _, has := body["signedInAt"]; has != (hdr["X-Fresh-Age"] != "") {
+		if _, has := body["signedInAt"]; has != (hdr["X-Fresh-Age"] != "none") {
 			t.Errorf("%s: signedInAt %v", name, body["signedInAt"])
 		}
 	}
@@ -432,12 +519,43 @@ func TestConsoleNeedsAFreshSignIn(t *testing.T) {
 		t.Error("dialled")
 	}
 	evs := e.events(t)
-	if len(evs) != 3 || evs[0].Event != "console_refused" || evs[0].Code != "fresh_signin_required" || evs[0].Host != "alpha" || evs[0].Identity != "me@kazuha.org" {
+	if len(evs) != len(stale) || evs[0].Event != "console_refused" || evs[0].Code != "fresh_signin_required" || evs[0].Host != "alpha" || evs[0].Identity != "me@kazuha.org" {
 		t.Errorf("events %+v", evs)
 	}
-	// 14 minutes is fine
-	if code, body, _ := e.run(t, "alpha", runOK, map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "840"}); code != 200 {
-		t.Errorf("14 minutes: %d %v", code, body)
+	// just under twelve hours, and a sign-in that is as old as the session, are fine
+	for name, hdr := range map[string]map[string]string{
+		"just under twelve hours": {"X-User": "me@kazuha.org", "X-Fresh-Age": "43199"},
+		"an ordinary sign-in":     {"X-User": "me@kazuha.org"},
+	} {
+		if code, body, _ := e.run(t, "alpha", runOK, hdr); code != 200 {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+	}
+}
+
+func TestConsoleFreshSignInRefusalsAreWorded(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{}
+	// one list: a passkey and a local account are administrators too, and each is told how to renew its sign-in
+	e := newOneListConsole(t, fc)
+	for name, c := range map[string]struct {
+		hdr            map[string]string
+		method, signin string
+	}{
+		"passkey": {map[string]string{"X-User": "me@kazuha.org", "X-Method": auth.MethodPasskey}, "passkey", auth.PasskeyFreshPath},
+		"local":   {map[string]string{"X-User": "local:ops", "X-Method": auth.MethodLocal}, "local", auth.FreshLocalPath},
+	} {
+		hdr := hdrPlus(c.hdr, "X-Fresh-Age", "none")
+		code, body, _ := e.run(t, "alpha", runOK, hdr)
+		if code != http.StatusForbidden || body["error"] != "fresh_signin_required" || body["method"] != c.method || body["signin"] != c.signin || body["maxAgeSeconds"] != float64(43200) {
+			t.Errorf("%s: %d %v", name, code, body)
+		}
+		if code, body, _ := e.run(t, "alpha", runOK, hdrPlus(c.hdr, "X-Fresh-Age", "43201")); code != http.StatusForbidden || body["error"] != "fresh_signin_required" {
+			t.Errorf("%s, too old: %d %v", name, code, body)
+		}
+	}
+	if fc.openCount() != 0 {
+		t.Error("dialled")
 	}
 }
 
@@ -760,11 +878,11 @@ func TestConsoleState(t *testing.T) {
 		return code, body
 	}
 	code, body := get("alpha", fresh)
-	if code != 200 || body["state"] != "listening" || body["fresh"] != true || body["maxAgeSeconds"] != float64(900) {
+	if code != 200 || body["state"] != "listening" || body["fresh"] != true || body["maxAgeSeconds"] != float64(43200) || body["method"] != nil || body["signin"] != nil {
 		t.Fatalf("%d %v", code, body)
 	}
 	signedIn := e.now.Add(-30 * time.Second).UTC().Format(time.RFC3339)
-	if body["signedInAt"] != signedIn || body["freshUntil"] != e.now.Add(-30*time.Second).Add(15*time.Minute).UTC().Format(time.RFC3339) {
+	if body["signedInAt"] != signedIn || body["freshUntil"] != e.now.Add(-30*time.Second).Add(auth.FreshSignInWindow).UTC().Format(time.RFC3339) {
 		t.Errorf("times %v", body)
 	}
 	acts := body["actions"].([]any)
@@ -780,11 +898,16 @@ func TestConsoleState(t *testing.T) {
 	if _, body = get("beta", fresh); body["state"] != "not_listening" {
 		t.Errorf("%v", body)
 	}
-	// not signed in again: not fresh, and no times to give
-	if _, body = get("alpha", me); body["fresh"] != false || body["freshUntil"] != nil || body["signedInAt"] != nil {
+	// never signed in again: not fresh, no times to give, and how to renew it, as the infra editors' state says
+	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "none"}); body["fresh"] != false || body["freshUntil"] != nil || body["signedInAt"] != nil ||
+		body["method"] != "sso" || body["signin"] != auth.FreshSignInPath || body["maxAgeSeconds"] != float64(43200) {
 		t.Errorf("%v", body)
 	}
-	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "1000"}); body["fresh"] != false || body["freshUntil"] != nil || body["signedInAt"] == nil {
+	// older than the window: the time of the sign-in is told, the end of its freshness is not
+	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "43201"}); body["fresh"] != false || body["freshUntil"] != nil || body["signedInAt"] == nil || body["method"] != "sso" {
+		t.Errorf("%v", body)
+	}
+	if _, body = get("alpha", map[string]string{"X-User": "me@kazuha.org", "X-Fresh-Age": "43199"}); body["fresh"] != true {
 		t.Errorf("%v", body)
 	}
 	fc.hostsErr = errors.New("no hub")

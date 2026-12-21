@@ -94,7 +94,7 @@ func (s *server) accountsAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// accountsWrite is the start of every change: an administrator, local accounts available, a recent authentication, an audit log that
+// accountsWrite is the start of every change: an administrator, local accounts available, a fresh sign-in, an audit log that
 // can be written (every account change fails closed without it, 10).
 func (s *server) accountsWrite(w http.ResponseWriter, r *http.Request) bool {
 	if !s.accountsAdmin(w, r) {
@@ -104,7 +104,7 @@ func (s *server) accountsWrite(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusNotFound, "local_unavailable", "local accounts are not available on this server: it has no state key")
 		return false
 	}
-	if s.o.Auth.RequireRecentAuth(w, r) { // a person from single sign-on signs in at the provider again
+	if s.needFresh(w, r) { // inviting, resetting, unlocking, a role, disabling, removing: a fresh sign-in, by whatever method
 		return false
 	}
 	if s.o.Audit != nil && !s.o.Audit.Writable() {
@@ -487,8 +487,23 @@ func (s *server) mineTOTPRemove(w http.ResponseWriter, r *http.Request) {
 	s.mineDone(w, s.o.Accounts.RemoveTOTP(w, r, u))
 }
 
+// localFresh is local plus a fresh sign-in: adding a passkey to one's own account gives a way to sign in as the account, and so
+// is one of the actions that need it. The exception is an account with no second factor yet: it can never be fresh, and its first
+// authenticator or passkey is how it becomes able to, so for it this keeps the recent authentication of localWrite. The other changes of one's own account (password, authenticator, renaming and removing a
+// passkey, ending sessions) keep the recent authentication of localWrite.
+func (s *server) localFresh(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if id := auth.FromContext(r.Context()); id != nil && id.NoSecondFactor {
+		return s.localWrite(w, r)
+	}
+	u, ok := s.local(w, r)
+	if !ok || s.needFresh(w, r) {
+		return "", false
+	}
+	return u, true
+}
+
 func (s *server) minePasskeyBegin(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.localWrite(w, r)
+	u, ok := s.localFresh(w, r)
 	if !ok {
 		return
 	}
@@ -501,7 +516,7 @@ func (s *server) minePasskeyBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) minePasskeyFinish(w http.ResponseWriter, r *http.Request) {
-	u, ok := s.localWrite(w, r)
+	u, ok := s.localFresh(w, r)
 	if !ok {
 		return
 	}

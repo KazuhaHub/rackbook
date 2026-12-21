@@ -231,6 +231,37 @@ func (o OIDC) IdentityClaimRisk() (claim string, risky bool) {
 	return claim, true
 }
 
+// EffectiveIdentityClaim is the claim a sign-in takes the identity from: "sub" for identity: subject, else the
+// identity claim (default preferred_username). It is the value RACKBOOK_OIDC_IDENTITY_CLAIM pins.
+func (o OIDC) EffectiveIdentityClaim() string {
+	if o.BySubject() {
+		return "sub"
+	}
+	c, _ := o.ClaimsOrDefault()
+	return c
+}
+
+// IsEntraIssuer recognises the issuer URL of Microsoft Entra: the public, US government and China clouds, the
+// legacy sts.windows.net, and External ID (ciamlogin.com) and B2C tenants. The host is matched without regard to
+// case and an explicit :443 is ignored; any other port is not Entra.
+func IsEntraIssuer(issuer string) bool {
+	u, err := url.Parse(issuer)
+	return err == nil && IsEntraURL(u)
+}
+
+// IsEntraURL is IsEntraIssuer for a parsed issuer URL.
+func IsEntraURL(u *url.URL) bool {
+	if p := u.Port(); p != "" && p != "443" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	switch h {
+	case "login.microsoftonline.com", "login.microsoftonline.us", "login.chinacloudapi.cn", "login.partner.microsoftonline.cn", "sts.windows.net":
+		return true
+	}
+	return strings.HasSuffix(h, ".b2clogin.com") || strings.HasSuffix(h, ".ciamlogin.com")
+}
+
 // ClaimsOrDefault returns the identity and name claims.
 func (o OIDC) ClaimsOrDefault() (identity, name string) {
 	identity, name = o.IdentityClaim, o.NameClaim

@@ -150,6 +150,7 @@ const (
 	NoteControl        = "control_chars"
 	NoteFormat         = "format_chars"
 	NoteInvalid        = "invalid"
+	NoteNotExact       = "not_exact" // /infra is in the data repository: this list names infra people one by one
 	NoteWildcardAdmin  = "wildcard_admin"
 	NoteWildcardEdit   = "wildcard_editor"
 	NoteNoSSO          = "no_sso"
@@ -333,6 +334,12 @@ func AnnotateLocal(cfg *config.Config, l Lists, local Local) Annotated {
 				e.Notes = append(e.Notes, Note{Level: LevelError, Code: NoteInvalid, Message: err.Error()})
 			default:
 				e.Kind = info.Kind
+				if cfg != nil && cfg.ExactInfraLists && (n == ListAdmin || n == ListAuditors) {
+					// with --infra-dir the admin list and auditors are the infra administrators and auditors
+					if err := roles.CheckExact(yamlPath[n], []string{s}, config.IsEntraIssuer(cfg.Auth.Login.OIDC.Issuer)); err != nil {
+						e.Notes = append(e.Notes, Note{Level: LevelError, Code: NoteNotExact, Message: err.Error()})
+					}
+				}
 				e.Notes = append(e.Notes, kindNotes(cfg, n, info, local)...)
 				if seen[info.Key] {
 					e.Notes = append(e.Notes, Note{Level: LevelWarning, Code: NoteDuplicate, Message: "listed twice in this list"})

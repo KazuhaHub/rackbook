@@ -182,8 +182,10 @@ func (s *server) rolesView(r *http.Request) map[string]any {
 		"authMode": s.o.Auth.Mode(),
 		// the v0.1 auth.editors list: read as editor entries, never changed here
 		"editors": nonNilStrings(cfg.Auth.Editors),
-		// the /infra administrators and auditors are set by the deployment (flags), not here
-		"infra": s.o.Infra != nil,
+		// the /infra administrators and auditors are set by the deployment (flags), not here, unless
+		// /infra is in this repository (--infra-dir): then they are the admin list and auditors below
+		"infra":        s.o.Infra != nil,
+		"infraOneList": s.o.Infra != nil && s.o.Infra.Access.IsOneList(),
 	}
 	if s.o.Infra != nil {
 		// the one group or app role each of the two flags names, if any ("group:<id>", "app-role:<value>")
@@ -267,7 +269,7 @@ func nonNilWarnings(w []rolesedit.Warning) []rolesedit.Warning {
 
 // rolesSave commits the change.
 func (s *server) rolesSave(w http.ResponseWriter, r *http.Request) {
-	if !s.rolesAdmin(w, r) || !s.writable(w, r, roles.Manage) || s.rolesDegraded(w) || s.o.Auth.RequireRecentAuth(w, r) {
+	if !s.rolesAdmin(w, r) || !s.writable(w, r, roles.Manage) || s.rolesDegraded(w) || s.needFresh(w, r) {
 		return
 	}
 	req, ok := s.rolesRequest(w, r)

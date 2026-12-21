@@ -49,6 +49,15 @@ func (s *Service) LocalRole(username string) roles.Role {
 	return s.roleOf(&auth.Identity{ID: roles.LocalPrefix + username, Method: auth.MethodLocal})
 }
 
+// InfraOnLogin records on a login event how the person is an infra administrator or auditor (the same fields as the
+// single sign-on login event), as the lists say it now. It does nothing without /infra.
+func (s *Service) InfraOnLogin(id *auth.Identity, e *audit.Event) {
+	if s.o.Infra == nil || id == nil {
+		return
+	}
+	e.InfraVia, e.InfraAuditorVia = s.o.Infra.Via(id, s.now())
+}
+
 // ErrLocalSessionRefused is returned by IssueLocal for an account that is not live.
 var ErrLocalSessionRefused = errors.New("the account cannot hold a session")
 

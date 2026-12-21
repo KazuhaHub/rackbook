@@ -61,7 +61,7 @@ const (
 var legacySignatureModes = []string{"ssh", "either"}
 
 // Settings are the keys that agent.env (and the environment) may carry. Anything else with the prefix is an error.
-var settingKeys = []string{"TOKEN", "HOST", "AGE_KEY", "SIGNERS", "MODE", "SIGNATURE", "SIGSTORE_REPO_ID", "SIGSTORE_OWNER_ID", "INTERVAL", "STATE_DIR", "LOG_FORMAT", "LOG_LEVEL", "GITHUB_REPO", "GITHUB_KEY", "GITHUB_KNOWN_HOSTS", "GITHUB_APP_ID", "GITHUB_APP_KEY"}
+var settingKeys = []string{"TOKEN", "HOST", "AGE_KEY", "SIGNERS", "MODE", "SIGNATURE", "SIGSTORE_REPO_ID", "SIGSTORE_OWNER_ID", "SOURCES", "INTERVAL", "STATE_DIR", "LOG_FORMAT", "LOG_LEVEL", "GITHUB_REPO", "GITHUB_KEY", "GITHUB_KNOWN_HOSTS", "GITHUB_APP_ID", "GITHUB_APP_KEY"}
 
 // ConfigError is a problem with the configuration: the caller exits with the usage code (2).
 type ConfigError struct{ Err error }
@@ -80,14 +80,18 @@ type Config struct {
 	AgeKey string
 	Mode   string
 	// SigstoreRepoID and SigstoreOwnerID are GitHub's numeric IDs of the infra repository and of its owner, which the
-	// signing certificate must carry (required).
+	// signing certificate must carry. SigstoreOwnerID is always required; SigstoreRepoID is required unless Sources is set.
 	SigstoreRepoID, SigstoreOwnerID string
-	Interval                        time.Duration
-	StateDir                        string
+	// Sources is the set of repositories the agent trusts (INFRA_AGENT_SOURCES), each with its numeric repository ID.
+	// Empty means the single source of Repo and SigstoreRepoID; see TrustedSources.
+	Sources  []Source
+	Interval time.Duration
+	StateDir string
 	// Warnings are deprecation notes about the settings (INFRA_AGENT_SIGNATURE other than sigstore, INFRA_AGENT_SIGNERS);
 	// the command line logs them once at start.
 	Warnings []string
-	// Repo is the repository the bundle statement must name.
+	// Repo is the repository the bundle statement must name when Sources is empty. The hidden --repo flag sets it (tests);
+	// with Sources it must stay at DefaultRepo.
 	Repo string
 	// GitHubRepo is the git URL of the repository to fall back to when no hub gives a bundle ("" turns the fallback
 	// off); GitHubKey and GitHubKnownHosts are the SSH key and known_hosts file used to reach it.
@@ -104,6 +108,71 @@ var (
 	githubURLRe = regexp.MustCompile(`^(ssh://[A-Za-z0-9@._:\[\]%/~+-]+|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~+-]+)$`)
 	safePathRe  = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 )
+
+// Source is a repository whose signed bundles the agent accepts: its name (owner/name) and GitHub's numeric ID.
+type Source struct{ Repo, RepoID string }
+
+// sourceRepoRe is the owner/name syntax of a source; it is the one of the bundle statement's repo line.
+var sourceRepoRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$`)
+
+// ParseSources parses INFRA_AGENT_SOURCES: comma-separated owner/name=<numeric repository ID> pairs, at least one, no
+// repository twice. Spaces around the pieces are not allowed.
+func ParseSources(v string) ([]Source, error) {
+	var out []Source
+	for _, item := range strings.Split(v, ",") {
+		repo, id, ok := strings.Cut(item, "=")
+		if !ok || !sourceRepoRe.MatchString(repo) {
+			return nil, fmt.Errorf("%q: want owner/name=<numeric repository ID>", item)
+		}
+		if !idRe.MatchString(id) {
+			return nil, fmt.Errorf("%q: the repository ID %q is not a number", item, id)
+		}
+		for _, s := range out {
+			if strings.EqualFold(s.Repo, repo) {
+				return nil, fmt.Errorf("%s is listed twice", repo)
+			}
+		}
+		out = append(out, Source{Repo: repo, RepoID: id})
+	}
+	return out, nil
+}
+
+// TrustedSources is what the agent trusts: Sources if the setting is there, otherwise the one repository of Repo and
+// SigstoreRepoID.
+func (c Config) TrustedSources() []Source {
+	if len(c.Sources) > 0 {
+		return c.Sources
+	}
+	return []Source{{Repo: c.Repo, RepoID: c.SigstoreRepoID}}
+}
+
+// sourceNamed is the trusted source with this repository name (an exact match).
+func (c Config) sourceNamed(repo string) (Source, bool) {
+	for _, s := range c.TrustedSources() {
+		if s.Repo == repo {
+			return s, true
+		}
+	}
+	return Source{}, false
+}
+
+// sourceFold is the trusted source whose name equals repo apart from case.
+func (c Config) sourceFold(repo string) (Source, bool) {
+	for _, s := range c.TrustedSources() {
+		if strings.EqualFold(s.Repo, repo) {
+			return s, true
+		}
+	}
+	return Source{}, false
+}
+
+func (c Config) sourceNames() string {
+	var names []string
+	for _, s := range c.TrustedSources() {
+		names = append(names, s.Repo)
+	}
+	return strings.Join(names, ", ")
+}
 
 var idRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
@@ -220,10 +289,27 @@ func FromValues(vals map[string]string, environ func(string) (string, bool)) (Co
 			c.Warnings = append(c.Warnings, fmt.Sprintf("%sSIGNATURE=%s is deprecated: the agent now always requires the Sigstore signature, as with sigstore", EnvPrefix, v))
 		}
 	}
-	for _, k := range []struct {
+	ids := []struct {
 		key string
 		dst *string
-	}{{"SIGSTORE_REPO_ID", &c.SigstoreRepoID}, {"SIGSTORE_OWNER_ID", &c.SigstoreOwnerID}} {
+	}{{"SIGSTORE_REPO_ID", &c.SigstoreRepoID}, {"SIGSTORE_OWNER_ID", &c.SigstoreOwnerID}}
+	if v := get("SOURCES"); v != "" {
+		srcs, err := ParseSources(v)
+		if err != nil {
+			return c, configErrorf("%sSOURCES: %v", EnvPrefix, err)
+		}
+		c.Sources = srcs
+		// A SIGSTORE_REPO_ID left from before is harmless when it is one of the listed IDs (an agent that stops on its
+		// own new agent.env could not fetch the bundle that fixes it); a different one is two truths, so an error.
+		if old := get("SIGSTORE_REPO_ID"); old != "" {
+			if !slices.ContainsFunc(srcs, func(s Source) bool { return s.RepoID == old }) {
+				return c, configErrorf("%sSIGSTORE_REPO_ID %s is none of the repository IDs in %sSOURCES: remove %sSIGSTORE_REPO_ID", EnvPrefix, old, EnvPrefix, EnvPrefix)
+			}
+			c.Warnings = append(c.Warnings, EnvPrefix+"SIGSTORE_REPO_ID is ignored because "+EnvPrefix+"SOURCES is set")
+		}
+		ids = ids[1:]
+	}
+	for _, k := range ids {
 		v := get(k.key)
 		if v == "" {
 			return c, configErrorf("%s%s is required (GitHub's numeric ID; `gh api repos/<owner>/<repo> -q .id`, `gh api users/<owner> -q .id`)", EnvPrefix, k.key)

@@ -446,7 +446,7 @@ func (a *Agent) acceptFiles(ctx context.Context, st *State, files bundle.Files) 
 	if err != nil {
 		return bundle.Statement{}, 0, local(err)
 	}
-	stmt, err := CheckStatement(files.Statement, a.Cfg.Repo, files.Tarball)
+	stmt, err := CheckStatement(files.Statement, a.statementRepo(files.Statement), files.Tarball)
 	if err != nil {
 		return stmt, 0, err
 	}

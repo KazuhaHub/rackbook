@@ -58,6 +58,11 @@ type actOpts struct {
 	readOnly bool
 	runner   gitstore.Runner // runs the store's git commands (nil = the real git)
 	auditOpt audit.Options
+	// infraDir keeps the infra tree under infra/ of the ledger (--infra-dir) instead of a repository of its own,
+	// with the infra editors on.
+	infraDir bool
+	// statusFile is the hub's status.json (nil Infra status when empty)
+	statusFile string
 }
 
 // newActEnv is a ledger with roles, git (a bare origin and a laptop clone for
@@ -69,6 +74,15 @@ func newActEnv(t *testing.T, o actOpts) *actEnv {
 	e := &actEnv{root: t.TempDir()}
 	e.bare, e.laptop = filepath.Join(e.root, "origin.git"), filepath.Join(e.root, "laptop")
 	seed := withRoles(t, testutil.CopyExample(t))
+	if o.infraDir {
+		for rel, body := range map[string]string{"infra/inventory/hosts.yml": infraInventory, "infra/inventory/host_vars/alpha.yml": infraAlphaVars, "infra/secrets/alpha.sops.yaml": "ENC[AES256_GCM,data:abc]\n"} {
+			p := filepath.Join(seed, rel)
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	sh(t, e.root, "init", "--bare", "-b", "main", e.bare)
 	sh(t, seed, "init", "-b", "main")
 	sh(t, seed, "add", ".")
@@ -92,29 +106,33 @@ func newActEnv(t *testing.T, o actOpts) *actEnv {
 	}
 
 	// the infra repository
-	e.infraBare, e.infraSeed = filepath.Join(e.root, "infra.git"), filepath.Join(e.root, "infra-seed")
-	work := filepath.Join(e.root, "infra-work")
-	sh(t, e.root, "init", "--bare", "--initial-branch=main", e.infraBare)
-	sh(t, e.root, "clone", e.infraBare, e.infraSeed)
-	for rel, body := range map[string]string{"inventory/hosts.yml": infraInventory, "inventory/host_vars/alpha.yml": infraAlphaVars, "secrets/alpha.sops.yaml": "ENC[AES256_GCM,data:abc]\n"} {
-		p := filepath.Join(e.infraSeed, rel)
-		_ = os.MkdirAll(filepath.Dir(p), 0o755)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+	var repo *ansiblerepo.Repo
+	var err error
+	if !o.infraDir {
+		e.infraBare, e.infraSeed = filepath.Join(e.root, "infra.git"), filepath.Join(e.root, "infra-seed")
+		work := filepath.Join(e.root, "infra-work")
+		sh(t, e.root, "init", "--bare", "--initial-branch=main", e.infraBare)
+		sh(t, e.root, "clone", e.infraBare, e.infraSeed)
+		for rel, body := range map[string]string{"inventory/hosts.yml": infraInventory, "inventory/host_vars/alpha.yml": infraAlphaVars, "secrets/alpha.sops.yaml": "ENC[AES256_GCM,data:abc]\n"} {
+			p := filepath.Join(e.infraSeed, rel)
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sh(t, e.infraSeed, "add", ".")
+		sh(t, e.infraSeed, "commit", "-m", "add hosts")
+		sh(t, e.infraSeed, "push", "origin", "HEAD:refs/heads/main")
+		sh(t, e.root, "clone", "--branch", "main", e.infraBare, work)
+		repo, err = ansiblerepo.New(ansiblerepo.Options{Dir: work, Branch: "main"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if err := repo.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		e.infra = repo
 	}
-	sh(t, e.infraSeed, "add", ".")
-	sh(t, e.infraSeed, "commit", "-m", "add hosts")
-	sh(t, e.infraSeed, "push", "origin", "HEAD:refs/heads/main")
-	sh(t, e.root, "clone", "--branch", "main", e.infraBare, work)
-	repo, err := ansiblerepo.New(ansiblerepo.Options{Dir: work, Branch: "main"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.Refresh(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	e.infra = repo
 	ia, err := auth.NewInfraAdmins([]string{infraU})
 	if err != nil {
 		t.Fatal(err)
@@ -139,13 +157,24 @@ func newActEnv(t *testing.T, o actOpts) *actEnv {
 		}
 		a.SetBearer(testBearer{})
 		op.Auth, op.ReadOnly = a, o.readOnly
-		op.Infra = &api.InfraOptions{Repo: repo, Admins: ia, Auditors: iau}
+		if o.infraDir {
+			var err error
+			if repo, err = ansiblerepo.New(ansiblerepo.Options{Dir: filepath.Join(server, "infra"), Shared: op.Store, SharedWrite: true,
+				Committer: gitstore.Identity{Name: "Rackbook", Email: "rackbook@example.org"}}); err != nil {
+				t.Fatal(err)
+			}
+			e.infra = repo
+		}
+		op.Infra = &api.InfraOptions{Repo: repo, Admins: ia, Auditors: iau, StatusFile: o.statusFile, Write: o.infraDir}
 		op.Audit = e.log
 		op.Tokens = &tokens.Registry{Store: op.Store}
 		e.opts = *op
 	}, server, func(so *gitstore.Options) {
 		if o.runner != nil {
 			so.Runner = o.runner
+		}
+		if o.infraDir {
+			so.InfraDir = "infra"
 		}
 		so.OnCommit = func(hash string, who *auth.Identity, record string) {
 			ev := audit.Event{Event: "commit", Area: "ledger", Repo: "ledger", Hash: hash, Record: record}

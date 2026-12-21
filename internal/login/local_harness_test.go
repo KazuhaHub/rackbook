@@ -125,3 +125,11 @@ func (r testRoster) Roster() []api.LocalAccount {
 	}
 	return out
 }
+
+// addTOTP gives the account an authenticator: the second factor that lets it be fresh (auth.FreshSignIn).
+func (e *env) addTOTP(name string) {
+	e.t.Helper()
+	e.changeLocal(name, "factor_added", func(a *accounts.Account) {
+		a.TOTP = &accounts.TOTP{Secret: []byte("12345678901234567890"), Added: e.clk.Now()}
+	})
+}

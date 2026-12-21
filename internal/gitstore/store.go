@@ -22,6 +22,10 @@ import (
 	"github.com/kazuhahub/rackbook/internal/ledger"
 )
 
+// ErrRemoteBusy is matched by errors.Is when a write gave up because the remote
+// branch moved on every attempt.
+var ErrRemoteBusy = errors.New("the branch kept moving")
+
 // MaxAttempts bounds how often a write is replayed after a rejected push.
 const MaxAttempts = 3
 
@@ -66,6 +70,12 @@ type Options struct {
 	// StateDir is the server's --state-dir ("" = none): the deleted-records cache
 	// is kept under history/ there. It is outside the data repository.
 	StateDir string
+
+	// InfraDir (--infra-dir) is the directory of the data repository the infra
+	// pages read and the infra editors write ("" = none). Besides ReservedDir it
+	// is left out of the ledger's history and refused to every other writer
+	// (reserved.go).
+	InfraDir string
 }
 
 // Commit is one history entry.
@@ -103,6 +113,12 @@ type Store struct {
 	token  string
 	app    TokenSource
 	via    string
+
+	infraDir string // Options.InfraDir, cleaned
+
+	pullMu  sync.Mutex // the outcome of the latest pull, for the infra pages (infra.go)
+	pullAt  time.Time
+	pullErr string
 
 	ghOwner, ghRepo, ghAPI string
 	lastStamp              time.Time
@@ -157,7 +173,18 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 		s.ghOwner, s.ghRepo = parts[0], parts[1]
 	}
 	s.ghAPI = o.GitHubAPI
-	s.repo = &Repo{Dir: cfg.Dir, Runner: o.Runner, IgnoreUserConfig: true}
+	s.repo = &Repo{Dir: cfg.Dir, Runner: o.Runner, IgnoreUserConfig: true, DataRepo: true}
+	if o.InfraDir != "" {
+		dir, err := ValidInfraDir(o.InfraDir)
+		if err != nil {
+			return nil, fmt.Errorf("infra directory %q: %w", o.InfraDir, err)
+		}
+		s.infraDir = dir
+		s.repo.Reserved = reservedDirs(dir)
+	}
+	if err := s.checkReserved(cfg); err != nil {
+		return nil, err
+	}
 	if o.GitHubApp != nil {
 		s.repo.Auth = &GitAuth{Source: o.GitHubApp, Perms: githubapp.Permissions{Contents: "write"}}
 	}
@@ -230,6 +257,9 @@ func (s *Store) reload() error {
 	if err == nil && s.opts.ConfigCheck != nil {
 		err = s.opts.ConfigCheck(cfg)
 	}
+	if err == nil {
+		err = s.checkReserved(cfg)
+	}
 	if err != nil {
 		msg := err.Error()
 		if old := s.cfgErr.Swap(&msg); old == nil || *old != msg {
@@ -267,12 +297,13 @@ func (s *Store) ConfigProblem() string {
 // Pull fetches and fast-forwards to origin/<branch>, reloading if HEAD moved.
 // If the remote history was rewritten it returns *HistoryRewrittenError and
 // leaves the clone alone.
-func (s *Store) Pull(ctx context.Context) error {
+func (s *Store) Pull(ctx context.Context) (err error) {
 	if !s.HasRemote() {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.notePull(err) }()
 	before, _ := s.repo.Head(ctx)
 	if _, err := s.repo.git(ctx, "fetch", "--quiet", "origin"); err != nil {
 		return err
@@ -344,7 +375,9 @@ func (s *Store) syncLocked(ctx context.Context) error {
 		return err
 	}
 	s.advance(ctx, remote)
-	return s.reload()
+	err = s.reload()
+	s.notePull(err)
+	return err
 }
 
 // authorFor picks the commit author: who, else the Git config, else the committer.
@@ -420,9 +453,21 @@ func (s *Store) WriteFunc(ctx context.Context, apply ApplyFunc, who *auth.Identi
 		if err := s.reload(); err != nil {
 			return nil, err
 		}
-		res, err := apply(s.cur.Load().Config)
+		// Nothing is written before the files it would write are known not to be
+		// in the infra directory (no commit exists to refuse them without Git).
+		cfg := s.cur.Load().Config
+		if err := s.checkReserved(cfg); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInfraPath, err)
+		}
+		res, err := apply(cfg)
 		if err != nil {
 			return nil, err
+		}
+		// A file the change reports there after all is reported as the failure it is.
+		for _, f := range res.Files {
+			if ReservedPath(f, s.repo.Reserved...) {
+				return nil, fmt.Errorf("%w: %s", ErrInfraPath, f)
+			}
 		}
 		if err := s.reload(); err != nil {
 			return nil, err
@@ -496,6 +541,10 @@ type change struct {
 	Record  string // Record trailer value, "" for none
 	// Trailers are extra trailers after Record (Secret-scan confirmations).
 	Trailers []string
+	// infra marks an infra edit (WriteInfra): it may write under the infra
+	// directory, and after reaches the callers instead of Options.OnCommit.
+	infra bool
+	after func(full string)
 }
 
 // commitLoop is the Git write path shared by record edits and state files:
@@ -528,7 +577,11 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 		}
 		parent, _ := s.repo.Head(ctx)
 		msg := CommitMessage(ch.Subject, who, s.via, ch.Record, ch.Trailers...)
-		short, err := s.repo.Commit(ctx, ch.Files, msg, author, s.opts.Committer)
+		commit := s.repo.Commit
+		if ch.infra {
+			commit = s.repo.commit
+		}
+		short, err := commit(ctx, ch.Files, msg, author, s.opts.Committer)
 		if err != nil {
 			s.discard(ctx, parent, ch.Files)
 			return "", false, err
@@ -563,7 +616,7 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 			if ferr == nil {
 				if _, aerr := s.repo.git(ctx, "merge-base", "--is-ancestor", "HEAD", "origin/"+s.branch); aerr == nil {
 					s.advanceToHead(ctx)
-					s.committed(full, who, ch.Record)
+					s.committed(full, who, ch)
 					if err := s.reload(); err != nil {
 						return "", false, err
 					}
@@ -580,19 +633,23 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 			continue
 		}
 		s.advanceToHead(ctx)
-		s.committed(full, who, ch.Record)
+		s.committed(full, who, ch)
 		if err := s.reload(); err != nil {
 			return "", false, err
 		}
 		return short, false, nil
 	}
-	return "", false, fmt.Errorf("giving up after %d attempts, the remote keeps changing: %w", MaxAttempts, lastErr)
+	return "", false, fmt.Errorf("giving up after %d attempts, the remote keeps changing: %w (%w)", MaxAttempts, ErrRemoteBusy, lastErr)
 }
 
 // committed tells Options.OnCommit about a commit that reached the branch.
-func (s *Store) committed(hash string, who *auth.Identity, record string) {
-	if s.opts.OnCommit != nil && hash != "" {
-		s.opts.OnCommit(hash, who, record)
+func (s *Store) committed(hash string, who *auth.Identity, ch *change) {
+	switch {
+	case hash == "":
+	case ch.after != nil:
+		ch.after(hash)
+	case s.opts.OnCommit != nil:
+		s.opts.OnCommit(hash, who, ch.Record)
 	}
 }
 
@@ -727,6 +784,8 @@ func (s *Store) gitLog(ctx context.Context, tip string, limit int, record string
 		// Rackbook's own state (passkeys) is not ledger history.
 		extra = append(slices.Clone(extra), "--", ".", ":(exclude)"+config.StateDir)
 	}
+	// the infra directory is not ledger history, also for a commit that touches a record file as well (reserved.go)
+	extra = append(slices.Clone(extra), excludeSpecs(s.repo.Reserved)...)
 	out, err := s.repo.git(ctx, append(args, extra...)...)
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits") {

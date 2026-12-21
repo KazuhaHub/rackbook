@@ -275,7 +275,7 @@ current config on every request, like the roles, so a change pulled from Git app
 - `app-role:<value>` entries work here as in a role list. An auditor by group or app role has the capability
   for as long as the session lasts (see `claims_absolute` below), and `role_changed` records the flag too.
 
-For `/infra` the auditors are a separate deploy flag, `--infra-auditors` (see below).
+For `/infra` with `--infra-dir`, `auth.auditors` is also the list of infra auditors (see *Who is an infra administrator with `--infra-dir`*); with the old `--infra-repo` they are a separate deploy flag, `--infra-auditors` (deprecated, see below).
 
 #### Editing roles in the console
 
@@ -336,9 +336,12 @@ only: it is hidden for anyone else and the server answers `403` regardless (an a
   (`GET` returns `editors`): change them in `rackbook.yml` by hand.
 - **Tokens and grants never reach it.** The API token layer reaches only the record paths, and the handler also
   refuses a token, an OAuth or an MCPHub credential, so only a person's console session can edit roles.
-- **`/infra`.** Its administrators and auditors come from deployment flags (`--infra-admins`,
-  `--infra-auditors`), not `rackbook.yml`, so the editor does not show or touch them (the page says so, and names the
-  one group or app role each flag has, if any; see *Infra administrators by one group or app role*).
+- **`/infra`.** With `--infra-dir` the `admin` list and `auth.auditors` edited here **are** the infra administrators
+  and auditors, so the editor refuses an entry that is not exact in those two lists (a `not_exact` error naming the
+  entry; see *Who is an infra administrator with `--infra-dir`*). With the old `--infra-repo` the administrators and
+  auditors come from deployment flags (`--infra-admins`, `--infra-auditors`), not `rackbook.yml`, so the editor does not
+  show or touch them (the page says so, and names the one group or app role each flag has, if any; see *Infra
+  administrators by one group or app role*).
 
 Local accounts appear as `local:<username>` entries. `GET /api/admin/roles` has a `local` object,
 `{available, accounts: [{username, name, state}]}`, so the console can offer them by name (nothing of an account's
@@ -366,6 +369,7 @@ auth:
     viewer: ["mcphub:*"]
   mcp:
     resource: https://ledger.example.com/mcp      # the public URL of /mcp
+    name: Kazuha Hub RackBook MCP                 # optional: display name offered to MCP clients (see below)
     trusted_issuers:
       - issuer: https://mcp.example.com            # MCPHub
         kind: mcphub                               # alias defaults to "mcphub"
@@ -426,7 +430,18 @@ without the write scope the write tools are refused; viewers never write.
 a valid token that grants no role gets `403` with `error="insufficient_scope"`.
 The metadata (`/.well-known/oauth-protected-resource`, also under `/mcp`
 as RFC 9728 asks) lists the resource, the issuers, the scopes and
-`bearer_methods_supported: ["header"]`.
+`bearer_methods_supported: ["header"]` and `resource_name`.
+
+`auth.mcp.name` (optional, at most 100 characters, no control, invisible or
+line-separator characters) is the display name Rackbook offers to MCP clients:
+as `resource_name` in that metadata and as the MCP server title
+(`serverInfo.title`; the machine name stays `rackbook`), for clients that
+display them. Without it the name is `branding.name` plus " MCP" (what the
+sign-in page shows), or "Rackbook MCP" when there is no branding name; the site
+`title` is not used unless you set it here yourself, because the metadata is
+public before login. After a config reload the metadata changes at once on the
+server but may be cached for up to 5 minutes (`Cache-Control: max-age=300`);
+`serverInfo.title` is read at start, so it changes at restart.
 
 #### MCPHub
 
@@ -723,7 +738,10 @@ anything else makes writes fail with `repo_dirty` rather than risk overwriting i
 Rackbook can also show a repository of Ansible code with SOPS-encrypted secrets, and the status
 of the infra hub that applies it, on its own pages under `/infra`. With `--infra-write` the same
 people can also edit parts of that repository from the console (see *Editing the infra
-repository* below). It is off unless `--infra-repo` is given.
+repository* below). It is off unless `--infra-repo` or `--infra-dir` is given.
+
+The infra tree is read from a clone of its own (`--infra-repo`), or, when the ledger carries it, from a directory of the
+data repository (`--infra-dir`, see *Infra inside the data repository* below).
 
 ```
 rackbook serve --auth oidc … \
@@ -738,6 +756,7 @@ rackbook serve --auth oidc … \
 
 | Flag | Meaning |
 |---|---|
+| `--infra-dir` | A directory inside the data repository (for example `infra`), instead of `--infra-repo`: one clone, one GitHub App installation. **The infra administrators are the `admin` list of `auth.roles` and the infra auditors are `auth.auditors`** (exact entries only, read from the live `rackbook.yml`); `--infra-admins` and `--infra-auditors` are refused with it (see *Who is an infra administrator with `--infra-dir`*). Rackbook reads `/infra` from that directory of the ledger clone (kept fresh by the ledger's own pull) and, with `--infra-write`, commits the infra edits there, **only under that directory**, through the same commit path as every other write and with the data repository's credential. It cannot be combined with `--infra-repo`, and `--infra-branch` and `--infra-ssh-key` do not apply (the ledger's branch and credential are used). It needs the data repository to be a Git clone (not `--no-git`); `--infra-write` also needs an origin and `--github-app-id`. The other `--infra-*` flags, the pins and the editors work as for `--infra-repo`. See *Infra inside the data repository* |
 | `--infra-repo` | A git clone of the repository, made once by you (Rackbook does not clone). Every `--pull-interval` Rackbook runs `git fetch` and resets the clone to `origin/<branch>`; local changes in it are discarded. It pushes only with `--infra-write`, and then only commits made by the editors. It must not be, or sit inside, the ledger clone |
 | `--infra-branch` | The branch followed, and the branch the editors commit to (default `main`) |
 | `--infra-ssh-key` | (Or use the [GitHub App](#github-app-instead-of-deploy-keys): its token for this clone is `contents: read`, and `contents: write` only for an edit.) The private key (give it a read-only deploy key) used to fetch this clone, and only this clone. It cannot be combined with `--infra-write`. It reaches git in `GIT_SSH_COMMAND` in the environment of the git process, not on a command line; a `known_hosts` file beside the key is used with strict host key checking when it exists |
@@ -759,7 +778,8 @@ What the pages show:
 - **Hosts**: the hosts of `inventory/hosts.yml` with their groups (also through parent groups) and
   whether `inventory/host_vars/<host>.yml` exists, joined with the hub's latest report per host
   (result, applied commit, time, message). A host whose applied commit is not the commit of the
-  followed branch is marked *Behind main*. A host page adds that host's `host_vars` file, copied
+  followed branch is marked *Behind main* (with `--infra-dir`: whose applied commit has a different
+  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page adds that host's `host_vars` file, copied
   as read-only YAML (comments kept; values under secret-looking keys such as `token` or
   `password`, and private keys, are replaced by `(hidden)`; SOPS files are never opened), and the
   switches under `features:`.
@@ -767,13 +787,99 @@ What the pages show:
   lists (version, entry count, warnings).
 - **Commits**: the last 50 commits of the followed branch (with *Revert* when editing is on).
 
+**Deprecated flags.** In this release `--infra-repo`, `--infra-branch`, `--infra-ssh-key`, `--infra-admins`,
+`--infra-auditors`, `--infra-oidc-issuer`, `--infra-oidc-client-id`, `--infra-oidc-identity-claim`,
+`--infra-oidc-tenant` and `--infra-claims-absolute` still work exactly as before, and the server logs one warning for
+each one in use that says what replaces it: `--infra-dir`; the admin list of `auth.roles` and `auth.auditors`;
+`RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID`, `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS`, which pin the provider for the whole console. A later release
+stops the server that still has them.
+
 The status file's own `time` tells how old it is. When it is missing, unreadable or older than
 three minutes the pages say *Status unavailable* with the reason and show none of its data, so a
 stale report is never read as current. The repository's last sync time and error are shown too.
 `/infra` is not part of the ledger and is never offered on `/mcp`. The API is under `/api/infra`
 (docs/api.md). The Git runner is the ledger's guarded one (see *Rackbook never force-pushes*).
 
+### Infra inside the data repository
+
+The ledger repository can carry the hosts' Ansible tree under `infra/` (docs/design-infra-roles.md). Rackbook
+treats `infra/` as infra **by path, whatever the flags say**, and the configured `--infra-dir` the same way:
+
+- **Reading.** The ledger's activity, record history and change lists, the history and diff endpoints, the activity
+  export and the MCP history tools never list a file under `infra/`. A commit that touches only `infra/` does not
+  exist for them (`404` on its diff, absent from every list). A commit that touches records **and** `infra/` is shown
+  with its record files only: the infra part of the diff is hidden from everybody there. (The commit itself, its
+  subject and author, is still listed, because it changed records; the people who write such commits write them
+  by hand, Rackbook never makes one.) Infra administrators and auditors see the infra files in the *infra* area of the
+  activity, from `GET /api/activity/commit/infra/<hash>`, and on the `/infra` pages, when `--infra-dir` is set. With
+  `--infra-repo` a data repository's `infra/` is not shown anywhere in Rackbook (only in git).
+- **Writing.** No writer of the data repository may commit a file under `infra/` or `--infra-dir`: record edits,
+  data types, the settings pages, the account and token files, the audit anchors, the command-line `rackbook` commands
+  and anything else that commits go through one commit function that refuses it (`the infra directory is written
+  only by the infra editors`). The paths are compared without regard to case. A collection whose `file` or `schema` is
+  under `infra/` is refused when `rackbook.yml` loads. The infra editors (with `--infra-dir` and `--infra-write`) are
+  the only exception, and only below the configured directory. `accept-remote` writes nothing: it only moves the
+  clone to a tip an administrator checked.
+- **Pausing.** With `--infra-dir` the infra editors pause with every other write while `rackbook.yml` does not
+  load (`409 paused`); reading continues from the last good state.
+
+### Who is an infra administrator with `--infra-dir`
+
+With `--infra-dir` there is **one list of people**, the one in `rackbook.yml`, and no `--infra-admins` or
+`--infra-auditors` (a server started with `--infra-dir` and either one refuses to start, and says why):
+
+- **`admin` in `auth.roles` is an infra administrator**: root on every host. They write infra, reveal secrets and
+  accept what needs a fresh sign-in (12 hours, whatever the sign-in method). **`auth.auditors` are infra auditors**: they
+  read `/infra`, see host variables and infra commit diffs, and change nothing.
+- **The lists are read live.** Taking someone out of `admin` ends their `/infra` access as soon as the server has the
+  new `rackbook.yml`: after its next pull (with Git; `--pull-interval` or the webhook), or on the next request without
+  Git. No restart. A person who is both is an administrator. While `rackbook.yml` does not load, nobody is an infra
+  administrator (the admin role is held back like for every other function), and the lists come back with a good file.
+- **Who counts.** A person's own session: single sign-on, a passkey or a local account. API tokens, MCP and OAuth
+  grants, MCPHub and Cloudflare Access identities never count, whatever role they have (as with the old flags).
+  A `group:<guid>` entry counts through the session's groups and lapses with `auth.session` (there is no separate
+  `--infra-claims-absolute`). When Entra's group overage cut the list and the person is not otherwise listed, the login
+  event carries `infra_overage: groups`, as with the old flags.
+- **Admin entries must be exact.** `rackbook check --infra-dir <dir>` and the server refuse a `rackbook.yml` whose `admin`
+  list or `auth.auditors` has a wildcard (`*`, `*@domain`, `local:*`, `mcphub:*`, any glob character), a group named
+  by its display name, a `group:<guid>` when the issuer is not Microsoft Entra, or an `app-role:` entry, and the message
+  names the entry, for example `auth.roles.admin: "*@example.org" is a wildcard: ...`. Allowed: exact e-mail or UPN,
+  `local:<name>`, `oidc:<sub>` and, only when `auth.oidc.issuer` is Microsoft Entra, `group:<guid>` (the group's object
+  ID). The `editor` and `viewer` lists keep their wildcards and `app-role:` entries. `rackbook check` applies this with
+  `--infra-dir` **and** whenever the data repository has an `infra/` directory, so the ledger's CI needs no flag. A file that is refused behaves like any other invalid `rackbook.yml`: the server keeps the last good
+  configuration and says what is wrong, and the roles editor refuses to save such an entry.
+- **A local account without a second factor** (no authenticator and no passkey) that is in `admin` or `auth.auditors` is
+  not an infra administrator or auditor at all: every `/infra` call, reads included, answers
+  `403 fresh_signin_unavailable` with `reason: no_second_factor`, `/api/meta` carries `user.infraNoSecondFactor: true`
+  and the page says to add a second factor.
+- **No admin at all.** With `--infra-dir` and no `admin` entry the server starts and logs a warning; `/infra` then has no
+  administrators. `rackbook check --infra-dir` prints the same as a warning.
+- **Pins.** `rackbook.yml` is editable by many people, so with single sign-on configured the deployment must fix, by
+  environment, what decides who a sign-in is: `RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID` and
+  `RACKBOOK_OIDC_IDENTITY_CLAIM` (the claim the identity comes from, `sub` for `identity: subject`), and, on Microsoft
+  Entra or when `auth.oidc.allowed_tenants` is set, `RACKBOOK_OIDC_ALLOWED_TENANTS` (comma-separated tenant IDs). The
+  four are enforced like the issuer and client id always were: a `rackbook.yml` that differs is refused at start and
+  when pulled, and the console refuses to edit them (`pinned_by_deployment`). With `--infra-dir` the server refuses to
+  start with single sign-on configured unless issuer, client ID and identity claim are pinned, if the identity claim
+  may be user-controlled (the `IdentityClaimWarning` rule), or, on Entra, if the tenants are not pinned. A single
+  sign-on session counts for `/infra` only if it was issued under the pins, so a session from a tenant that was later
+  removed from `RACKBOOK_OIDC_ALLOWED_TENANTS` stops counting. With local accounts and passkeys only, nothing needs
+  pinning. The `--infra-oidc-*` flags are ignored (with a warning) with `--infra-dir`.
+- **Environment variables count as flags.** `RACKBOOK_INFRA_ADMINS` and `RACKBOOK_INFRA_AUDITORS` with `--infra-dir`
+  refuse to start like the flags, and an old flag given by the environment gets its deprecation warning.
+
+`rackbook check` prints, for example:
+
+```
+$ rackbook check --infra-dir infra
+auth.roles.admin: "*@example.org" is a wildcard: with /infra in the data repository this list makes people root on every host, so each entry must name one person (an exact e-mail or account name, oidc:<sub>, or a group by its GUID) [config]
+1 error(s)
+```
+
 ### Infra administrators by one group or app role
+
+(This section is about the old `--infra-admins` and `--infra-auditors` flags, which are deprecated; with `--infra-dir`
+use a `group:<guid>` or `app-role:<value>` entry in `admin` instead.)
 
 Instead of (or beside) naming each administrator in the deployment, `--infra-admins` accepts **at most one**
 entry of the form `group:<id>` or `app-role:<value>`, in the syntax of `auth.roles` (the group id is a GUID on
@@ -873,9 +979,11 @@ the status of a service, its last journal lines, the packages that can be upgrad
 lists, upgrade the packages, repair an interrupted package install, and reboot. There is no shell and nothing else can be asked
 for. It is off unless `--infra-console` is given.
 
-**Who may use it.** Only infra administrators (`--infra-admins`); an infra auditor, an API token or an MCP client cannot. A run
-also needs a **fresh sign-in**: the person must have signed in at the identity provider in the last **15 minutes**. A session
-that is older shows *Sign in again*, and a repeated sign-in that the provider answers silently does not count. Upgrading
+**Who may use it.** Only infra administrators (the `--infra-admins` list, or with `--infra-dir` the `admin` list of `auth.roles`); an
+infra auditor, an API token or an MCP client cannot. A run also needs the **fresh sign-in** that infra writes and revealing a
+secret need: the person signed in again in the last **12 hours**, by single sign-on, a passkey with user verification, or a local
+account's password and second factor. A session that is older shows *Sign in again*, and the page renews it the way the person
+signed in. Upgrading
 packages, repairing them and rebooting also ask for a confirmation, and cannot be cancelled once they have started.
 
 **What happens where.** An action happens on the machine and is **not in the infra repository**: nothing is committed, and the
@@ -929,8 +1037,9 @@ with `contents: write`; reads keep using `contents: read`. The org is expected t
 identity provider: a fresh sign-in is the second factor.
 
 **Fresh sign-in.** Some actions on /infra will need more than a recent session: a *fresh sign-in*, which means the identity
-provider itself asked the person to sign in again within the last 15 minutes, not a silent renewal from its own session. The
-sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=0` to the request, then reads the
+provider itself authenticated the person within the last 12 hours, by the `auth_time` claim of the ID token. Any sign-in counts
+when its `auth_time` says so, including one the provider renewed silently from its own session, so signing in once in the morning is
+enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=0` to the request, then reads the
 `auth_time` claim of the ID token and refuses the sign-in (`not_fresh`; the session the person already had stays as it is) unless
 that time is recent. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:
 add `auth_time` under *Token configuration* of the app registration; without it every fresh sign-in is refused. Whether a second
@@ -1095,7 +1204,7 @@ lives in the data repository, which other people can edit. So a secret never tra
 **Upgrade note.** A deployment that sets only `RACKBOOK_OIDC_CLIENT_SECRET` no longer starts: add `RACKBOOK_OIDC_ISSUER` and
 `RACKBOOK_OIDC_CLIENT_ID`, with the values of `auth.oidc.issuer` and `auth.oidc.client_id` in `rackbook.yml`, in the same change
 that brings this version (the start-up error names the two values). The console's SSO fields are read from `rackbook.yml` on every use, so
-changing them no longer needs a restart. SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
+changing them no longer needs a restart. `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS` (comma-separated) pin the identity claim and the allowed tenants the same way; they need the issuer and client id pinned too, and `--infra-dir` requires them (see *Who is an infra administrator with `--infra-dir`*). SSO sessions made by an older version (their cookie lacks the client id and claim the check needs) end once, at the first start.
 
 `--auth`, `RACKBOOK_AUTH` and the other flags still override the file, so v0.1
 deployments keep working unchanged. `--base-url` is required and must be
@@ -1542,7 +1651,7 @@ While the audit log cannot be written the page refuses changes (`503 audit_unava
 | `sso_test_required` | changing who may sign in through SSO (issuer, client id, identity claim or mode, scopes, tenants) with no local administrator, unless **Test sign-in** has succeeded, as an administrator, with these very settings |
 | `captcha_secret_required` | enabling a token provider (Turnstile, reCAPTCHA, hCaptcha) with no secret stored, set or in the environment |
 | `oidc_secret_required` | changing the issuer or client id without entering the client secret again in the same save; clearing the client secret while SSO is on |
-| `pinned_by_deployment` | changing the issuer or client id that `RACKBOOK_OIDC_ISSUER` and `RACKBOOK_OIDC_CLIENT_ID` pin |
+| `pinned_by_deployment` | changing the issuer, client id, identity claim (`identity_claim`, `identity`) or allowed tenants that `RACKBOOK_OIDC_ISSUER`, `RACKBOOK_OIDC_CLIENT_ID`, `RACKBOOK_OIDC_IDENTITY_CLAIM` and `RACKBOOK_OIDC_ALLOWED_TENANTS` pin |
 | `secret_from_environment` | setting or clearing a secret that `RACKBOOK_CAPTCHA_SECRET` or `RACKBOOK_OIDC_CLIENT_SECRET` provides |
 | `secrets_unavailable` | setting a secret with no state key (secrets can then only come from the environment) |
 | `pr_mode_repoint` | changing the provider through a pull request (the client secret is bound to the provider in force) |
@@ -1788,10 +1897,10 @@ to) are in the URL, so a link reproduces the view; "Load more" pages through old
 
 | Area | What it holds | Who sees it |
 |---|---|---|
-| `ledger` | commits of the data repository that touch ledger files | every role |
+| `ledger` | commits of the data repository that touch ledger files (never a file under `infra/` or `--infra-dir`) | every role |
 | `ledger`, state | commits that touch `.rackbook/` (tokens, passkeys, audit anchors) | admins, auditors |
 | `audit` | sign-ins, refusals, `role_changed`, `write_refused`, acknowledgements, chain problems | admins, auditors |
-| `infra` | commits of the infra repository and the infra audit events (secret reveals, re-encryption) | `--infra-admins` and `--infra-auditors`, signed in with the console login |
+| `infra` | commits of the infra repository (with `--infra-dir`: the commits of that directory of the data repository) and the infra audit events (secret reveals, re-encryption) | `--infra-admins` and `--infra-auditors`, signed in with the console login |
 
 Without `area`, a request returns every area its caller may see. Naming an area the caller may not see is a `403`.
 The client address of an audit event is shown to admins and auditors only. The JSONL export is for admins and
@@ -2527,6 +2636,12 @@ Authentik、Google 等）。在 IdP 注册应用，重定向地址为 `<base-url
 前面放反向代理或 Cloudflare 终结 TLS，并用 `--trusted-proxy` 指明代理地址；compose 示例见上文 “Deployment”。
 `/mcp` 与 `/.well-known/oauth-protected-resource*` 使用各自的 Bearer 令牌，不需要在前面加登录。
 
+`auth.mcp.name`（可选，最多 100 个字符，不含控制字符、不可见字符和行分隔符）是 Rackbook 提供给 MCP 客户端的显示名称：
+作为受保护资源元数据里的 `resource_name` 和 MCP 服务器标题（`serverInfo.title`，机器名仍是 `rackbook`），由会显示它们的客户端使用。
+不填则为 `branding.name` 加 " MCP"（与登录页显示的一致），没有品牌名称时为 "Rackbook MCP"；除非你自己在这里填写，否则不会使用站点 `title`，
+因为元数据在登录前是公开的。配置重载后服务器上的元数据立即改变，但可能被缓存最多 5 分钟（`Cache-Control: max-age=300`）；
+`serverInfo.title` 只在启动时读取，重启后才改变。
+
 没有 MCPHub、Entra、Keycloak 时，Rackbook 可以自己当授权服务器（`auth.mcp.builtin_issuer`，v0.6.0）：
 符合 MCP 授权规范（OAuth 2.1，PKCE S256，`resource` 绑定，客户端元数据文档或动态注册，刷新令牌每次轮换）。
 用户在控制台里对每个 MCP 客户端授权一次，之后客户端一直可用（包括 Rackbook 重启后），直到被撤销、用户失去角色，
@@ -2563,6 +2678,15 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 并修改发送/同步时间、阈值、收件人、排除的应用等设置；每次保存是一次 Git 提交，写入 `rackbook.yml` 的
 `modules.<名称>.settings`。模块每小时由定时器启动一次，向服务器取设置，到点才运行，所以定时器要改成
 `OnCalendar=hourly`。运行记录保存在 `--state-dir`。详见 [docs/modules.md](docs/modules.md) 第 7 节。
+
+基础设施放在台账仓库里（`--infra-dir`）：台账仓库可以把 Ansible 目录放在 `infra/` 下，用 `--infra-dir=infra`（数据仓库内的一个目录）代替单独的 `--infra-repo`，
+只用一份克隆、一个 GitHub App 安装；不能与 `--infra-repo` 同时使用，也不需要 `--infra-branch`、`--infra-ssh-key`，需要数据仓库是 Git 克隆（不是 `--no-git`）。
+加上 `--infra-write` 后，基础设施编辑器只在该目录下提交，走和其他写入相同的提交路径与同一个 GitHub App。
+无论是否设置参数，数据仓库里 `infra/` 与 `--infra-dir` 下的提交和差异都按路径算作基础设施内容：台账的活动、记录历史与变更列表、导出和 MCP 历史工具都不会列出其中的文件；
+只改 `infra/` 的提交对它们不存在，同时改了记录和 `infra/` 的提交只显示记录部分的差异（基础设施部分隐藏），仅基础设施管理员和审计员能在“基础设施”区域和 `/infra` 页面看到。
+记录编辑、数据类型、设置页、令牌与账号文件、审计锚点、命令行等任何数据仓库的写入者都不能提交 `infra/`（或 `--infra-dir`）下的文件，提交函数会拒绝（比较不区分大小写）；唯一的例外是设置了 `--infra-dir` 与 `--infra-write` 的基础设施编辑器，且只限该目录。
+使用 `--infra-dir` 时只有一份名单：`auth.roles` 的 `admin` 就是 `/infra` 的管理员（每台主机的 root），`auth.auditors` 就是 `/infra` 的审计员，在服务器拿到新的 `rackbook.yml` 后（下一次拉取，或无 Git 时的下一次请求）生效；本人的单点登录、通行密钥或本地账号才算数（令牌、MCP、MCPHub、Cloudflare Access 不算）。`admin` 与 `auth.auditors` 里的条目必须确切：`rackbook check --infra-dir` 与服务器会拒绝通配符（`*`、`*@域名`）和按显示名称指定的用户组，只允许确切身份、`oidc:<sub>`，以及仅当 `auth.oidc.issuer` 是 Microsoft Entra 时的 `group:<guid>`，不允许 `app-role:`；`rackbook check` 在使用 `--infra-dir` 或数据仓库里有 `infra/` 目录时都会检查。使用单点登录时，必须用环境变量固定 `RACKBOOK_OIDC_ISSUER`、`RACKBOOK_OIDC_CLIENT_ID`、`RACKBOOK_OIDC_IDENTITY_CLAIM`（Entra 或多租户时还有 `RACKBOOK_OIDC_ALLOWED_TENANTS`），否则拒绝启动。没有第二重验证的本地管理员账号不算基础设施管理员，所有 `/infra` 请求都会返回 `no_second_factor`。同时给出 `--infra-admins` 或 `--infra-auditors` 会拒绝启动；旧参数在本版本仍可用，每个都会记录一条弃用警告。
+“落后于 main”在使用 `--infra-dir` 时比较主机已应用提交与最新提交各自 `infra/` 目录的树哈希，而不是提交 ID，因此记录编辑不会让主机显示为落后。
 
 基础设施视图与编辑（v0.7.3）：给 `serve` 加 `--infra-repo`（一个 Ansible + SOPS 仓库的 git 克隆）后，管理员可在 `/infra`
 查看主机清单与各机器的 host_vars、功能开关、基础设施中心（infra-hub）上报的应用状态、证书、IP 列表和最近

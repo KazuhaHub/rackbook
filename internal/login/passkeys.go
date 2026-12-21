@@ -1,11 +1,13 @@
 package login
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
@@ -299,6 +301,7 @@ func (p *passkeys) loginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 		p.s.record(r, e)
 	}
+	verified := assertionVerifiedUser(r)
 	res, err := p.svc.FinishDiscoverableLogin(r.Context(), r.URL.Query().Get("ceremony"), r)
 	if err != nil {
 		fail(http.StatusUnauthorized, "passkey_failed", "passkey login failed", "err", sanitizeLog(err.Error()))
@@ -321,6 +324,9 @@ func (p *passkeys) loginFinish(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(u.Identity, "@") {
 		id.Email = u.Identity
 	}
+	if verified {
+		id.FreshAt = p.s.now() // the assertion proved the person (a PIN or a biometric), not only the device: a fresh sign-in
+	}
 	role := p.s.roleOf(id)
 	if role == roles.None {
 		fail(http.StatusForbidden, "no_role", "you are not allowed to use this ledger", "identity", id.ID)
@@ -334,25 +340,124 @@ func (p *passkeys) loginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.s.log.Info("login", "identity", id.ID, "method", auth.MethodPasskey, "remote", r.RemoteAddr)
-	p.s.record(r, audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodPasskey, Role: role.String()})
+	ev := audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodPasskey, Role: role.String()}
+	p.s.InfraOnLogin(id, &ev)
+	p.s.record(r, ev)
 	p.s.observeRole(r, id, audit.CauseSignIn, true)
 	p.s.markObserved(sess)
 	writeJSON(w, http.StatusOK, map[string]string{"return": SafeReturn(r.URL.Query().Get("return"))})
 }
 
+// Fresh sign-in ----------------------------------------------------------------
+
+// assertionVerifiedUser says the assertion in the body of r had its user-verification flag set: the person proved themselves to
+// the authenticator (a PIN or a biometric), not only that the device is present. The flag is part of the signed authenticator
+// data, so it is believed once the library has verified the assertion; the stored credential's own flag is no use for this, because
+// it latches true once any assertion verified the user. The body stays readable for the library. An unreadable body says false.
+func assertionVerifiedUser(r *http.Request) bool {
+	b, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	if err != nil {
+		return false
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(b)
+	return err == nil && parsed.Response.AuthenticatorData.Flags.HasUserVerified()
+}
+
+// freshBegin starts the assertion that renews a passkey session's fresh sign-in (auth.FreshSignIn): it is always asked with user
+// verification required, whatever auth.passkeys.user_verification says for the sign-in. It needs a passkey session. Like the
+// other /auth endpoints it is not behind the session middleware, so it reads the cookie itself.
+func (p *passkeys) freshBegin(w http.ResponseWriter, r *http.Request) {
+	if _, ok := p.freshGuard(w, r); !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if !p.s.limit.allow(clientip.Of(r, p.s.trusted)) {
+		writeErr(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, wait a minute")
+		return
+	}
+	assertion, id, err := p.svc.BeginDiscoverableLogin(r.Context(), webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		p.s.log.Error("passkey fresh sign-in begin failed", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal", "could not start the passkey confirmation")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ceremony": id, "options": assertion})
+}
+
+// freshFinish checks the assertion. It must be made with user verification (the ceremony required it and the flag is checked
+// again) by a passkey of the person the session belongs to; then the session is issued again with the fresh time set to now and
+// the same issue time, so the absolute lifetime is not extended.
+func (p *passkeys) freshFinish(w http.ResponseWriter, r *http.Request) {
+	sess, ok := p.freshGuard(w, r)
+	if !ok || !p.jsonBody(w, r) {
+		return
+	}
+	refuse := func(reason string) {
+		p.s.record(r, audit.Event{Event: "login_refused", Reason: reason, Identity: sess.ID, Name: sess.Name, Method: auth.MethodPasskey})
+	}
+	verified := assertionVerifiedUser(r)
+	res, err := p.svc.FinishDiscoverableLogin(r.Context(), r.URL.Query().Get("ceremony"), r)
+	if err != nil {
+		p.s.log.Warn("passkey confirmation refused", "identity", sess.ID, "err", sanitizeLog(err.Error()))
+		writeErr(w, http.StatusUnauthorized, "passkey_failed", "passkey confirmation failed")
+		refuse("passkey_failed")
+		return
+	}
+	file, err := p.store.load()
+	if err != nil {
+		p.s.log.Error("passkey file unreadable", "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "passkey_unavailable", "passkeys are unavailable: the credential file does not load")
+		return
+	}
+	u := file.userByHandle(base64.RawURLEncoding.EncodeToString(res.UserHandle))
+	if u == nil || u.Identity != sess.ID || !verified {
+		p.s.log.Warn("passkey confirmation refused", "identity", sess.ID, "reason", "not the person, or not verified")
+		writeErr(w, http.StatusUnauthorized, "passkey_failed", "passkey confirmation failed")
+		refuse("passkey_failed")
+		return
+	}
+	now := p.s.now()
+	sess.Fresh, sess.Seen = now.Unix(), now.Unix()
+	if _, _, _, err := p.s.setSession(w, sess); err != nil {
+		writeErr(w, http.StatusInternalServerError, "session_too_large", "the session does not fit a cookie")
+		return
+	}
+	p.s.log.Info("passkey confirmed", "identity", sess.ID, "remote", r.RemoteAddr)
+	p.s.record(r, audit.Event{Event: "reauth", Identity: sess.ID, Name: sess.Name, Method: auth.MethodPasskey, Detail: []string{"factor:passkey"}})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// freshGuard admits a request that carries a valid passkey session, and returns it.
+func (p *passkeys) freshGuard(w http.ResponseWriter, r *http.Request) (session, bool) {
+	sess, err := p.s.readSession(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "login_required", "log in to continue")
+		return session{}, false
+	}
+	if sess.Method != auth.MethodPasskey {
+		writeErr(w, http.StatusForbidden, "passkey_session_only", "this is for a person signed in with a passkey")
+		return session{}, false
+	}
+	return sess, true
+}
+
 // Enrolment --------------------------------------------------------------------
 
-// enrolGuard checks what adding a passkey needs: an editable server and an
-// OIDC login within the last 10 minutes.
+// enrolGuard checks what adding a passkey needs: an editable server and a
+// fresh sign-in (auth.FreshSignIn), the same check as every other change that gives a way to sign in as someone.
 func (p *passkeys) enrolGuard(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
 	if p.s.o.ReadOnly {
 		writeErr(w, http.StatusForbidden, "read_only", "the ledger is read-only")
 		return nil, false
 	}
 	who := auth.FromContext(r.Context())
-	sess, err := p.s.readSession(r)
-	if who == nil || err != nil || who.Method != auth.MethodOIDC || sess.OIDCAt == 0 || p.s.now().Sub(time.Unix(sess.OIDCAt, 0)) > enrolWindow {
+	if who == nil || who.Method != auth.MethodOIDC || who.Token != "" || who.Via != "" {
 		writeErr(w, http.StatusForbidden, "recent_login_required", "log in again with your organisation account to add a passkey")
+		return nil, false
+	}
+	if !auth.FreshSignIn(who, p.s.now()) {
+		writeJSON(w, http.StatusForbidden, auth.FreshBody(who))
 		return nil, false
 	}
 	return who, true
@@ -536,7 +641,16 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request) {
 		rf, af := s.authn.Sources(who)
 		out["roleFrom"], out["auditorFrom"] = nonNil(rf), nonNil(af)
 	}
-	if s.o.Infra != nil && who.Method == auth.MethodOIDC {
+	if s.o.Infra.IsOneList() {
+		// /infra is open to the admin role and auth.auditors of rackbook.yml, to a person's own session of any kind
+		admin, aud := s.o.Infra.Via(who, s.now())
+		if admin != "" {
+			aud = ""
+		}
+		if admin != "" || aud != "" {
+			out["infraFrom"], out["infraAuditorFrom"] = admin, aud
+		}
+	} else if s.o.Infra != nil && who.Method == auth.MethodOIDC {
 		// the effective /infra capability: an administrator outranks an auditor, and a name outranks a
 		// claim. Only a capability that rests on a group or app role lapses, so only it has an end.
 		now := s.now()
@@ -567,10 +681,10 @@ func (s *Service) account(w http.ResponseWriter, r *http.Request) {
 		out["sessionEnds"] = time.Unix(sess.Issued, 0).Add(s.limitOf(sess)).UTC().Format(time.RFC3339)
 	}
 	if s.pk != nil {
-		if sess, err := s.readSession(r); err == nil && sess.Method == auth.MethodOIDC && sess.OIDCAt != 0 {
-			until := time.Unix(sess.OIDCAt, 0).Add(enrolWindow)
+		if who.Method == auth.MethodOIDC && !who.FreshAt.IsZero() {
+			until := who.FreshAt.Add(auth.FreshSignInWindow)
 			out["enrolUntil"] = until.UTC().Format(time.RFC3339)
-			out["canEnrol"] = !s.o.ReadOnly && s.now().Before(until)
+			out["canEnrol"] = !s.o.ReadOnly && auth.FreshSignIn(who, s.now())
 		}
 		if file, err := s.pk.store.load(); err != nil {
 			out["passkeyError"] = "the credential file does not load"

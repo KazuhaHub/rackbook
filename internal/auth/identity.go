@@ -60,9 +60,14 @@ type Identity struct {
 	OIDCClaim  string
 	OIDCTenant string
 	OIDCAt     time.Time
-	// FreshAt is when the provider says the person authenticated, for a sign-in that was forced to ask again (the
-	// auth_time of a login started with fresh=1). Zero for an ordinary sign-in. See FreshSignIn.
+	// FreshAt is when the person last proved who they are anew, whatever the method, for FreshSignIn: for single sign-on the
+	// provider's auth_time (of a sign-in forced to ask again, or of an ordinary one when the ID token carries a sane auth_time;
+	// zero when it does not), for a passkey session the last assertion with user verification, for a local account the last
+	// password and second factor.
 	FreshAt time.Time
+	// NoSecondFactor says this is a local account that has no second factor (no authenticator and no passkey). Such an
+	// account is never fresh, so it cannot do what needs a fresh sign-in. Set by the session service.
+	NoSecondFactor bool
 
 	// InfraVia is how this person is an infra administrator (InfraVia* constants), set
 	// by the infra gates on the copy of the identity they hand to an edit, so that the

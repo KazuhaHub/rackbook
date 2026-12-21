@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -15,7 +16,10 @@ import (
 // SOPS repository and of the infra hub's status. They are not part of the
 // ledger and never appear on /mcp. Only a person named in --infra-admins or
 // --infra-auditors who signed in through the OIDC login may read them; roles,
-// API tokens and OAuth tokens do not count. An infra auditor reads everything
+// API tokens and OAuth tokens do not count. With --infra-dir the people are the
+// admin role of auth.roles and auth.auditors of rackbook.yml instead (the
+// one-list form, auth.InfraAccess): a person's own session (single sign-on,
+// passkey or local account), never a token or a grant. An infra auditor reads everything
 // an infra administrator reads except the secrets, and changes nothing.
 //
 // Every route here is one of four classes (TestInfraRouteClasses walks them):
@@ -24,9 +28,9 @@ import (
 //	secret  infraAdmin: the secrets (list of keys, reveal, edit, re-encrypt) and
 //	        the raw host_vars file of the editor (defence in depth: it sends no
 //	        content when the hide scan finds anything, but it is edit support)
-//	write   infraAdmin: edits, groups, reverts, with a recent sign-in
-//	console infraAdmin: the remote console of a machine, with a sign-in the identity
-//	        provider timed within 15 minutes (only when --infra-console is on)
+//	write   infraAdmin: edits, groups, reverts, with a fresh sign-in (auth.FreshSignInWindow)
+//	console infraAdmin: the remote console of a machine, with the same fresh sign-in
+//	        (only when --infra-console is on)
 //
 // The boundary for plaintext in host_vars is the hide scan: a secret the scan
 // does not recognise reaches an infra auditor through GET /api/infra/hosts/{name}
@@ -35,7 +39,11 @@ import (
 
 // InfraOptions turns the infra pages on.
 type InfraOptions struct {
-	Repo   *ansiblerepo.Repo
+	Repo *ansiblerepo.Repo
+	// Access, when set, says who may use /infra and replaces Admins and Auditors: the one-list
+	// form of --infra-dir, where the administrators are the admin role of auth.roles and the
+	// auditors are auth.auditors, read from the live configuration.
+	Access *auth.InfraAccess
 	Admins *auth.InfraAdmins
 	// Auditors (--infra-auditors, may be nil) read what Admins read except the
 	// secrets. They are pinned to the same identity provider as Admins and are
@@ -55,6 +63,14 @@ type InfraOptions struct {
 	RevealStatePath string
 	// Console turns the remote console of the machines on (nil = off: its routes do not exist).
 	Console *ConsoleOptions
+}
+
+// access is who may use /infra: Access, or the pair of lists Admins and Auditors.
+func (o *InfraOptions) access() *auth.InfraAccess {
+	if o.Access != nil {
+		return o.Access
+	}
+	return &auth.InfraAccess{Admins: o.Admins, Auditors: o.Auditors}
 }
 
 func (s *server) infraRoutes(mux *routeMux) {
@@ -86,7 +102,8 @@ func (s *server) infraVia(who *auth.Identity) string {
 	if s.o.Infra == nil {
 		return ""
 	}
-	return s.o.Infra.Admins.Via(who, s.now())
+	admin, _ := s.o.Infra.access().Via(who, s.now())
+	return admin
 }
 
 // recordedVia is the way the gate admitted who when it stamped them, else (a refusal) what
@@ -114,7 +131,21 @@ func stampInfra(who *auth.Identity, via string) *auth.Identity {
 // canInfra reports whether the caller may read the infra pages: an infra
 // administrator or an infra auditor.
 func (s *server) canInfra(r *http.Request) bool {
-	return s.canInfraAdmin(r) || (s.o.Infra != nil && s.o.Infra.Auditors.Via(s.who(r), s.now()) != "")
+	if s.o.Infra == nil {
+		return false
+	}
+	admin, auditor := s.o.Infra.access().Via(s.who(r), s.now())
+	return admin != "" || auditor != ""
+}
+
+// infraForbidden answers a caller who is not admitted to /infra. A local account that the lists name but that has no
+// second factor is told why (fresh_signin_unavailable, reason no_second_factor); everyone else gets forbidden.
+func (s *server) infraForbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	if who := s.who(r); s.o.Infra != nil && s.o.Infra.access().NoSecondFactor(who) {
+		writeJSON(w, http.StatusForbidden, auth.FreshBody(who))
+		return
+	}
+	writeError(w, http.StatusForbidden, "forbidden", msg)
 }
 
 // infraAdmin gates the secrets and every write: infra administrators only.
@@ -128,7 +159,7 @@ func (s *server) infraAdmin(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, bool) {
 	via := s.infraVia(s.who(r))
 	if via == "" {
-		writeError(w, http.StatusForbidden, "forbidden", "this is for the infra administrators who signed in with the console login")
+		s.infraForbidden(w, r, "this is for the infra administrators who signed in with the console login")
 		return "", false
 	}
 	return via, true
@@ -137,7 +168,7 @@ func (s *server) infraAdminVia(w http.ResponseWriter, r *http.Request) (string, 
 // infraReader gates the read routes: infra administrators and infra auditors.
 func (s *server) infraReader(w http.ResponseWriter, r *http.Request) bool {
 	if !s.canInfra(r) {
-		writeError(w, http.StatusForbidden, "forbidden", "the infra pages are for the infra administrators and auditors who signed in with the console login")
+		s.infraForbidden(w, r, "the infra pages are for the infra administrators and auditors who signed in with the console login")
 		return false
 	}
 	return true
@@ -162,7 +193,7 @@ func (s *server) hubSnapshot() (hubstatus.Snapshot, hubOut) {
 	return snap, out
 }
 
-// behind: the host's applied commit is not the commit the clone follows.
+// behind: the host's applied commit is not the commit the clone follows (without --infra-dir; see behindFunc).
 // A short hash counts only from seven characters, so "a" is not "any commit".
 func behind(applied, head string) bool {
 	if head == "" {
@@ -180,11 +211,37 @@ func behindMain(applied string, repo ansiblerepo.State) bool {
 	return repo.Error == "" && behind(applied, repo.Head)
 }
 
+// behindFunc says whether a host is behind, and whether that is only because its applied commit is not in the clone
+// (unknown: the hub may have applied a commit of the former infra repository), for the hosts of one request. With
+// --infra-dir the commits a host applied are commits of the data repository, which moves on with every record edit:
+// they are compared by the tree of the infra directory, not by commit ID, and each distinct commit is looked up once.
+func (s *server) behindFunc(ctx context.Context, state ansiblerepo.State) func(applied string) (behind, unknown bool) {
+	repo := s.o.Infra.Repo
+	if !repo.Shared() {
+		return func(applied string) (bool, bool) { return behindMain(applied, state), false }
+	}
+	type verdict struct{ behind, unknown bool }
+	memo := map[string]verdict{}
+	return func(applied string) (bool, bool) {
+		if state.Error != "" || state.Head == "" {
+			return false, false
+		}
+		v, ok := memo[applied]
+		if !ok {
+			v.behind, v.unknown = repo.BehindTree(ctx, applied)
+			memo[applied] = v
+		}
+		return v.behind, v.unknown
+	}
+}
+
 type infraHostOut struct {
 	ansiblerepo.Host
 	Features []string          `json:"features"`
 	Report   *hubstatus.Report `json:"report,omitempty"`
 	Behind   bool              `json:"behind"`
+	// CommitUnknown: Behind is true only because the applied commit is not in the clone (--infra-dir).
+	CommitUnknown bool `json:"commitUnknown,omitempty"`
 }
 
 func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +254,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := s.o.Infra.Repo.State()
+	behindHost := s.behindFunc(r.Context(), state)
 	snap, hub := s.hubSnapshot()
 	reports := map[string]*hubstatus.Report{}
 	if snap.Available() {
@@ -214,7 +272,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		if rep := reports[h.Name]; rep != nil {
 			o.Report = rep
-			o.Behind = behindMain(rep.AppliedCommit, state)
+			o.Behind, o.CommitUnknown = behindHost(rep.AppliedCommit)
 		}
 		out = append(out, o)
 	}
@@ -241,7 +299,11 @@ func (s *server) infraHost(w http.ResponseWriter, r *http.Request) {
 		for _, h := range snap.Status.Hosts {
 			if h.Name == d.Name && h.Report != nil {
 				out["report"] = h.Report
-				out["behind"] = behindMain(h.Report.AppliedCommit, state)
+				b, unknown := s.behindFunc(r.Context(), state)(h.Report.AppliedCommit)
+				out["behind"] = b
+				if unknown {
+					out["commitUnknown"] = true
+				}
 			}
 		}
 	}

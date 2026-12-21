@@ -261,6 +261,9 @@ func newEnv(t *testing.T, o options) *env {
 		t.Fatal(err)
 	}
 	e.svc.Bind(authn)
+	if lo.Infra != nil && lo.Infra.OneList {
+		lo.Infra.Bind(authn)
+	}
 	reg := &tokens.Registry{Store: st}
 	// API tokens and OAuth access tokens: the same bearer authentication the server wires
 	res := &mcpauth.Resource{Config: st.Config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: reg, Limiter: &tokens.Limiter{}}
@@ -275,7 +278,7 @@ func newEnv(t *testing.T, o options) *env {
 	}
 	authn.SetBearer(res)
 	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>console</title>")}, "favicon.svg": {Data: []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")}}
-	e.apiOpts = api.Options{Store: st, Auth: authn, BaseURL: e.base, Web: web, Logger: logger, Login: e.svc, Prefs: ps, Audit: al, Tokens: reg, OAuth: oauthSrv}
+	e.apiOpts = api.Options{Store: st, Auth: authn, BaseURL: e.base, Web: web, Logger: logger, Login: e.svc, Prefs: ps, Audit: al, Tokens: reg, OAuth: oauthSrv, Now: e.clk.Now}
 	if e.local != nil {
 		e.apiOpts.Local = testRoster{e.local}
 	}
@@ -291,6 +294,8 @@ type browser struct {
 	e   *env
 	c   *http.Client
 	jar http.CookieJar
+	// user is who signed in through single sign-on here last (the provider's name for them)
+	user string
 }
 
 func (e *env) browser() *browser {
@@ -363,6 +368,7 @@ func (b *browser) setCookie(name, value string) {
 // (the redirect issued by the callback).
 func (b *browser) login(user, ret string) resp {
 	b.t.Helper()
+	b.user = user
 	start := "/auth/oidc/start"
 	if ret != "" {
 		start += "?return=" + url.QueryEscape(ret)

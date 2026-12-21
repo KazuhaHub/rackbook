@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { ApiError, apiFetch } from './api'
+import { freshNeed, type FreshNeed } from './freshSignInLogic.ts'
 
 export type Issue = {
   code: string
@@ -31,7 +32,10 @@ export type SettingSpec = {
 export type FeatureSpec = { name: string; description?: string; type?: string; settings: SettingSpec[] }
 export type Membership = { groups: string[]; hosts: string[]; direct: Record<string, string[]> }
 export type InventoryFile = { base: string; membership: Membership }
-export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number }
+export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number; method?: string; signin?: string; reason?: string }
+
+/** How to renew the sign-in, from the write state of the server. */
+export const writeNeed = (w: Pick<WriteState, 'method' | 'signin' | 'maxAgeSeconds'> | undefined) => freshNeed(w)
 export type SecretKey = { name: string; editable: boolean }
 export type SecretsFile = {
   host: string
@@ -74,7 +78,7 @@ export function issueText(i: Issue): string {
 
 /** What went wrong with a save, in the terms the editor shows it. */
 export type EditProblem =
-  | { kind: 'reauth'; maxAgeSeconds: number }
+  | { kind: 'reauth'; maxAgeSeconds: number; need: FreshNeed | null }
   | { kind: 'conflict'; diffs: FileDiff[]; later: string[]; reason: string }
   | { kind: 'invalid'; issues: Issue[] }
   | { kind: 'message'; message: string }
@@ -82,7 +86,8 @@ export type EditProblem =
 export function problemOf(e: unknown): EditProblem {
   if (e instanceof ApiError) {
     const b = e.body ?? {}
-    if (e.statusCode === 403 && e.code === 'reauth_required') return { kind: 'reauth', maxAgeSeconds: b.maxAgeSeconds ?? 43200 }
+    if (e.statusCode === 403 && e.code === 'fresh_signin_required') return { kind: 'reauth', maxAgeSeconds: b.maxAgeSeconds ?? 43200, need: freshNeed(b) }
+    if (e.statusCode === 403 && e.code === 'fresh_signin_unavailable') return { kind: 'message', message: b.reason === 'no_second_factor' ? t.errors.freshNoSecondFactor : t.errors.freshUnavailable }
     if (e.code === 'conflict') return { kind: 'conflict', diffs: b.diffs ?? [], later: b.later ?? [], reason: b.reason ?? 'changed' }
     if (e.code === 'invalid') return { kind: 'invalid', issues: b.issues ?? [] }
     if (e.code === 'busy') return { kind: 'message', message: t.infra.edit.busy }

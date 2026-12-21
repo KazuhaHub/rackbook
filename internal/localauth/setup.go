@@ -11,6 +11,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/audit"
+	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/login"
 	"github.com/kazuhahub/rackbook/internal/roles"
@@ -551,6 +552,7 @@ func (s *Service) signedInAfterSetup(w http.ResponseWriter, r *http.Request, f f
 		return
 	}
 	ev := audit.Event{Event: "login", Identity: "local:" + username, Name: a.Name, Method: "local", Role: role.String(), Addr: f.addr, Detail: []string{"factor:" + factor, "setup"}}
+	s.o.Login.InfraOnLogin(&auth.Identity{ID: "local:" + username, Method: auth.MethodLocal}, &ev)
 	if err := s.store.Counter(&ev, func(st *accounts.State) error {
 		x := st.Accounts[username]
 		if x == nil || !x.Live() {

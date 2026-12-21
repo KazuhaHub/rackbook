@@ -33,6 +33,13 @@
 // the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
 // ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
+// MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
+// reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
+// with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
+// nofactor (a local account with no second factor, reason no_second_factor). Renewing makes it fresh for 12 hours: the sso link
+// (/auth/oidc/start?fresh=1) and the local page (/auth/local/reauth, demo / demo-password-1 / 123456) do it; passkey cannot be renewed
+// (the demo has no authenticator: the prompt ends in its failure line). Add MOCK_LOGIN=1 for the account page and the roles and sign-in
+// editors (/admin/users, /admin/signin), and ?as=local (MOCK_ACCOUNTS) for the local account and the accounts editor.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -44,6 +51,7 @@ import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
 import { createConsoleMock } from './mockConsole.ts'
+import { freshMock } from './mockFresh.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
 type Data = Record<string, any>
@@ -339,7 +347,7 @@ export function mockApi(root: string): Plugin {
   const infraVia = ({ group: 'group', 'app-role': 'app_role' } as Record<string, string>)[process.env.MOCK_INFRA_VIA ?? '']
   const infraClaims = process.env.MOCK_INFRA_CLAIMS === '1'
   // MOCK_CONSOLE=<scenarios>: the remote console panel of /infra/hosts/<name> (see the header, dev/mockConsole.ts)
-  const consoleMock = createConsoleMock(new Set((process.env.MOCK_CONSOLE ?? '').split(',').map((s) => s.trim()).filter(Boolean)))
+  const consoleMock = createConsoleMock(new Set((process.env.MOCK_CONSOLE ?? '').split(',').map((s) => s.trim()).filter(Boolean)), freshMock)
   const roleOf = mockRole.startsWith('auditor') ? (mockRole === 'auditor-editor' ? 'editor' : 'viewer') : mockRole
   const user = readOnly
     ? { id: 'viewer@example.com', email: 'viewer@example.com', name: 'viewer', role: 'viewer', authMethod: 'none', canEdit: false, canAdmin: false, canInfra: false }
@@ -699,10 +707,17 @@ export function mockApi(root: string): Plugin {
         locale: matchLocale(req.headers['accept-language']), defaultLocale: cfg.i18n?.default ?? 'zh-CN',
       }), true
     }
+    if (p === '/auth/passkey/fresh/begin' && method === 'POST') {
+      // MOCK_FRESH=passkey: no authenticator is behind the demo, so the in-place prompt ends in its failure line
+      return send(res, 503, { error: 'passkey_unavailable', message: 'passkeys are unavailable in the demo' }), true
+    }
     if (p.startsWith('/auth/local/') && method === 'POST') return localAuthDemo(p, await readBody(req), res), true
     if (p === '/auth/oidc/start' && method === 'GET') {
       // the console's fresh sign-in (MOCK_CONSOLE=stale): the provider is not there, the person is simply back at the page they came from
-      if (url.searchParams.get('fresh') === '1') consoleMock.signedInAgain()
+      if (url.searchParams.get('fresh') === '1') {
+        consoleMock.signedInAgain()
+        freshMock.renew()
+      }
       const back = url.searchParams.get('return') ?? '/'
       res.statusCode = 302
       res.setHeader('Location', back.startsWith('/') && !back.startsWith('//') ? back : '/')
@@ -715,6 +730,11 @@ export function mockApi(root: string): Plugin {
     // decodeURIComponent above turns %2F inside an id into "/" after splitting, which is what the id is.
     const [head, cname, ...rest] = parts
     const rid = rest.length ? rest.join('/') : undefined
+    // MOCK_FRESH: a change that needs a fresh sign-in is refused until it is renewed (dev/mockFresh.ts)
+    if (freshMock.gated(method, parts)) {
+      const refused = freshMock.refusal()
+      if (refused) return send(res, 403, refused), true
+    }
     if (head === 'meta' && method === 'GET') return send(res, 200, meta(req)), true
     if (head === 'account' && cname === 'preferences' && method === 'PUT') {
       const body = await readBody(req)
@@ -727,7 +747,8 @@ export function mockApi(root: string): Plugin {
       // people who sign in through single sign-on have no passkeys: the console hides that part
       return send(res, 200, {
         id: user.id, name: user.name, email: user.email, role: user.role, ...('auditor' in user ? { auditor: true } : {}), authMethod: 'oidc',
-        ...(userLocale ? { locale: userLocale } : {}), passkeysEnabled: false, canEnrol: false, passkeys: [],
+        ...(userLocale ? { locale: userLocale } : {}), passkeysEnabled: !!freshMock.kind, canEnrol: !!freshMock.kind && freshMock.isFresh() && !readOnly, passkeys: [],
+        ...(freshMock.kind && freshMock.isFresh() ? { enrolUntil: new Date(Date.now() + 43200000).toISOString() } : {}),
         roleFrom, auditorFrom: 'auditor' in user ? ['group'] : [],
         ...(fromClaims ? { claimsAbsolute: 86400, sessionEnds: new Date(Date.now() + 20 * 3600000).toISOString() } : {}),
         ...(infraVia && user.canInfra
@@ -900,6 +921,7 @@ export function mockApi(root: string): Plugin {
         { name: 'cloudflare', version: 'v42', entries: 22, warnings: [] },
         { name: 'office', version: 'v7', entries: 3, warnings: ['the list shrank by 40%'] },
       ] }), true
+      if (cname === 'write' && freshMock.kind && !('infraAuditor' in user)) return send(res, 200, { enabled: true, secrets: true, ...freshMock.state() }), true
       if (cname === 'write') return send(res, 200, 'infraAuditor' in user ? { enabled: false, secrets: false, fresh: false, auditor: true, maxAgeSeconds: 43200 } : { enabled: true, secrets: true, fresh: true, maxAgeSeconds: 43200, signedInAt: ago(600) }), true
       if (cname === 'features') return send(res, 200, { invalid: [], features: [{ name: 'beszel-agent', description: 'Monitoring agent', settings: [
         { name: 'mode', type: 'enum', enum: ['websocket', 'listen'], default: 'websocket', description: 'How the agent connects' },
@@ -1239,7 +1261,7 @@ function localAuthDemo(p: string, body: Record<string, any>, res: ServerResponse
       return fail(401, 'sign_in_failed')
     }
     case '/auth/local/reauth':
-      if (sign(body)) return send(res, 200, { ok: true, return: typeof body.return === 'string' && body.return ? body.return : '/' })
+      if (sign(body)) { freshMock.renew(); return send(res, 200, { ok: true, return: typeof body.return === 'string' && body.return ? body.return : '/' }) }
       return fail(401, 'sign_in_failed')
     case '/auth/local/setup/open': {
       const gate = mockCaptchaGate(body, 'link')

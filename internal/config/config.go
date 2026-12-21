@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -28,6 +30,11 @@ const FileName = "rackbook.yml"
 // state (.rackbook/passkeys.yml, .rackbook/tokens.yml). It is never a ledger
 // collection, note or export source.
 const StateDir = ".rackbook"
+
+// InfraDir is the directory of the data repository that holds the hosts'
+// infrastructure (docs/design-infra-roles.md). It is never a ledger data file:
+// only the infra editors write there.
+const InfraDir = "infra"
 
 // Config is a parsed rackbook.yml.
 type Config struct {
@@ -57,6 +64,13 @@ type Config struct {
 	// Warnings are things in the file that are accepted but do nothing (an ignored
 	// or removed key). `rackbook check` prints them; the server logs them at start.
 	Warnings []string `yaml:"-"`
+	// Reserved are directories, besides InfraDir, that no path of this file may
+	// name or lead into (the server's --infra-dir). Set by ReserveDirs.
+	Reserved []string `yaml:"-"`
+	// ExactInfraLists says /infra lives in the data repository (the server's --infra-dir), so the
+	// admin list of auth.roles and auth.auditors name the infra administrators and auditors and must
+	// hold exact entries only. Set by RequireExactInfraLists.
+	ExactInfraLists bool `yaml:"-"`
 
 	scanner       *secretscan.Scanner
 	logo, favicon *Asset // branding images, read at load (branding.go)
@@ -360,6 +374,10 @@ type AuthMCP struct {
 	// Resource is the public URL of /mcp, the OAuth protected resource
 	// (RFC 9728). Required with trusted_issuers.
 	Resource string `yaml:"resource"`
+	// Name is the name offered to MCP clients (the MCP server title
+	// and resource_name in the protected resource metadata). Optional; the
+	// default is branding.name plus " MCP", or "Rackbook MCP" (never the title).
+	Name string `yaml:"name"`
 	// TrustedIssuers are the authorization servers (MCPHub) whose RFC 9068
 	// access tokens /mcp accepts.
 	TrustedIssuers []TrustedIssuer `yaml:"trusted_issuers"`
@@ -603,7 +621,64 @@ func ValidURL(raw string, allowQuery bool) error {
 
 var aliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
+// maxMCPName is the longest MCP display name, in characters.
+const maxMCPName = 100
+
+// defaultMCPName is the display name when nothing better is configured.
+const defaultMCPName = "Rackbook MCP"
+
+// checkMCPName trims a display name and rejects an empty one, one over
+// maxMCPName characters, and one with control, format (zero-width space, bidi
+// override; ZWNJ and ZWJ are allowed) or line and paragraph separator characters.
+func checkMCPName(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", errors.New("must not be empty")
+	}
+	if utf8.RuneCountInString(s) > maxMCPName {
+		return "", fmt.Errorf("must not exceed %d characters", maxMCPName)
+	}
+	for _, r := range s {
+		// ZWNJ and ZWJ are format characters that Persian spelling, Indic scripts and emoji sequences need
+		if r == '\u200c' || r == '\u200d' {
+			continue
+		}
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return "", errors.New("must not contain control, invisible or line-separator characters")
+		}
+	}
+	return s, nil
+}
+
+// MCPDisplayName is the name offered to MCP clients: auth.mcp.name, else
+// branding.name plus " MCP" (the name the sign-in page shows), else
+// "Rackbook MCP". The site title is never used by default, because this name is
+// published before login. A default that is not a valid name falls back to
+// "Rackbook MCP".
+func (c *Config) MCPDisplayName() string {
+	if c == nil {
+		return defaultMCPName
+	}
+	if strings.TrimSpace(c.Auth.MCP.Name) != "" {
+		if n, err := checkMCPName(c.Auth.MCP.Name); err == nil {
+			return n
+		}
+		return defaultMCPName
+	}
+	if strings.TrimSpace(c.Branding.Name) != "" {
+		if n, err := checkMCPName(c.Branding.Name + " MCP"); err == nil {
+			return n
+		}
+	}
+	return defaultMCPName
+}
+
 func (m AuthMCP) validate() error {
+	if m.Name != "" {
+		if _, err := checkMCPName(m.Name); err != nil {
+			return fmt.Errorf("auth.mcp.name %w", err)
+		}
+	}
 	if m.Resource != "" {
 		if err := ValidURL(m.Resource, false); err != nil {
 			return fmt.Errorf("auth.mcp.resource: %w", err)
@@ -715,6 +790,92 @@ func IsStatePath(rel string) bool {
 	return p == StateDir || strings.HasPrefix(p, StateDir+"/")
 }
 
+// IsInfraPath reports whether a config-relative path is InfraDir or inside it,
+// ignoring case.
+func IsInfraPath(rel string) bool {
+	p := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./"))
+	return p == InfraDir || strings.HasPrefix(p, InfraDir+"/")
+}
+
+// inInfra reports whether a config-relative path is in InfraDir or in one of
+// c.Reserved, ignoring case.
+func (c *Config) inInfra(rel string) bool {
+	if IsInfraPath(rel) {
+		return true
+	}
+	p := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./"))
+	for _, d := range c.Reserved {
+		d = strings.ToLower(strings.Trim(filepath.ToSlash(filepath.Clean(d)), "/"))
+		if d != "" && d != "." && (p == d || strings.HasPrefix(p, d+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// ReserveDirs makes dirs (relative to the config directory, like --infra-dir)
+// off limits to every path in the file, as InfraDir is, and checks the paths
+// the file names again: collections, notes, same_set, types directories and
+// branding images. Resolve refuses them from then on too.
+func (c *Config) ReserveDirs(dirs ...string) error {
+	c.Reserved = append([]string(nil), dirs...)
+	for _, col := range c.Collections {
+		for _, p := range []string{col.File, col.Schema} {
+			if _, err := c.Resolve(p); err != nil {
+				return fmt.Errorf("collection %q: %w", col.Name, err)
+			}
+		}
+	}
+	for _, n := range c.Notes {
+		if _, err := c.Resolve(n.File); err != nil {
+			return fmt.Errorf("note %q: %w", n.Title, err)
+		}
+	}
+	for _, ru := range c.Rules {
+		if ru.SameSet == nil || ru.SameSet.Right.File == "" {
+			continue
+		}
+		if _, err := c.Resolve(ru.SameSet.Right.File); err != nil {
+			return fmt.Errorf("same_set: %w", err)
+		}
+	}
+	for _, d := range []string{c.Types.DataDir, c.Types.SchemaDir, c.Branding.Logo, c.Branding.Favicon} {
+		if d == "" {
+			continue
+		}
+		if _, err := c.Resolve(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RequireExactInfraLists is the check of a server that runs with --infra-dir (and of `rackbook
+// check --infra-dir`): /infra administrators are the admin list of auth.roles and /infra auditors
+// are auth.auditors, so both lists must name one identity per entry (roles.CheckExact: no wildcards, no app roles,
+// a group only by its GUID and only when auth.oidc.issuer is Microsoft Entra). Editor and
+// viewer lists keep their wildcards. It also marks the configuration (ExactInfraLists), so the role
+// editor refuses what this check would refuse.
+func (c *Config) RequireExactInfraLists() error {
+	c.ExactInfraLists = true
+	entra := IsEntraIssuer(c.Auth.Login.OIDC.Issuer)
+	if c.Auth.Roles != nil {
+		if err := roles.CheckExact("auth.roles.admin", c.Auth.Roles.Admin, entra); err != nil {
+			return err
+		}
+	}
+	return roles.CheckExact("auth.auditors", c.Auth.Auditors, entra)
+}
+
+// checkLiteral refuses a path that Git would read as a pathspec: wildcards, or
+// a leading colon (a pathspec magic prefix such as ":(top)").
+func checkLiteral(p string) error {
+	if strings.ContainsAny(p, "*?[") || strings.HasPrefix(p, ":") {
+		return fmt.Errorf("path %q has a wildcard (* ? [) or a leading colon, which Git would read as a pattern", p)
+	}
+	return nil
+}
+
 // Collection returns the collection with the given name, or nil.
 func (c *Config) Collection(name string) *Collection {
 	for _, col := range c.Collections {
@@ -744,6 +905,9 @@ func (c *Config) Resolve(rel string) (string, error) {
 	if r, err := filepath.Rel(c.Dir, abs); err == nil && strings.EqualFold(strings.SplitN(filepath.ToSlash(r), "/", 2)[0], ".git") {
 		return "", fmt.Errorf("path %q is inside .git/, which is not part of the ledger", rel)
 	}
+	if c.inInfra(rel) {
+		return "", fmt.Errorf("path %q is in the infrastructure directory, which only the infra editors write", rel)
+	}
 	// Symlinks must not lead out either: resolve the longest existing prefix.
 	root, err := filepath.EvalSymlinks(c.Dir)
 	if err != nil {
@@ -753,6 +917,9 @@ func (c *Config) Resolve(rel string) (string, error) {
 		if real, err := filepath.EvalSymlinks(cur); err == nil {
 			if !within(root, real) {
 				return "", fmt.Errorf("path %q resolves outside the config directory", rel)
+			}
+			if r, err := filepath.Rel(root, real); err == nil && c.inInfra(r) {
+				return "", fmt.Errorf("path %q leads into the infrastructure directory, which only the infra editors write", rel)
 			}
 			break
 		}
@@ -904,6 +1071,9 @@ func (c *Config) finish() error {
 		if _, err := c.Resolve(d); err != nil {
 			return fmt.Errorf("types: %w", err)
 		}
+		if err := checkLiteral(d); err != nil {
+			return fmt.Errorf("types: %w", err)
+		}
 	}
 	if err := c.loadBranding(); err != nil {
 		return err
@@ -931,8 +1101,14 @@ func (c *Config) finish() error {
 			if c.Path != "" && strings.EqualFold(filepath.Clean(abs), filepath.Clean(c.Path)) {
 				return fmt.Errorf("collection %q: %s is the config file itself, not a data or schema file", col.Name, p)
 			}
+			if err := checkLiteral(p); err != nil {
+				return fmt.Errorf("collection %q: %w", col.Name, err)
+			}
 			if IsStatePath(p) {
 				return fmt.Errorf("collection %q: %s is Rackbook's own state (.rackbook/), not a data file", col.Name, p)
+			}
+			if IsInfraPath(p) {
+				return fmt.Errorf("collection %q: %s is in %s/, which holds the hosts' infrastructure and is written only by the infra editors", col.Name, p, InfraDir)
 			}
 		}
 		if err := col.I18n.check("collections."+col.Name+".i18n", "title", "description", "group"); err != nil {

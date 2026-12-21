@@ -23,10 +23,12 @@ import (
 )
 
 // The remote console of a machine (docs/design-remote-console.md, README "The remote console", docs/api.md "Console").
-// It is mounted only when --infra-console is on. Both routes are for the infra administrators who signed in with the console
-// login, never for API tokens, MCP, local accounts or auditors: they go through infraAdminVia like the secrets and the editors.
-// An action needs a sign-in the identity provider timed within the last 15 minutes (auth.RequireFreshSignIn), and one action is
-// one session with the machine.
+// It is mounted only when --infra-console is on. Both routes are for the infra administrators, whoever infraAdminVia admits (the
+// --infra-admins list, or with --infra-dir the admin role of auth.roles): a person's own session, never an API token, MCP or
+// OAuth grant, MCPHub or an auditor. They go through the same gate as the secrets and the editors. An action needs a fresh
+// sign-in, the one of every path that acts as root (auth.RequireFreshSignIn: auth.FreshSignInWindow, 12 hours, by single
+// sign-on, a passkey with user verification, or a local account's password and second factor), and one action is one session
+// with the machine.
 
 // ConsoleClient is what the routes need of internal/infraconsole.Client; the tests give them a fake.
 type ConsoleClient interface {
@@ -88,8 +90,7 @@ type consoleState struct {
 	herr  error
 	hat   time.Time
 
-	// the runs in flight (consoleStream): wg counts them, runs lists them for Shutdown
-	wg   sync.WaitGroup
+	// the runs in flight (consoleStream), listed for Shutdown
 	rmu  sync.Mutex
 	runs map[*consoleRun]struct{}
 }
@@ -205,13 +206,11 @@ func (s *server) infraConsoleState(w http.ResponseWriter, r *http.Request) {
 	}
 	who := s.who(r)
 	now := s.now()
-	fresh := auth.FreshSignIn(who, now)
-	out := map[string]any{"state": state, "fresh": fresh, "maxAgeSeconds": int(auth.FreshSignInWindow.Seconds()), "actions": infraconsole.Catalog()}
-	if who != nil && !who.FreshAt.IsZero() {
-		out["signedInAt"] = who.FreshAt.UTC().Format(time.RFC3339)
-		if fresh {
-			out["freshUntil"] = who.FreshAt.Add(auth.FreshSignInWindow).UTC().Format(time.RFC3339)
-		}
+	// the sign-in as the infra editors' state shows it (fresh, maxAgeSeconds, signedInAt, and how to renew it or why it cannot be)
+	out := auth.FreshState(who, now)
+	out["state"], out["actions"] = state, infraconsole.Catalog()
+	if out["fresh"] == true && who != nil && !who.FreshAt.IsZero() {
+		out["freshUntil"] = who.FreshAt.Add(auth.FreshSignInWindow).UTC().Format(time.RFC3339)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

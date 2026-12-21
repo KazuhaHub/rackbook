@@ -122,7 +122,7 @@ func (c *cli) newRoot() *cobra.Command {
 	pf.String("env-file", agent.DefaultEnvFile, "path to agent.env")
 	pf.String("log-format", "text", "log format on stderr: text or json")
 	pf.String("log-level", "info", "log level: debug, info, warn or error")
-	pf.String("repo", agent.DefaultRepo, "repository the bundle statement must name (for tests)")
+	pf.String("repo", agent.DefaultRepo, "repository the bundle statement must name (for tests; production uses INFRA_AGENT_SOURCES)")
 	pf.String("ansible", "ansible-playbook", "ansible-playbook program (for tests)")
 	pf.String("infra-lock", agent.DefaultInfraLock, "infra-pull's lock file (for tests)")
 	pf.String("infra-applied", agent.DefaultInfraApplied, "infra-pull's applied record (for tests)")
@@ -199,7 +199,12 @@ func (c *cli) loadConfig(cmd *cobra.Command) (agent.Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// The hidden --repo flag only lets tests name a fake repository. Production names its sources in
+	// INFRA_AGENT_SOURCES; the two together would be two lists, so that is an error.
 	cfg.Repo, _ = cmd.Flags().GetString("repo")
+	if len(cfg.Sources) > 0 && cmd.Flags().Changed("repo") {
+		return cfg, &agent.ConfigError{Err: fmt.Errorf("--repo and %sSOURCES are both set: use only %sSOURCES", agent.EnvPrefix, agent.EnvPrefix)}
+	}
 	for _, w := range cfg.Warnings {
 		slog.Warn(w)
 	}
@@ -439,7 +444,14 @@ func (c *cli) newCheckConfig() *cobra.Command {
 			if rootErr != nil {
 				return &agent.ConfigError{Err: rootErr}
 			}
-			fmt.Fprintf(w, "sigstore:  embedded trusted root ok (%s); identity %s, repo ID %s, owner ID %s\n", summary, sigstorever.Identity(cfg.Repo), cfg.SigstoreRepoID, cfg.SigstoreOwnerID)
+			if len(cfg.Sources) == 0 {
+				fmt.Fprintf(w, "sigstore:  embedded trusted root ok (%s); identity %s, repo ID %s, owner ID %s\n", summary, sigstorever.Identity(cfg.Repo), cfg.SigstoreRepoID, cfg.SigstoreOwnerID)
+			} else {
+				fmt.Fprintf(w, "sigstore:  embedded trusted root ok (%s); owner ID %s\n", summary, cfg.SigstoreOwnerID)
+				for _, src := range cfg.Sources {
+					fmt.Fprintf(w, "source:    %s, identity %s, repo ID %s\n", src.Repo, sigstorever.Identity(src.Repo), src.RepoID)
+				}
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), sigstorever.FetchTimeout+5*time.Second)
 			_, info, err := sigstoreManager(cfg).Root(ctx)
 			cancel()

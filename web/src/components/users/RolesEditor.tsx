@@ -439,7 +439,7 @@ function Editor({ view, refetch }: { view: RolesView; refetch: () => Promise<unk
       {view.infra && (
         <div className="space-y-1 text-xs text-muted-foreground" data-testid="infra-note">
           <p className="flex items-start gap-2">
-            <Info className="mt-px size-3.5 shrink-0" /> {R.infraNote}
+            <Info className="mt-px size-3.5 shrink-0" /> {view.infraOneList ? R.infraNoteOneList : R.infraNote}
           </p>
           {(view.infraClaims?.admins || view.infraClaims?.auditors) && (
             <p className="pl-5.5">

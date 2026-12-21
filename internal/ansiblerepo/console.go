@@ -1,6 +1,7 @@
 package ansiblerepo
 
 import (
+	"context"
 	"errors"
 	"regexp"
 
@@ -27,8 +28,8 @@ var ageKeyRe = regexp.MustCompile(`^age1[a-z0-9]{58}$`)
 // ConsoleRecipient is the age public key to challenge the console of host with, and the commit of the clone it was read from
 // (for the audit trail). The key is the committed age_public_key of the host's host_vars; it is returned only when it is also a
 // recipient of the .sops.yaml creation rule for the host's secrets file (so it is a key that may read this host's secrets) and
-// is not the age_public_key of another host. The clone is reset to the followed branch by Refresh, so this is always committed
-// content. ErrNoHost, ErrNoAgeKey, ErrAgeKeyOfOtherHost and ErrAgeKeyNotInRule say what is wrong.
+// is not the age_public_key of another host. The clone is reset to the followed branch by Refresh (with --infra-dir the infra directory of the data repository's clone, read
+// where it is), so this is always committed content. ErrNoHost, ErrNoAgeKey, ErrAgeKeyOfOtherHost and ErrAgeKeyNotInRule say what is wrong.
 func (r *Repo) ConsoleRecipient(host string) (key, head string, err error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -65,7 +66,11 @@ func (r *Repo) ConsoleRecipient(host string) (key, head string, err error) {
 	}
 	for _, rc := range recipients {
 		if rc == key {
-			return key, r.head, nil
+			head := r.head
+			if r.o.Shared != nil { // --infra-dir: the commit is the data repository's, which keeps the clone fresh
+				head, _, _ = r.o.Shared.InfraState(context.Background())
+			}
+			return key, head, nil
 		}
 	}
 	return "", "", ErrAgeKeyNotInRule

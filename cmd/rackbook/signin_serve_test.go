@@ -72,7 +72,8 @@ type headerSessions struct{ inner *login.Service }
 
 func (h headerSessions) Identify(w http.ResponseWriter, r *http.Request) (*auth.Identity, error) {
 	if u := r.Header.Get("X-User"); u != "" {
-		return &auth.Identity{ID: u, Name: u, Email: u, Method: auth.MethodOIDC}, nil
+		// the header's person signed in, forced at the provider, just now: a fresh sign-in
+		return &auth.Identity{ID: u, Name: u, Email: u, Method: auth.MethodOIDC, FreshAt: time.Now()}, nil
 	}
 	return h.inner.Identify(w, r)
 }

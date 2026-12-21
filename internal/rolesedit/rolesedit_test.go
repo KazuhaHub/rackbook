@@ -339,3 +339,48 @@ func TestPreviewRefusesASecretLikeEntry(t *testing.T) {
 		t.Fatal("wrote the file")
 	}
 }
+
+// With --infra-dir the admin list and auth.auditors are the infra administrators and auditors: the editor refuses an
+// entry that is not exact, so it cannot write a file the server would then refuse to load. Editors and viewers keep
+// their wildcards, and without --infra-dir nothing changes.
+func TestInfraListsMustBeExactInTheEditor(t *testing.T) {
+	t.Parallel()
+	lists := Lists{
+		Admin:    []string{"boss@example.com", "*@example.com", "group:Infra Admins"},
+		Editor:   []string{"*@example.com"},
+		Viewer:   []string{"*"},
+		Auditors: []string{"*@example.com", "audie@example.com"},
+	}
+	if Annotate(load(t, block), lists).HasError() {
+		t.Fatal("without --infra-dir a wildcard admin is only a warning")
+	}
+	cfg := load(t, block)
+	if err := cfg.RequireExactInfraLists(); err != nil {
+		t.Fatal(err)
+	}
+	a := Annotate(cfg, lists)
+	for _, c := range [][2]string{{ListAdmin, "*@example.com"}, {ListAdmin, "group:Infra Admins"}, {ListAuditors, "*@example.com"}} {
+		found := false
+		for _, n := range notes(a, c[0], c[1]) {
+			found = found || n == "error:"+NoteNotExact
+		}
+		if !found {
+			t.Errorf("%s %s: %v", c[0], c[1], notes(a, c[0], c[1]))
+		}
+	}
+	for _, c := range [][2]string{{ListAdmin, "boss@example.com"}, {ListEditor, "*@example.com"}, {ListViewer, "*"}, {ListAuditors, "audie@example.com"}} {
+		for _, n := range notes(a, c[0], c[1]) {
+			if strings.HasPrefix(n, "error:") {
+				t.Errorf("%s %s: %v", c[0], c[1], n)
+			}
+		}
+	}
+	cur, _ := Current(cfg)
+	pl, err := Build(cfg, Request{Version: Version(cur), Lists: lists})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pl.Refusal == nil || pl.Refusal.Code != CodeInvalidEntries {
+		t.Fatalf("the change is not refused: %+v", pl.Refusal)
+	}
+}

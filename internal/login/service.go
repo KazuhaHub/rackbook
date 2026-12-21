@@ -275,6 +275,8 @@ func (s *Service) Mount(mux routes.Mux, static http.Handler) {
 	if s.pk != nil {
 		mux.HandleFunc("POST /auth/passkey/begin", s.pk.loginBegin)
 		mux.HandleFunc("POST /auth/passkey/finish", s.pk.loginFinish)
+		mux.HandleFunc("POST "+auth.PasskeyFreshPath+"/begin", s.pk.freshBegin)
+		mux.HandleFunc("POST "+auth.PasskeyFreshPath+"/finish", s.pk.freshFinish)
 	} else if s.o.Login.Passkeys.Enabled {
 		mux.HandleFunc("POST /auth/passkey/begin", s.passkeysRefused)
 		mux.HandleFunc("POST /auth/passkey/finish", s.passkeysRefused)
@@ -385,7 +387,20 @@ func (s *Service) Identify(w http.ResponseWriter, r *http.Request) (*auth.Identi
 	}
 	s.users.touch(sess.ID, sess.Name, sess.Method, sess.Groups, sess.Roles, now)
 	s.observeConfig(sess)
-	return identityOf(sess), nil
+	id := identityOf(sess)
+	if sess.Method == auth.MethodLocal {
+		// a local account with no second factor is never fresh, so it cannot do what needs a fresh sign-in
+		if sf, ok := s.o.Local.(secondFactorer); !ok || !sf.HasSecondFactor(strings.TrimPrefix(sess.ID, roles.LocalPrefix)) {
+			id.NoSecondFactor = true
+		}
+	}
+	return id, nil
+}
+
+// secondFactorer is what the store of local accounts says about an account's second factor: whether it has an authenticator or
+// a passkey. A store that cannot say counts as having none.
+type secondFactorer interface {
+	HasSecondFactor(username string) bool
 }
 
 func identityOf(sess session) *auth.Identity {
@@ -398,8 +413,17 @@ func identityOf(sess session) *auth.Identity {
 		if sess.OIDCAt > 0 {
 			id.OIDCAt = time.Unix(sess.OIDCAt, 0)
 		}
+	}
+	// the fresh sign-in of every method that has a person behind it (auth.FreshSignIn): single sign-on and a passkey keep it
+	// in the session (Fresh); a local account's is the last time it gave its password and second factor
+	switch sess.Method {
+	case auth.MethodOIDC, auth.MethodPasskey:
 		if sess.Fresh > 0 {
 			id.FreshAt = time.Unix(sess.Fresh, 0)
+		}
+	case auth.MethodLocal:
+		if sess.AuthAt > 0 {
+			id.FreshAt = time.Unix(sess.AuthAt, 0)
 		}
 	}
 	return id
@@ -458,11 +482,13 @@ func (s *Service) issueUnder(w http.ResponseWriter, id *auth.Identity, method, c
 	}
 	now := s.now().Unix()
 	sess := session{ID: id.ID, Name: id.Name, Method: method, Issued: now, Seen: now, Cred: cred}
+	if method == auth.MethodOIDC || method == auth.MethodPasskey {
+		if !id.FreshAt.IsZero() {
+			sess.Fresh = id.FreshAt.Unix() // a sign-in that already was a fresh one: forced at the provider, or a passkey assertion with user verification
+		}
+	}
 	if method == auth.MethodOIDC {
 		sess.OIDCAt = now
-		if !id.FreshAt.IsZero() {
-			sess.Fresh = id.FreshAt.Unix()
-		}
 		oc := s.oidcSettings()
 		if under != nil {
 			oc = *under

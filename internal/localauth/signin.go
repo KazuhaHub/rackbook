@@ -10,6 +10,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/accounts"
 	"github.com/kazuhahub/rackbook/internal/audit"
+	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/config"
 	"github.com/kazuhahub/rackbook/internal/login"
 	"github.com/kazuhahub/rackbook/internal/roles"
@@ -283,6 +284,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev := audit.Event{Event: "login", Identity: "local:" + name, Name: acct.Name, Method: "local", Role: role.String(), Addr: addr, Detail: []string{"factor:" + factor}}
+	s.o.Login.InfraOnLogin(&auth.Identity{ID: "local:" + name, Method: auth.MethodLocal}, &ev) // signing in took a second factor
 	if err := s.store.Counter(&ev, func(st *accounts.State) error {
 		a := st.Accounts[name]
 		// what was decided at the reservation is decided again here, on the committed state of this very write: an account that
