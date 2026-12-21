@@ -16,6 +16,10 @@ releases of KazuhaHub/infra-hub.
 - Hub: an optional `console` config block with a unix socket, `POST /v1/console/attach/<host>`, and `POST
   /v1/console/event` (always on) for the events that agents report. The newest 20 events per host show as
   `hosts[].console` in `status -o json` and as a `console:` line in the text status.
+- Agent: `INFRA_AGENT_SOURCES`, a list of trusted source repositories as `owner/name=<repository ID>` pairs
+  ([agent.md](agent.md)). A bundle is accepted only if its statement and its Sigstore certificate (identity and numeric
+  repository ID) name the same listed repository; the forward-only rule compares signing times across all of them. This
+  lets an agent trust `KazuhaHub/infra` and `KazuhaHub/ledger` while the infra content moves into the ledger.
 
 ### Changed
 
@@ -28,6 +32,11 @@ releases of KazuhaHub/infra-hub.
   alone for an hour at a time; its apply cycle is not affected.
 - Nothing changes on a host without `console.json`, or on a hub without the `console` block (the events endpoint is
   the only addition, and agents without a console never call it).
+- Rackbook's own side of the console (the endpoints behind the panel on the host page) is not in this release: the
+  panel stays hidden, so the console cannot be used from Rackbook yet.
+- Without `INFRA_AGENT_SOURCES` the agent trusts the one repository it trusts today. With it,
+  `INFRA_AGENT_SIGSTORE_REPO_ID` is ignored with a warning if it is one of the listed IDs and a configuration error
+  otherwise. An older agent stops on the unknown setting: upgrade the agent before adding it to `agent.env`.
 
 ## v0.16.1
 
