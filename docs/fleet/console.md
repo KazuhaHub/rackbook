@@ -317,7 +317,8 @@ Details:
 - **`system.reboot`** takes the lock, writes the audit line, sends `done` with `{"note":"rebooting"}`, tells every hub
   `end` (waiting at most 5 seconds, also for earlier events still on their way), then runs `systemctl reboot` with the
   lock still held. Nothing is sent to the peer for that id after `done`: the text the command prints goes to the agent's
-  log, not to an `output` message. None of this depends on the peer: the audit line is written, and the command runs, whether or not `done` could be delivered. If the
+  log, not to an `output` message. None of this depends on the peer: the audit line is written, and the command runs,
+  whether or not `done` could be delivered. If the
   command fails, the peer has already been told `done` with `ok: true` and `rebooting`, so the failure is recorded
   afterwards: the lock is let go, a second `result` line for the same id is written (`ok=false`, the error, and the
   first 1 KiB of the command's text in `output`), every hub is sent a second `end` event with the reason `reboot failed`
