@@ -5,6 +5,7 @@ package httpsapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kazuhahub/rackbook/internal/fleet/agent"
+	"github.com/kazuhahub/rackbook/internal/fleet/jointoken"
 )
 
 func serveInstall(t *testing.T) []byte {
@@ -90,22 +94,6 @@ func TestInstallEmbedsTheDocumentedUnit(t *testing.T) {
 	}
 }
 
-// The agent.env of a v0.16 agent needs the Sigstore identity, and the hub variant has no deploy key any more (the GitHub
-// fallback uses the infra-hub GitHub App; infra retired the deploy keys on 2026-11-21).
-func TestInstallWritesTheAgentSettingsAndNoDeployKey(t *testing.T) {
-	s := string(installScript)
-	for _, want := range []string{"INFRA_AGENT_SIGNATURE=sigstore", "INFRA_AGENT_SIGSTORE_REPO_ID=$repo_id", "INFRA_AGENT_SIGSTORE_OWNER_ID=$owner_id", "/var/lib/infra/applied"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("the script does not contain %q", want)
-		}
-	}
-	for _, bad := range []string{"ssh-keygen", "deploy_pub"} {
-		if strings.Contains(s, bad) {
-			t.Errorf("the script contains %q", bad)
-		}
-	}
-}
-
 func TestInstallHeadAndMethods(t *testing.T) {
 	h := newHub(t)
 	if code, _ := h.do(t, "POST", "/install", ""); code != 405 {
@@ -130,36 +118,57 @@ func TestInstallHeadAndMethods(t *testing.T) {
 	}
 }
 
+func TestInstallWritesNoDeployKey(t *testing.T) {
+	s := string(installScript)
+	for _, bad := range []string{"ssh-keygen", "deploy_pub", "INFRA_AGENT_GITHUB_REPO"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("the script contains %q", bad)
+		}
+	}
+}
+
 // Without root the script must stop on its arguments or on the root check before it changes anything.
 func TestInstallRefusesBadInput(t *testing.T) {
 	p := writeScript(t, installScript)
 	good := "ih1." + strings.Repeat("A", 40)
+	ids := []string{"--sigstore-repo-id=1462297697", "--sigstore-owner-id=165913136"}
+	with := func(args ...string) []string {
+		return append(append([]string{good, "web1", "--release=v0.16.3"}, ids...), args...)
+	}
+	commit := strings.Repeat("a", 40)
 	cases := []struct {
 		name string
 		args []string
 		want int
+		msg  string
 	}{
-		{"no arguments", nil, 2},
-		{"no host", []string{good}, 2},
-		{"unknown flag", []string{good, "web1", "--release=v0.16.0", "--frobnicate"}, 2},
-		{"no release", []string{good, "web1"}, 2},
-		{"no release, other flags", []string{good, "web1", "--hub", "--force"}, 2},
-		{"release is not a tag", []string{good, "web1", "--release=latest"}, 1},
-		{"release with a path", []string{good, "web1", "--release=v0.16.0/../x"}, 1},
-		{"release as two arguments", []string{good, "web1", "--release", "v0.16.0"}, 2},
-		{"not a token", []string{"hello", "web1", "--release=v0.16.0"}, 1},
-		{"bad host name", []string{good, "web 1;rm", "--release=v0.16.0"}, 1},
-		{"leading dash host", []string{good, "-x", "--release=v0.16.0"}, 1},
-		{"release with a second line", []string{good, "web1", "--release=v0.16.0\nx"}, 1},
-		{"host name with a second line", []string{good, "web1\nx", "--release=v0.16.0"}, 1},
-		{"repository ID without owner ID", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=1462297697"}, 1},
-		{"owner ID without repository ID", []string{good, "web1", "--release=v0.16.0", "--sigstore-owner-id=165913136"}, 1},
-		{"repository ID not a number", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=abc", "--sigstore-owner-id=1"}, 1},
-		{"owner ID with zero first", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=1", "--sigstore-owner-id=0123"}, 1},
-		{"floor without a time", []string{good, "web1", "--release=v0.16.0", "--floor=0123abc"}, 1},
-		{"floor with a bad commit", []string{good, "web1", "--release=v0.16.0", "--floor=xyz 1700000000"}, 1},
-		{"floor with a second line", []string{good, "web1", "--release=v0.16.0", "--floor=0123abc 1\nx"}, 1},
+		{"no arguments", nil, 2, "usage:"},
+		{"no host", []string{good}, 2, "usage:"},
+		{"unknown flag", with("--frobnicate"), 2, "usage:"},
+		{"no release", append([]string{good, "web1"}, ids...), 2, "usage:"},
+		{"no release, other flags", nil, 2, "usage:"},
+		{"release is not a tag", []string{good, "web1", "--release=latest"}, 1, "--release must be a tag"},
+		{"release with a path", []string{good, "web1", "--release=v0.16.0/../x"}, 1, "--release must be a tag"},
+		{"release as two arguments", []string{good, "web1", "--release", "v0.16.0"}, 2, "usage:"},
+		{"not a token", []string{"hello", "web1", "--release=v0.16.3"}, 1, "not an ih1. join token"},
+		{"bad host name", []string{good, "web 1;rm", "--release=v0.16.3", ids[0], ids[1]}, 1, "host name has characters"},
+		{"leading dash host", []string{good, "-x", "--release=v0.16.3", ids[0], ids[1]}, 1, "host name has characters"},
+		{"release with a second line", []string{good, "web1", "--release=v0.16.3\nx"}, 1, "line break"},
+		{"host name with a second line", []string{good, "web1\nx", "--release=v0.16.3"}, 1, "line break"},
+		{"no IDs", []string{good, "web1", "--release=v0.16.3"}, 1, "--sigstore-repo-id is required"},
+		{"repository ID without owner ID", []string{good, "web1", "--release=v0.16.3", ids[0]}, 1, "--sigstore-owner-id is required"},
+		{"owner ID without repository ID", []string{good, "web1", "--release=v0.16.3", ids[1]}, 1, "--sigstore-repo-id is required"},
+		{"repository ID not a number", []string{good, "web1", "--release=v0.16.3", "--sigstore-repo-id=abc", ids[1]}, 1, "--sigstore-repo-id must be a number"},
+		{"owner ID with zero first", []string{good, "web1", "--release=v0.16.3", ids[0], "--sigstore-owner-id=0123"}, 1, "--sigstore-owner-id must be a number"},
+		{"floor with a short commit", with("--floor=0123abc 1700000000"), 1, "--floor must be"},
+		{"floor with a bad commit", with("--floor=" + strings.Repeat("x", 40) + " 1700000000"), 1, "--floor must be"},
+		{"floor with upper case hex", with("--floor=" + strings.Repeat("A", 40) + " 1700000000"), 1, "--floor must be"},
+		{"floor with time zero", with("--floor=" + commit + " 0"), 1, "--floor must be"},
+		{"floor without a time", with("--floor=" + commit), 1, "--floor must be"},
+		{"floor with a second line", with("--floor=" + commit + " 1\nx"), 1, "line break"},
 	}
+	// "no release, other flags": no release on purpose.
+	cases[4].args = []string{good, "web1", ids[0], ids[1], "--hub", "--force"}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -173,18 +182,87 @@ func TestInstallRefusesBadInput(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if code != c.want {
-				t.Errorf("exit %d, want %d: %s", code, c.want, out)
+			if code != c.want || !strings.Contains(string(out), c.msg) {
+				t.Errorf("exit %d, want %d with %q: %s", code, c.want, c.msg, out)
 			}
 		})
 	}
+	// Valid arguments pass every check on them and stop only at the root check (skipped when the tests run as root: the
+	// script would then install).
 	if os.Getuid() != 0 {
-		out, err := exec.Command("sh", p, good, "web1", "--release=v0.16.0").CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "run as root") {
-			t.Errorf("as a normal user: %v %s", err, out)
+		for _, args := range [][]string{
+			with(),
+			with("--floor=" + commit + " 1700000000"),
+			with("--hub", "--force", "--new-age-key"),
+		} {
+			out, err := exec.Command("sh", append([]string{p}, args...)...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "run as root") {
+				t.Errorf("%v: %v %s", args[2:], err, out)
+			}
 		}
 		if _, err := os.Stat("/etc/infra/agent.env.bak"); err == nil {
 			t.Error("something was written")
+		}
+	}
+}
+
+// libShell runs a shell snippet with the script's helper functions loaded (INSTALL_SH_LIB keeps it from running main).
+func libShell(t *testing.T, snippet string, args ...string) (string, error) {
+	t.Helper()
+	p := writeScript(t, installScript)
+	cmd := exec.Command("sh", append([]string{"-c", ". " + p + "\n" + snippet, "sh"}, args...)...)
+	cmd.Env = append(os.Environ(), "INSTALL_SH_LIB=1")
+	out, err := cmd.Output()
+	return string(out), err
+}
+
+// What the script writes as agent.env and as the floor is what the agent reads: the real parsers take both.
+func TestInstallOutputIsAcceptedByTheAgent(t *testing.T) {
+	pin := "sha256//" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	tok, err := jointoken.Encode([]string{pin}, []string{"https://100.64.0.1:11883"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := libShell(t, `render_agent_env "$1" "$2" "$3" "$4"`, tok, "web1.example", "1462297697", "165913136")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals, err := agent.ParseEnvFile([]byte(env))
+	if err != nil {
+		t.Fatalf("ParseEnvFile: %v\n%s", err, env)
+	}
+	cfg, err := agent.FromValues(vals, nil)
+	if err != nil {
+		t.Fatalf("FromValues: %v\n%s", err, env)
+	}
+	if cfg.Host != "web1.example" || cfg.Mode != agent.ModeApply || cfg.SigstoreRepoID != "1462297697" ||
+		cfg.SigstoreOwnerID != "165913136" || cfg.GitHubRepo != "" || len(cfg.Warnings) != 0 {
+		t.Errorf("config %+v", cfg)
+	}
+	// the floor line, written the way the script writes it, is read by LegacyFloor
+	commit := strings.Repeat("0123456789", 4)
+	line := commit + " 1790000000"
+	if _, err := libShell(t, `floor_valid "$1"`, line); err != nil {
+		t.Fatalf("floor_valid refuses %q: %v", line, err)
+	}
+	f := t.TempDir() + "/applied"
+	if err := os.WriteFile(f, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent.Agent{InfraApplied: f}
+	if n, err := a.LegacyFloor(); n != 1790000000 || err != nil {
+		t.Errorf("LegacyFloor: %d %v", n, err)
+	}
+	// and what floor_valid refuses, LegacyFloor refuses too
+	for _, bad := range []string{"0123abc 1790000000", commit + " 0", strings.ToUpper(strings.Repeat("a", 40)) + " 1", commit} {
+		if _, err := libShell(t, `floor_valid "$1"`, bad); err == nil {
+			t.Errorf("floor_valid accepts %q", bad)
+		}
+		if err := os.WriteFile(f, []byte(bad+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := a.LegacyFloor(); err == nil {
+			t.Errorf("LegacyFloor accepts %q (%d)", bad, n)
 		}
 	}
 }
