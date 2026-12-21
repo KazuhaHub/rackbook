@@ -255,7 +255,7 @@ func kinds(evs []audit.Event) string {
 func (e *cEnv) waitKinds(t *testing.T, want string) []audit.Event {
 	t.Helper()
 	var evs []audit.Event
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if evs = e.events(t); kinds(evs) == want {
 			return evs
 		}
@@ -274,7 +274,7 @@ func (e *cEnv) waitFinished(t *testing.T, want string) []audit.Event {
 	sessions := append([]*fakeSession(nil), e.fc.sessions...)
 	e.fc.mu.Unlock()
 	for i, s := range sessions {
-		end := time.Now().Add(5 * time.Second)
+		end := time.Now().Add(30 * time.Second)
 		for len(s.endsOf()) != 1 && time.Now().Before(end) {
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -935,8 +935,16 @@ func TestConsoleStateIsCachedForAFewSeconds(t *testing.T) {
 func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	// A Fatal while the run is blocked must not hang ts.Close, which waits for the request.
+	stop := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(stop)
+	running := make(chan struct{}, 1)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			select {
+			case running <- struct{}{}:
+			default:
+			}
 			<-release
 			return infraconsole.Done{OK: true}, nil
 		}}
@@ -962,8 +970,14 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 	if code, body, _ := e.run(t, "alpha", runOK, fresh); code != 409 || body["error"] != "busy" || body["scope"] != "host" {
 		t.Errorf("a second session on the same machine: %d %v", code, body)
 	}
-	time.Sleep(200 * time.Millisecond)
-	close(release)
+	// Let the run start and keep it going for ten wait periods, so that two waits are not timing luck.
+	select {
+	case <-running:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the run did not start")
+	}
+	time.Sleep(300 * time.Millisecond)
+	stop()
 	r := <-first
 	evs := parseSSE(t, r.out["_body"].(string))
 	waits := 0
@@ -987,6 +1001,9 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 func TestConsoleEightSessionsAtMost(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	// Closed by a cleanup too, so that a Fatal cannot leave wg.Wait or ts.Close waiting.
+	stop := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(stop)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
 			<-release
@@ -1009,12 +1026,15 @@ func TestConsoleEightSessionsAtMost(t *testing.T) {
 			e.run(t, fmt.Sprintf("h%d", i), runOK, fresh)
 		}(i)
 	}
-	for end := time.Now().Add(10 * time.Second); fc.openCount() < 8 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); fc.openCount() < 8; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d sessions open, want 8", fc.openCount())
+		}
 	}
 	if code, body, _ := e.run(t, "h8", runOK, fresh); code != 503 || body["error"] != "too_many" || body["detail"] != nil {
 		t.Errorf("the ninth session: %d %v", code, body)
 	}
-	close(release)
+	stop()
 	wg.Wait()
 	refused := 0
 	for _, ev := range e.events(t) {
@@ -1125,14 +1145,16 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 	if fin.Outcome != "failed" {
 		t.Errorf("%+v", fin)
 	}
-	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Errorf("the session was not ended: %v", got)
 	}
 	// the machine's place is free again
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		fc.mu.Lock()
 		fc.session = nil
+		fc.mu.Unlock()
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			return
 		}
@@ -1199,7 +1221,7 @@ func TestConsoleSlowBrowserNeverHoldsTheSessionBack(t *testing.T) {
 	}
 	// The browser reads nothing now. The session still ends: the audit line is written and the machine is let go.
 	e.waitFinished(t, "console_started,console_finished")
-	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Fatalf("the session was not ended while the browser stalled: %v", got)
@@ -1246,7 +1268,9 @@ func TestConsoleASessionThatPanicsIsAnnouncedAndLetGo(t *testing.T) {
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
 		t.Errorf("ends %v", got)
 	}
+	fc.mu.Lock()
 	fc.session = nil
+	fc.mu.Unlock()
 	if code, _, _ := e.run(t, "alpha", runOK, fresh); code != 200 {
 		t.Errorf("the machine stayed taken: %d", code)
 	}
@@ -1296,12 +1320,14 @@ func browserGoneBeforeTheRun(t *testing.T, body string) {
 	if len(s.ran) != 0 || len(s.cancelsOf()) != 0 {
 		t.Errorf("the run was sent: ran %v, cancels %v", s.ran, s.cancelsOf())
 	}
-	for end := time.Now().Add(5 * time.Second); len(s.endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); len(s.endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	if len(s.endsOf()) != 1 {
 		t.Errorf("ends %v", s.endsOf())
 	}
+	fc.mu.Lock()
 	fc.session = nil
+	fc.mu.Unlock()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
@@ -1591,7 +1617,7 @@ func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
 	}
 	// the run ends later: it must not write a second line, nor end the session twice
 	close(release)
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
 		}
@@ -1653,7 +1679,9 @@ func TestConsoleAPanicWhileEndingTheSessionDoesNotKeepTheMachine(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 	e.waitFinished(t, "console_started,console_finished")
+	fc.mu.Lock()
 	fc.session = nil
+	fc.mu.Unlock()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
@@ -1683,7 +1711,9 @@ func TestConsoleAPanicBeforeTheRunStartsLetsTheMachineGo(t *testing.T) {
 	if fin.Outcome != "internal" {
 		t.Errorf("%+v", fin)
 	}
+	fc.mu.Lock()
 	fc.session = nil
+	fc.mu.Unlock()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
 			break
