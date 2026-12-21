@@ -142,15 +142,8 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 	return "", "", ErrAgeKeyNotInRule
 }
 
-func firstErr(a, b error) error {
-	if a != nil {
-		return a
-	}
-	return b
-}
-
 // commitTree is a Tree of the files as one commit has them. A file the commit does not have is not there; a failure of Git is
-// kept in err (the first one), so that it is not mistaken for a missing file. It has no directory listing (nothing here lists).
+// kept in err (the first one), so that it is not mistaken for a missing file. Directory entries come from Mirror.ListDir.
 type commitTree struct {
 	ctx context.Context
 	r   *Repo
