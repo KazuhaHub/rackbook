@@ -155,7 +155,9 @@ frees the host at once, even if the agent has stopped reading.
   `429 rate_limited` (30 a minute, burst 10).
 - The agent sends each event from its own goroutine: one challenge, one event, 30 seconds, one retry after 30 seconds,
   failures logged as warnings. `start` and `refused` do not make the session wait. The `end` before a reboot is the
-  one send the agent waits for (up to 5 seconds). An older hub's 404 is logged at debug level and dropped.
+  one send the agent waits for: up to 5 seconds, for it and for every earlier event still on its way (from this session
+  or another, `refused` included), whose retry is not left to wait out its 30 seconds but goes at once. An older hub's 404
+  is logged at debug level and dropped.
 - The hub keeps the newest 20 events per host and shows them as `hosts[].console` in `infra-hub status -o json` and as
   one `console:` line per host in the text status. Hosts without events look as before.
 
@@ -312,8 +314,8 @@ Details:
   run looks for the lock a few times a second, and two console actions in a row would keep it out. Read-only actions take
   no lock.
 - **`system.reboot`** takes the lock, writes the audit line, sends `done` with `{"note":"rebooting"}`, tells every hub
-  `end` (waiting at most 5 seconds), then runs `systemctl reboot` with the lock still held. Nothing is sent to the peer for
-  that id after `done`: the text the command prints goes to the agent's log, not to an `output` message. None of this
+  `end` (waiting at most 5 seconds, also for earlier events still on their way), then runs `systemctl reboot` with the
+  lock still held. Nothing is sent to the peer for that id after `done`: the text the command prints goes to the agent's log, not to an `output` message. None of this
   depends on the peer: the audit line is written, and the command runs, whether or not `done` could be delivered. If the
   command fails, the peer has already been told `done` with `ok: true` and `rebooting`, so the failure is recorded
   afterwards: the lock is let go, a second `result` line for the same id is written (`ok=false`, the error, and the

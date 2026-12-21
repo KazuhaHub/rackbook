@@ -186,20 +186,36 @@ func TestNoGoroutineOutsideGoSafe(t *testing.T) {
 	}
 }
 
-// A send that waits (a reboot) also waits for a send still on its way from before: the start event of the session is
-// at the hubs before the host goes down, even when its first try failed and it is waiting to try again.
+// A send that waits (a reboot) also waits for a send still on its way from before, and hurries its retry: the start
+// event of the session is at the hubs before the host goes down even when its first try failed, with the retry interval
+// of the field (30 seconds) far longer than the wait.
 func TestWitnessWaitCoversEarlierSends(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.setEventStatus(http.StatusInternalServerError)
+	hub.failNextEvents(1)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
-	w.retry = 700 * time.Millisecond
+	w.retry = 30 * time.Second
 	w.send(wireEvent{Kind: "start", Session: strings.Repeat("a", 32), Who: "alice", Ref: "r"}, 0)
-	waitFor(t, 10*time.Second, "the first try of the start event", func() bool { return hub.countRequests("/v1/console/event") >= 1 })
-	time.Sleep(100 * time.Millisecond) // the first try has had its answer; the retry is still to come
-	hub.setEventStatus(http.StatusOK)
+	waitFor(t, 10*time.Second, "the failed first try of the start event", func() bool { return hub.failedEventCount() == 1 })
+	begin := time.Now()
 	w.send(wireEvent{Kind: "end", Session: strings.Repeat("a", 32), Reason: "reboot"}, 5*time.Second)
 	if kinds := hub.eventKinds(); len(kinds) != 2 {
 		t.Errorf("events when the waiting send returned: %v, want start and end", kinds)
+	}
+	if d := time.Since(begin); d > 4*time.Second {
+		t.Errorf("the waiting send took %v: the retry was not hurried", d)
+	}
+}
+
+// After the waiting send, retries wait for their interval again.
+func TestWitnessHurryEndsWithTheWait(t *testing.T) {
+	id, rec := newHostIdentity(t)
+	hub := newFakeHub(t, rec)
+	w := newTestWitness(t, newTestHubClient(t, hub, id))
+	w.send(wireEvent{Kind: "end", Reason: "reboot"}, 5*time.Second)
+	select {
+	case <-w.hurried():
+		t.Error("still hurried after the wait")
+	default:
 	}
 }
