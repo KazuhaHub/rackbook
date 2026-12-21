@@ -3,6 +3,18 @@
 From v0.16.0 the hub and the agent are released with Rackbook and carry its version; v0.15.0 and earlier are
 releases of KazuhaHub/infra-hub.
 
+## Unreleased
+
+### Changed
+
+- `GET /install` (install.sh): `--sigstore-repo-id` and `--sigstore-owner-id` are required and are written, with
+  `INFRA_AGENT_SIGNATURE=sigstore`, into `agent.env`, so the file is complete for a v0.16 agent (before, the agent refused to
+  start until the two IDs were added by hand, and running the script again then stopped on the edited file).
+  `--floor='<commit> <unix time>'` seeds `/var/lib/infra/applied` (40 hex and a time of 1 or more, as the agent reads
+  it). `--hub` no longer creates a deploy key and no longer writes `INFRA_AGENT_GITHUB_REPO` (the infra repository's first
+  run writes the GitHub App settings). `--force` no longer replaces `age.key`; the new `--new-age-key` does. The next steps
+  end with `run --once` and name the real path of the binary.
+
 ## v0.16.3
 
 v0.16.2 was tagged but not published: its release run stopped at the test matrix. v0.16.3 is that release with the

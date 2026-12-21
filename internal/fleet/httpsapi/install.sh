@@ -2,20 +2,52 @@
 # infra-agent installer, served by an infra-hub at GET /install. It holds no secret. Use it on a Debian or Ubuntu host that
 # is already on the tailnet, as root:
 #
-#   curl -fsSk --pinnedpubkey <pin> https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z [--hub] [--force]
+#   curl -fsSk --pinnedpubkey <pin> https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z \
+#     --sigstore-repo-id=<id> --sigstore-owner-id=<id> [--floor="<commit> <unix time>"] [--hub] [--force] [--new-age-key]
 #
 # What it does: installs what the agent's runs need if it is missing (ansible-core, git, openssh-client, age, curl, openssl,
 # ca-certificates through apt; sops from its GitHub release, checked against the release's checksums file), creates
-# /etc/infra (0700) and /etc/infra/age.key (and prints its public key), writes /etc/infra/agent.env (0600), installs the
-# infra-agent of the named release (checked against the release's SHA256SUMS) and the systemd unit. It does NOT start the
-# agent. --release is the tag the infra repository pins (infra_hub_release), so a new host starts on the version the
-# others run.
-# With --hub it also creates /etc/infra/deploy_key and writes github_known_hosts (hub hosts only).
-# It is safe to run again. It never replaces an existing age.key or a different agent.env unless --force is given (the old
-# file is kept as <file>.bak-<time>); with --force it replaces them.
+# /etc/infra (0700) and /etc/infra/age.key (and prints its public key), writes /etc/infra/agent.env (0600; token, host, mode,
+# the Sigstore identity IDs), installs the infra-agent of the named release (checked against the release's SHA256SUMS) and
+# the systemd unit. It does NOT start the agent. --release is the tag the infra repository pins (infra_hub_release), so a
+# new host starts on the version the others run.
+# --sigstore-repo-id and --sigstore-owner-id (both required) are the numeric GitHub IDs of the infra repository and of its
+# owner that the signing certificate must carry (gh api repos/<owner>/<repo> -q .id, gh api users/<owner> -q .id). They come
+# from the administrator on the command line and not from the hub (the hub is not trusted to say who signs).
+# --floor="<commit> <unix time>" seeds /var/lib/infra/applied, the agent's forward-only floor, when that file is missing: a new
+# host has no record of what is current, so without it any validly signed bundle is accepted, however old. <commit> is 40
+# lower-case hex and the time is the statement time of a bundle: the agent then accepts bundles signed at or after it.
+# --hub also writes github_known_hosts. No deploy key is made and agent.env gets no GitHub setting: the GitHub fallback uses
+# the infra-hub GitHub App, and the infra repository's first agent run writes its settings and, from the host's SOPS file
+# (infra_hub_github_app_key), its private key.
+# It is safe to run again. It never replaces an existing age.key. An agent.env that differs from what this run would write
+# (and a unit that differs) is kept unless --force is given, which replaces them (the old file is kept as <file>.bak-<time>).
+# --new-age-key replaces age.key too (kept as age.key.bak-<time>); the new public key has to be registered again.
 #
 # The whole script is one function that is called at the end, so that a command that reads standard input cannot eat
-# the rest of a script that is piped into sh; every command that might read it gets /dev/null as well.
+# the rest of a script that is piped into sh; every command that might read it gets /dev/null as well. The two helpers
+# below the comment are plain functions, so that a test can source the file (INSTALL_SH_LIB=1) without running it.
+
+# The agent.env of a new host, as the agent parses it: token, host, repository ID, owner ID (the same order as the
+# infra repository's template roles/infra_agent/templates/agent.env.j2, so that the role's first run changes nothing but
+# the hub lines it adds).
+render_agent_env() {
+    echo "INFRA_AGENT_TOKEN=$1"
+    echo "INFRA_AGENT_HOST=$2"
+    echo "INFRA_AGENT_MODE=apply"
+    echo "INFRA_AGENT_SIGNATURE=sigstore"
+    echo "INFRA_AGENT_SIGSTORE_REPO_ID=$3"
+    echo "INFRA_AGENT_SIGSTORE_OWNER_ID=$4"
+}
+
+# The floor is "<commit> <unix time>" as the agent reads /var/lib/infra/applied: 40 lower-case hex and a time of 1 or more.
+# The time is also at most 8589934591 (the largest statement time, bundle/statement.go) and at most a day after now: a floor in
+# the future would make the agent refuse every bundle.
+floor_valid() {
+    printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{40} [1-9][0-9]{0,9}$' || return 1
+    floor_time=${1#* }
+    [ "$floor_time" -le 8589934591 ] && [ "$floor_time" -le $(($(date +%s) + 86400)) ]
+}
 
 main() {
     set -eu
@@ -26,12 +58,11 @@ main() {
     sops_repo=https://github.com/getsops/sops/releases/download
     lib_dir=/usr/local/lib/infra-agent
     etc_dir=/etc/infra
-    github_repo=git@github.com:KazuhaHub/infra.git
     # GitHub's published ed25519 host key (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU, see https://api.github.com/meta).
     github_host_key='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
 
     usage() {
-        echo "usage: sh -s -- <ih1 token> <inventory host name> --release=vX.Y.Z [--hub] [--force]" >&2
+        echo "usage: sh -s -- <ih1 token> <inventory host name> --release=vX.Y.Z --sigstore-repo-id=<id> --sigstore-owner-id=<id> [--floor='<commit> <unix time>'] [--hub] [--force] [--new-age-key]" >&2
         exit 2
     }
     die() {
@@ -46,12 +77,20 @@ main() {
     shift 2
     hub=0
     force=0
+    new_age_key=0
     tag=""
+    repo_id=""
+    owner_id=""
+    floor=""
     for arg in "$@"; do
         case $arg in
         --release=*) tag=${arg#--release=} ;;
+        --sigstore-repo-id=*) repo_id=${arg#--sigstore-repo-id=} ;;
+        --sigstore-owner-id=*) owner_id=${arg#--sigstore-owner-id=} ;;
+        --floor=*) floor=${arg#--floor=} ;;
         --hub) hub=1 ;;
         --force) force=1 ;;
+        --new-age-key) new_age_key=1 ;;
         *) usage ;;
         esac
     done
@@ -63,10 +102,18 @@ main() {
     # grep below checks line by line, so a value with a second line is refused first.
     nl='
 '
-    case "$token$host$tag" in
+    case "$token$host$tag$repo_id$owner_id$floor" in
     *"$nl"*) die "an argument has a line break" ;;
     esac
     printf '%s\n' "$tag" | grep -Eq '^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$' || die "--release must be a tag like v0.16.0"
+    # Both Sigstore IDs are needed: without them the agent refuses to start. Each is a plain GitHub numeric ID.
+    [ -n "$repo_id" ] || die "--sigstore-repo-id is required (the numeric ID of the infra repository: gh api repos/<owner>/<repo> -q .id)"
+    [ -n "$owner_id" ] || die "--sigstore-owner-id is required (the numeric ID of its owner: gh api users/<owner> -q .id)"
+    printf '%s\n' "$repo_id" | grep -Eq '^[1-9][0-9]{0,18}$' || die "--sigstore-repo-id must be a number"
+    printf '%s\n' "$owner_id" | grep -Eq '^[1-9][0-9]{0,18}$' || die "--sigstore-owner-id must be a number"
+    if [ -n "$floor" ]; then
+        floor_valid "$floor" || die "--floor must be '<commit> <unix time>': 40 lower-case hex, a space and a time of 1 or more, not more than a day ahead"
+    fi
     [ "${#token}" -le 16384 ] || die "the join token is too long"
     printf '%s\n' "${token#ih1.}" | grep -Eq '^[A-Za-z0-9_-]+$' || die "the join token has characters that are not allowed"
     printf '%s\n' "$host" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || die "the host name has characters that are not allowed"
@@ -83,17 +130,12 @@ main() {
     new_env=$(mktemp)
     work=$(mktemp -d)
     trap 'rm -rf "$work" "$new_env"' EXIT
-    {
-        echo "INFRA_AGENT_TOKEN=$token"
-        echo "INFRA_AGENT_HOST=$host"
-        echo "INFRA_AGENT_MODE=apply"
-        if [ "$hub" = 1 ]; then echo "INFRA_AGENT_GITHUB_REPO=$github_repo"; fi
-    } >"$new_env"
+    render_agent_env "$token" "$host" "$repo_id" "$owner_id" >"$new_env"
     if [ -e "$etc_dir/agent.env" ] && [ "$force" = 0 ] && ! cmp -s "$new_env" "$etc_dir/agent.env"; then
         die "$etc_dir/agent.env exists and differs from what this run would write; look at it, or run again with --force (the old file is kept as agent.env.bak-<time>)"
     fi
     stamp=$(date +%Y%m%d%H%M%S)
-    backup() { # a file that --force is about to replace
+    backup() { # a file that --force or --new-age-key is about to replace
         if [ -e "$1" ]; then cp -p "$1" "$1.bak-$stamp"; fi
     }
 
@@ -104,7 +146,7 @@ main() {
     }
     need ansible-playbook ansible-core
     need git git
-    need ssh-keygen openssh-client
+    need ssh openssh-client
     need age-keygen age
     need curl curl
     need openssl openssl
@@ -129,10 +171,10 @@ main() {
         install -m 755 "$work/sops" /usr/local/bin/sops
     fi
 
-    # 3. /etc/infra and the age key.
+    # 3. /etc/infra and the age key (kept unless --new-age-key).
     install -d -m 700 "$etc_dir"
     install -d -m 700 /var/lib/infra
-    if [ -e "$etc_dir/age.key" ] && [ "$force" = 1 ]; then
+    if [ -e "$etc_dir/age.key" ] && [ "$new_age_key" = 1 ]; then
         backup "$etc_dir/age.key"
         rm -f "$etc_dir/age.key"
         say "the old age key was kept as $etc_dir/age.key.bak-$stamp"
@@ -151,16 +193,17 @@ main() {
     fi
     install -m 600 "$new_env" "$etc_dir/agent.env"
 
-    # 5. Hub hosts: the deploy key the mirror and the GitHub fallback use, and GitHub's host key.
-    deploy_pub=""
+    # 5. Hub hosts: GitHub's host key. No deploy key and no GitHub setting in agent.env: the fallback uses the infra-hub
+    # GitHub App, and the infra repository's first agent run writes the settings and the App key.
     if [ "$hub" = 1 ]; then
-        if [ ! -e "$etc_dir/deploy_key" ]; then
-            ssh-keygen -q -t ed25519 -N '' -C "infra@$host" -f "$etc_dir/deploy_key" </dev/null
-        fi
-        chmod 600 "$etc_dir/deploy_key"
-        deploy_pub=$(cat "$etc_dir/deploy_key.pub" 2>/dev/null || ssh-keygen -y -f "$etc_dir/deploy_key" </dev/null)
         printf '%s\n' "$github_host_key" >"$etc_dir/github_known_hosts"
         chmod 644 "$etc_dir/github_known_hosts"
+    fi
+
+    # The agent's forward-only floor on a fresh host: only when there is no record yet.
+    if [ -n "$floor" ] && [ ! -e /var/lib/infra/applied ]; then
+        printf '%s\n' "$floor" >/var/lib/infra/applied
+        chmod 600 /var/lib/infra/applied
     fi
 
     # 6. infra-agent, from the release named by --release.
@@ -240,24 +283,31 @@ install: done. infra-agent $tag is installed for host "$host" and is NOT running
 Age public key of this host (register it in the infra repository):
   $age_pub
 EOF
-    if [ -n "$deploy_pub" ]; then
+    # A host that has run before (the agent's state exists) or has a floor needs no warning about the first bundle.
+    if [ ! -e /var/lib/infra/applied ] && [ ! -e /var/lib/infra-agent/state.json ]; then
         cat <<EOF
 
-Deploy key of this hub host (add it as a read-only deploy key to the KazuhaHub/infra repository on GitHub):
-  $deploy_pub
+NOTE: no --floor was given: the first bundle is trusted by its signature only (any validly signed bundle, however old).
+EOF
+    fi
+    if [ "$hub" = 1 ]; then
+        cat <<EOF
+
+Hub host: no deploy key is made and agent.env has no GitHub setting. Put infra_hub_github_app_key (the infra-hub GitHub
+App's private key) into this host's SOPS file; the first agent run writes agent.env's GitHub lines and the key.
 EOF
     fi
     cat <<EOF
 
 Next steps:
-  1. In the infra repository add "$host" to the inventory with the age public key above (and to .sops.yaml), and merge it.
-  2. Put the numeric GitHub IDs that the signing certificate must carry into $etc_dir/agent.env, from you and not
-     from the hub (the hub is not trusted to say who signs):
-       INFRA_AGENT_SIGSTORE_REPO_ID=<gh api repos/KazuhaHub/infra -q .id>
-       INFRA_AGENT_SIGSTORE_OWNER_ID=<gh api users/KazuhaHub -q .id>
-  3. Check:  infra-agent check-config  (the binary is $lib_dir/infra-agent), then
-     systemctl enable --now infra-agent
+  1. In the infra repository add "$host" to the inventory (inventory/hosts.yml, inventory/host_vars/$host.yml with
+     age_public_key set to the key above) and to .sops.yaml, create secrets/$host.sops.yaml, and merge. Wait until CI
+     has signed the new bundle.
+  2. Check:  $lib_dir/infra-agent check-config
+  3. Apply:  $lib_dir/infra-agent run --once
+     This run applies the configuration, which takes over the unit and starts the agent (systemctl enable --now
+     infra-agent does the same for the agent alone).
 EOF
 }
 
-main "$@"
+[ -n "${INSTALL_SH_LIB:-}" ] || main "$@"
