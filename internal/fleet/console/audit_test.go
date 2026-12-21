@@ -185,3 +185,21 @@ func TestNoGoroutineOutsideGoSafe(t *testing.T) {
 		}
 	}
 }
+
+// A send that waits (a reboot) also waits for a send still on its way from before: the start event of the session is
+// at the hubs before the host goes down, even when its first try failed and it is waiting to try again.
+func TestWitnessWaitCoversEarlierSends(t *testing.T) {
+	id, rec := newHostIdentity(t)
+	hub := newFakeHub(t, rec)
+	hub.setEventStatus(http.StatusInternalServerError)
+	w := newTestWitness(t, newTestHubClient(t, hub, id))
+	w.retry = 700 * time.Millisecond
+	w.send(wireEvent{Kind: "start", Session: strings.Repeat("a", 32), Who: "alice", Ref: "r"}, 0)
+	waitFor(t, 10*time.Second, "the first try of the start event", func() bool { return hub.countRequests("/v1/console/event") >= 1 })
+	time.Sleep(100 * time.Millisecond) // the first try has had its answer; the retry is still to come
+	hub.setEventStatus(http.StatusOK)
+	w.send(wireEvent{Kind: "end", Session: strings.Repeat("a", 32), Reason: "reboot"}, 5*time.Second)
+	if kinds := hub.eventKinds(); len(kinds) != 2 {
+		t.Errorf("events when the waiting send returned: %v, want start and end", kinds)
+	}
+}

@@ -46,27 +46,35 @@ type witness struct {
 	base    context.Context
 	timeout time.Duration
 	retry   time.Duration
+
+	// inflight holds a channel for every send that has not finished, closed when it does: a send that waits (a reboot)
+	// waits for those too, so that a start event still on its way reaches the hubs before the host goes down.
+	mu       sync.Mutex
+	inflight map[chan struct{}]struct{}
 }
 
-// send reports ev to every hub. With wait above zero it also waits that long for the sends to finish (a reboot).
+// send reports ev to every hub. With wait above zero it also waits that long for the sends to finish, its own and any
+// still on their way from before (a reboot).
 func (w *witness) send(ev wireEvent, wait time.Duration) {
 	if ev.Time == "" {
 		ev.Time = time.Now().UTC().Format(time.RFC3339)
 	}
-	var wg sync.WaitGroup
 	for _, h := range w.hubs {
-		wg.Add(1)
+		finished := w.track()
 		goSafe(w.g, func() {
-			defer wg.Done()
+			defer w.untrack(finished)
 			w.one(h, ev)
 		})
 	}
 	if wait <= 0 {
 		return
 	}
+	pending := w.pending()
 	done := make(chan struct{})
 	goSafe(w.g, func() {
-		wg.Wait()
+		for _, ch := range pending {
+			<-ch
+		}
 		close(done)
 	})
 	t := time.NewTimer(wait)
@@ -75,6 +83,34 @@ func (w *witness) send(ev wireEvent, wait time.Duration) {
 	case <-done:
 	case <-t.C:
 	}
+}
+
+func (w *witness) track() chan struct{} {
+	ch := make(chan struct{})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.inflight == nil {
+		w.inflight = map[chan struct{}]struct{}{}
+	}
+	w.inflight[ch] = struct{}{}
+	return ch
+}
+
+func (w *witness) untrack(ch chan struct{}) {
+	w.mu.Lock()
+	delete(w.inflight, ch)
+	w.mu.Unlock()
+	close(ch)
+}
+
+func (w *witness) pending() []chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]chan struct{}, 0, len(w.inflight))
+	for ch := range w.inflight {
+		out = append(out, ch)
+	}
+	return out
 }
 
 // one sends ev to one hub: a challenge and the event, with one retry. A hub without the endpoint is not an error.
