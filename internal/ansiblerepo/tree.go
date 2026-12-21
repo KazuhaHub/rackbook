@@ -157,8 +157,12 @@ func (o overlay) Entries(dir string) ([]treeEntry, bool) {
 	for _, e := range base {
 		set[e.Name] = e.Kind
 	}
+	prefix := dir + "/"
+	if dir == "" {
+		prefix = ""
+	}
 	for p, c := range o.over {
-		rest, found := strings.CutPrefix(p, dir+"/")
+		rest, found := strings.CutPrefix(p, prefix)
 		if !found {
 			continue
 		}

@@ -410,7 +410,8 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 }
 
 func exemptFromRewrite(i Issue) bool {
-	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group")
+	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group" ||
+		i.Code == "inventory.bad_host_name" || i.Code == "inventory.bad_group_name" || i.Code == "inventory.host_name_clash")
 }
 
 // hostVarsFileProblem refuses a write to a host's variables file when, in the
@@ -500,8 +501,10 @@ func (r *Repo) planRevert(ctx context.Context, commit string) (*plan, error) {
 				return nil, err
 			}
 		}
-		if err := hostVarsFileProblem(cur, c.Path); err != nil {
-			return nil, err
+		if content != nil { // deleting a file is how a shadowing one goes away
+			if err := hostVarsFileProblem(cur, c.Path); err != nil {
+				return nil, err
+			}
 		}
 		old, _ := cur.Read(c.Path)
 		if HiddenIn(content) > 0 || HiddenIn(old) > 0 {

@@ -466,7 +466,60 @@ func nameIssues(t Tree, inv *inventoryGroups) []Issue {
 	}
 	for _, d := range []string{"host_vars", "group_vars"} {
 		if hostVarsKind(t, d) != entryNone {
-			out = append(out, newIssue("vars.root_dir", SevError, d, "", d+" next to the playbook is loaded by Ansible for every host and is not checked here; use inventory/"+d, "name", d))
+			out = append(out, rootVarsIssue(d, d))
+		}
+	}
+	out = append(out, playbookVarsDirs(t)...)
+	return out
+}
+
+func rootVarsIssue(p, name string) Issue {
+	return newIssue("vars.root_dir", SevError, p, "", name+" next to the playbook is loaded by Ansible for every host and is not checked here; use inventory/"+name, "name", name)
+}
+
+// playbookVarsDirs finds a host_vars or group_vars directory next to any .yml or
+// .yaml file outside inventory/ and roles/ at the root (a file that may be a
+// playbook: Ansible loads the vars directories beside the playbook for every
+// host and group). It needs a tree that can list directories.
+func playbookVarsDirs(t Tree) []Issue {
+	ls, ok := t.(treeLister)
+	if !ok {
+		return nil
+	}
+	var out []Issue
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		ents, ok := ls.Entries(dir)
+		if !ok || depth > 16 {
+			return
+		}
+		yml, vars := false, []string{}
+		for _, e := range ents {
+			switch {
+			case e.Kind == entryFile && isYAMLName(e.Name):
+				yml = true
+			case e.Name == "host_vars" || e.Name == "group_vars":
+				vars = append(vars, e.Name)
+			}
+		}
+		if yml {
+			for _, v := range vars {
+				out = append(out, rootVarsIssue(dir+"/"+v, v))
+			}
+		}
+		for _, e := range ents {
+			if e.Kind == entryDir && e.Name != ".git" {
+				walk(dir+"/"+e.Name, depth+1)
+			}
+		}
+	}
+	ents, ok := ls.Entries("")
+	if !ok {
+		return nil
+	}
+	for _, e := range ents {
+		if e.Kind == entryDir && e.Name != ".git" && e.Name != "inventory" && e.Name != "roles" {
+			walk(e.Name, 1)
 		}
 	}
 	return out

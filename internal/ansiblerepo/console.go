@@ -1,6 +1,7 @@
 package ansiblerepo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -51,7 +52,7 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 		}
 		return "", "", fmt.Errorf("inventory/hosts.yml: %w", os.ErrNotExist)
 	}
-	hosts, err := ParseInventory(raw, func(h string) bool { _, ok := hostVarsPath(t, h); return ok })
+	hosts, err := ParseInventory(raw, func(h string) bool { return len(hostVarsForms(t, h)) > 0 })
 	if err == nil {
 		err = t.err
 	}
@@ -68,8 +69,20 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 	if !hostFileSafe(host) {
 		return "", "", ErrNoAgeKey
 	}
-	// Ansible loads a host's variables from several places; the key is read only
-	// from a single plain .yml or .yaml file, so any other form is refused.
+	// Every host name of the raw inventory must map to a file: ParseInventory drops
+	// the ones that do not (a range, a port, a path), and one of those could carry
+	// this host's key.
+	if inv, _ := parseInventoryShape(raw); inv == nil {
+		return "", "", fmt.Errorf("%w (the inventory cannot be read)", ErrAgeKeyOfOtherHost)
+	} else {
+		for _, hs := range inv.direct {
+			for _, h := range hs {
+				if !hostNameRe.MatchString(h.name) {
+					return "", "", fmt.Errorf("%w (host name %q is not a plain name)", ErrAgeKeyOfOtherHost, h.name)
+				}
+			}
+		}
+	}
 	isHost := func(n string) bool {
 		for _, h := range hosts {
 			if h.Name == n {
@@ -78,23 +91,40 @@ func (r *Repo) ConsoleRecipient(ctx context.Context, host string) (key, head str
 		}
 		return false
 	}
-	if why := hostVarsEditProblem(t, host, isHost); why != "" || t.err != nil {
-		return "", "", firstErr(t.err, fmt.Errorf("%w (the variables are in a form that is not read here: %s)", ErrNoAgeKey, why))
+	// The key may come from any form Ansible loads, as long as all of them can be
+	// read and agree; the committed key is what the host would be challenged with.
+	if why := hostNameClash(host, isHost); why != "" {
+		return "", "", fmt.Errorf("%w (%s)", ErrNoAgeKey, why)
 	}
-	key, ok = hostAgeKey(t, host)
-	if !ok {
-		return "", "", firstErr(t.err, ErrNoAgeKey)
+	keys, badKey, why := hostAgeKeys(t, host)
+	if t.err != nil {
+		return "", "", t.err
 	}
+	switch {
+	case why != "":
+		return "", "", fmt.Errorf("%w (%s)", ErrNoAgeKey, why)
+	case badKey || len(keys) == 0:
+		return "", "", ErrNoAgeKey
+	case len(keys) > 1:
+		return "", "", fmt.Errorf("%w (the host's variable files give different keys)", ErrNoAgeKey)
+	}
+	key = keys[0]
 	for _, h := range hosts {
-		if h.Name == host || !hostFileSafe(h.Name) {
+		if h.Name == host {
 			continue
 		}
-		if why := hostVarsEditProblem(t, h.Name, isHost); why != "" || t.err != nil {
-			// this host's key cannot be read, so it cannot be told apart from the key being offered
-			return "", "", firstErr(t.err, fmt.Errorf("%w (%s)", ErrAgeKeyOfOtherHost, why))
+		// another host: any readable form counts; what cannot be read cannot be told apart from this key
+		other, _, why := hostAgeKeys(t, h.Name)
+		if t.err != nil {
+			return "", "", t.err
 		}
-		if other, ok := hostAgeKey(t, h.Name); ok && other == key {
-			return "", "", ErrAgeKeyOfOtherHost
+		if why != "" {
+			return "", "", fmt.Errorf("%w (%s)", ErrAgeKeyOfOtherHost, why)
+		}
+		for _, k := range other {
+			if k == key {
+				return "", "", ErrAgeKeyOfOtherHost
+			}
 		}
 	}
 	recipients, ok := creationRecipients(t, r.secretsRel(host))
@@ -191,20 +221,49 @@ func (t *commitTree) Read(rel string) ([]byte, bool) {
 
 func (t *commitTree) List(string) []string { return nil }
 
-// hostAgeKey is the committed age_public_key of a host's host_vars, when it is there and has the form of an age key.
-func hostAgeKey(t Tree, host string) (string, bool) {
-	p, ok := hostVarsPath(t, host)
-	if !ok {
-		return "", false
+// hostAgeKeys reads the committed age_public_key from every file Ansible loads as the host's variables (a single file, several
+// forms, or a directory). keys are the valid age keys found, distinct and in order; badKey says some file has the variable
+// with a value that is not an age key; why is not empty when something Ansible loads cannot be read as a plain mapping (a
+// symlink or other special entry, a subdirectory, a file over the limit, a vault, YAML that does not parse, merge keys), so the
+// answer cannot be trusted.
+func hostAgeKeys(t Tree, host string) (keys []string, badKey bool, why string) {
+	for _, vf := range hostVarsFilesOf(t, host) {
+		var b []byte
+		ok := false
+		if !vf.Unchecked { // an unchecked entry may be a directory: nothing to read
+			b, ok = t.Read(vf.Path)
+		}
+		if vf.Unchecked || !ok {
+			return nil, false, vf.Path + " cannot be read here (a symlink or other special file, a subdirectory, or a file over 1 MiB)"
+		}
+		if bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("$ANSIBLE_VAULT;")) {
+			return nil, false, vf.Path + " is a vault"
+		}
+		root, iss := parseMapFile(vf.Path, b)
+		if root == nil {
+			if len(iss) > 0 {
+				return nil, false, vf.Path + " is not a plain YAML mapping"
+			}
+			continue // empty
+		}
+		if mapGet(root, "<<") != nil {
+			return nil, false, vf.Path + " merges keys with <<"
+		}
+		n := mapGet(root, "age_public_key")
+		if n == nil {
+			continue
+		}
+		if n.Kind != yaml.ScalarNode || !ageKeyRe.MatchString(n.Value) {
+			badKey = true
+			continue
+		}
+		dup := false
+		for _, k := range keys {
+			dup = dup || k == n.Value
+		}
+		if !dup {
+			keys = append(keys, n.Value)
+		}
 	}
-	raw, _ := t.Read(p)
-	_, root, err := parseDoc(raw)
-	if err != nil {
-		return "", false
-	}
-	n := mapGet(root, "age_public_key")
-	if n == nil || n.Kind != yaml.ScalarNode || !ageKeyRe.MatchString(n.Value) {
-		return "", false
-	}
-	return n.Value, true
+	return keys, badKey, ""
 }

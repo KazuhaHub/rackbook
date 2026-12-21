@@ -65,24 +65,32 @@ func varsFilesIn(t Tree, dir string, known map[string]bool) []varsFile {
 		case entryOther:
 			out = append(out, varsFile{Path: p, Unchecked: true})
 		case entryDir:
-			sub, ok := ls.Entries(p)
-			if !ok {
-				out = append(out, varsFile{Path: p, Unchecked: true})
-				continue
-			}
-			for _, se := range sub {
-				if skippedVarsName(se.Name) {
-					continue
-				}
-				switch {
-				case se.Kind == entryDir && oddEntry(se.Name, entryDir):
-					out = append(out, varsFile{Path: p + "/" + se.Name, Unchecked: true})
-				case se.Kind == entryFile && ansibleVarsFileName(se.Name):
-					out = append(out, varsFile{Path: p + "/" + se.Name})
-				case se.Kind == entryOther && ansibleVarsFileName(se.Name):
-					out = append(out, varsFile{Path: p + "/" + se.Name, Unchecked: true})
-				}
-			}
+			out = append(out, dirVarsFiles(ls, p)...)
+		}
+	}
+	return out
+}
+
+// dirVarsFiles lists what Ansible loads from inside the directory p (a host's or
+// group's directory form), with the rules of _get_dir_vars_files. A subdirectory
+// (Ansible loads deeper levels too) or a listing that cannot be had is Unchecked.
+func dirVarsFiles(ls treeLister, p string) []varsFile {
+	sub, ok := ls.Entries(p)
+	if !ok {
+		return []varsFile{{Path: p, Unchecked: true}}
+	}
+	var out []varsFile
+	for _, se := range sub {
+		if skippedVarsName(se.Name) {
+			continue
+		}
+		switch {
+		case se.Kind == entryDir && oddEntry(se.Name, entryDir):
+			out = append(out, varsFile{Path: p + "/" + se.Name, Unchecked: true})
+		case se.Kind == entryFile && ansibleVarsFileName(se.Name):
+			out = append(out, varsFile{Path: p + "/" + se.Name})
+		case se.Kind == entryOther && ansibleVarsFileName(se.Name):
+			out = append(out, varsFile{Path: p + "/" + se.Name, Unchecked: true})
 		}
 	}
 	return out
@@ -118,6 +126,15 @@ func hostVarsKind(t Tree, p string) entryKind {
 // that can be read. Any other form would make a write shadow, or be shadowed by,
 // what Ansible also loads.
 func hostVarsEditProblem(t Tree, host string, isHost func(string) bool) string {
+	if why := hostNameClash(host, isHost); why != "" {
+		return why
+	}
+	return hostVarsFormProblem(t, host)
+}
+
+// hostNameClash says why two hosts of the inventory would share a host_vars file
+// (a and a.yml), or "".
+func hostNameClash(host string, isHost func(string) bool) string {
 	for _, ext := range varsExts[1:] {
 		if isHost(host + ext) {
 			return fmt.Sprintf("%s and %s share host_vars/%s%s; they are not edited here", host, host+ext, host, ext)
@@ -126,6 +143,10 @@ func hostVarsEditProblem(t Tree, host string, isHost func(string) bool) string {
 			return fmt.Sprintf("%s and %s share host_vars/%s; they are not edited here", host, b, host)
 		}
 	}
+	return ""
+}
+
+func hostVarsFormProblem(t Tree, host string) string {
 	forms := hostVarsForms(t, host)
 	if len(forms) == 0 {
 		return ""
@@ -160,4 +181,27 @@ func inventoryHostSet(t Tree) func(string) bool {
 		}
 	}
 	return func(h string) bool { return set[h] }
+}
+
+// hostVarsFilesOf lists the files Ansible would load as one host's variables, in
+// any of the forms host_vars/<host> (a file or a directory) and the same with
+// .yml, .yaml and .json.
+func hostVarsFilesOf(t Tree, host string) []varsFile {
+	ls, _ := t.(treeLister)
+	var out []varsFile
+	for _, p := range hostVarsForms(t, host) {
+		switch hostVarsKind(t, p) {
+		case entryFile:
+			out = append(out, varsFile{Path: p})
+		case entryDir:
+			if ls == nil {
+				out = append(out, varsFile{Path: p, Unchecked: true})
+				continue
+			}
+			out = append(out, dirVarsFiles(ls, p)...)
+		default:
+			out = append(out, varsFile{Path: p, Unchecked: true})
+		}
+	}
+	return out
 }
