@@ -80,7 +80,7 @@ The switch is a map keyed by host name, in a file Rackbook's editors cannot
 write (`group_vars/all.yml`). It is never group membership and never a group's
 variables: Rackbook's group editor can add a host to any group, so a switch
 that followed a group would be one click. Rackbook also refuses to add a host
-to a group whose `group_vars` define `infra_console*` or `infra_agent_*`
+to a group whose `group_vars` define `infra_console*`, `infra_agent_*` or `infra_ssh_*`
 variables, and refuses those variables, and any `infra_hub_*` other than
 `infra_hub_release`, in `host_vars` and in anything `inventory/hosts.yml`
 carries (`all.vars`, group `vars`, host entries).

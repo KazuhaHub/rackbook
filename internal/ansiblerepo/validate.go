@@ -393,7 +393,7 @@ func inventoryRuleIssues(t Tree, inv *inventoryGroups, rules Rules) []Issue {
 		}
 		for _, h := range inv.hosts[g] {
 			out = append(out, newIssue("inventory.switch_group", SevError, inventoryFile, "all.children."+g+".hosts."+h,
-				fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_* or infra_console* variables; a host does not join such a group here", h, g), "host", h, "group", g))
+				fmt.Sprintf("%s is in %s, whose group_vars set infra_agent_*, infra_console* or infra_ssh_* variables; a host does not join such a group here", h, g), "host", h, "group", g))
 		}
 	}
 	managed := rules.ManagedGroup
@@ -519,9 +519,11 @@ func hasTemplate(s string) bool {
 }
 
 // infraKey says whether a variable name belongs to the agent, the remote
-// console or the hub (infra_hub_release is the one a host may set: it pins a release).
+// console, the hub or the admin SSH keys (infra_hub_release is the one a host
+// may set: it pins a release).
 func infraKey(lk string) bool {
 	return strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_console") ||
+		strings.HasPrefix(lk, "infra_ssh_") ||
 		(strings.HasPrefix(lk, "infra_hub_") && lk != "infra_hub_release")
 }
 
@@ -529,7 +531,7 @@ func infraKey(lk string) bool {
 // templating anywhere (a key or a value, any depth, block scalars included: the
 // target runs Ansible as root and would evaluate it) and no ansible_* connection,
 // privilege or interpreter variables, and no infra_agent_*, infra_console* or
-// infra_hub_* (other than infra_hub_release) variables, at the top level.
+// infra_hub_* (other than infra_hub_release) and infra_ssh_* variables, at the top level.
 func hostVarsIssues(file string, root *yaml.Node) []Issue {
 	return varsIssuesAt(file, root, "")
 }
@@ -546,7 +548,7 @@ func varsIssuesAt(file string, root *yaml.Node, prefix string) []Issue {
 				out = append(out, newIssue("vars.ansible_key", SevError, file, join(prefix, k), "ansible_* variables (connection, privilege, interpreter) are not edited here", "name", k))
 			}
 			if infraKey(lk) {
-				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console* and infra_hub_* variables (the agent, the remote console and the hub) are set in group_vars, not edited here", "name", k))
+				out = append(out, newIssue("vars.infra_key", SevError, file, join(prefix, k), "infra_agent_*, infra_console*, infra_hub_* and infra_ssh_* variables (the agent, the remote console, the hub and the admin SSH keys) are set in group_vars, not edited here", "name", k))
 			}
 		}
 	}
@@ -609,7 +611,7 @@ func inventoryVarsIssues(file string, root *yaml.Node) []Issue {
 }
 
 // switchKeyIn reports whether a group's own group_vars (a file or a directory
-// of files named after the group) define a top-level infra_console* or infra_agent_* variable.
+// of files named after the group) define a top-level infra_console*, infra_agent_* or infra_ssh_* variable.
 func switchKeyIn(t Tree, group string) bool {
 	if group == "" || strings.ContainsAny(group, "/\\") || group == "." || group == ".." {
 		return false
@@ -634,7 +636,7 @@ func switchKeyIn(t Tree, group string) bool {
 		}
 		for i := 0; i+1 < len(root.Content); i += 2 {
 			lk := strings.ToLower(root.Content[i].Value)
-			if strings.HasPrefix(lk, "infra_console") || strings.HasPrefix(lk, "infra_agent_") {
+			if strings.HasPrefix(lk, "infra_console") || strings.HasPrefix(lk, "infra_agent_") || strings.HasPrefix(lk, "infra_ssh_") {
 				return true
 			}
 		}
