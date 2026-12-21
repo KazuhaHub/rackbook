@@ -951,7 +951,12 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 		code, out, _ := e.run(t, "alpha", runOK, fresh)
 		first <- res{code, out}
 	}()
-	for end := time.Now().Add(5 * time.Second); fc.openCount() == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	// The first session must be open before the second is asked for; a busy runner (this package takes over ten minutes
+	// on macOS) can take more than a few seconds to get there.
+	for end := time.Now().Add(30 * time.Second); fc.openCount() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the first session did not open")
+		}
 	}
 	// the machine is taken, and the global count does not matter for another machine
 	if code, body, _ := e.run(t, "alpha", runOK, fresh); code != 409 || body["error"] != "busy" || body["scope"] != "host" {
