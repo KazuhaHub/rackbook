@@ -106,14 +106,15 @@ func TestInfraHubKeysExceptTheReleaseAreRefusedInHostVars(t *testing.T) {
 func TestAddingAHostToAGroupWithSwitchVariablesIsRefused(t *testing.T) {
 	t.Parallel()
 	for name, files := range map[string]map[string]string{
-		"file":            {"inventory/group_vars/derp.yml": "ntp: x\nInfra_Console: {}\n"},
-		"yaml extension":  {"inventory/group_vars/derp.yaml": "infra_agent_mode: verify\n"},
-		"directory":       {"inventory/group_vars/derp/main.yml": "x: 1\n", "inventory/group_vars/derp/b.yaml": "infra_console_hub: x\n"},
-		"infra_ssh_":      {"inventory/group_vars/derp.yml": "infra_ssh_admin_keys: []\n"},
-		"nested is text":  {"inventory/group_vars/derp.yml": "x:\n  infra_console: 1\n"},
-		"other group":     {"inventory/group_vars/other.yml": "infra_console: {}\n"},
-		"no such prefix":  {"inventory/group_vars/derp.yml": "infra_hub_release: v1\n"},
-		"directory empty": {},
+		"file":                      {"inventory/group_vars/derp.yml": "ntp: x\nInfra_Console: {}\n"},
+		"yaml extension":            {"inventory/group_vars/derp.yaml": "infra_agent_mode: verify\n"},
+		"directory":                 {"inventory/group_vars/derp/main.yml": "x: 1\n", "inventory/group_vars/derp/b.yaml": "infra_console_hub: x\n"},
+		"infra_ssh_":                {"inventory/group_vars/derp.yml": "infra_ssh_admin_keys: []\n"},
+		"infra_ssh_ nested is text": {"inventory/group_vars/derp.yml": "x:\n  infra_ssh_admin_keys: []\n"},
+		"nested is text":            {"inventory/group_vars/derp.yml": "x:\n  infra_console: 1\n"},
+		"other group":               {"inventory/group_vars/other.yml": "infra_console: {}\n"},
+		"no such prefix":            {"inventory/group_vars/derp.yml": "infra_hub_release: v1\n"},
+		"directory empty":           {},
 	} {
 		bad := name == "file" || name == "yaml extension" || name == "directory" || name == "infra_ssh_"
 		before := goodTree()
