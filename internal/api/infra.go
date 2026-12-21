@@ -22,13 +22,15 @@ import (
 // passkey or local account), never a token or a grant. An infra auditor reads everything
 // an infra administrator reads except the secrets, and changes nothing.
 //
-// Every route here is one of three classes (TestInfraRouteClasses walks them):
+// Every route here is one of four classes (TestInfraRouteClasses walks them):
 //
 //	read    infraReader: infra administrators and infra auditors
 //	secret  infraAdmin: the secrets (list of keys, reveal, edit, re-encrypt) and
 //	        the raw host_vars file of the editor (defence in depth: it sends no
 //	        content when the hide scan finds anything, but it is edit support)
-//	write   infraAdmin: edits, groups, reverts, with a recent sign-in
+//	write   infraAdmin: edits, groups, reverts, with a fresh sign-in (auth.FreshSignInWindow)
+//	console infraAdmin: the remote console of a machine, with the same fresh sign-in
+//	        (only when --infra-console is on)
 //
 // The boundary for plaintext in host_vars is the hide scan: a secret the scan
 // does not recognise reaches an infra auditor through GET /api/infra/hosts/{name}
@@ -59,6 +61,8 @@ type InfraOptions struct {
 	// RevealStatePath keeps the counts of revealed secrets across restarts
 	// (a file in --state-dir; empty = memory only).
 	RevealStatePath string
+	// Console turns the remote console of the machines on (nil = off: its routes do not exist).
+	Console *ConsoleOptions
 }
 
 // access is who may use /infra: Access, or the pair of lists Admins and Auditors.
@@ -80,6 +84,9 @@ func (s *server) infraRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/infra/commits", s.infraCommits)
 	s.infraWriteRoutes(mux)
 	s.infraSecretsRoutes(mux)
+	if s.o.Infra.Console != nil {
+		s.infraConsoleRoutes(mux)
+	}
 }
 
 // canInfraAdmin reports whether the caller is an infra administrator.

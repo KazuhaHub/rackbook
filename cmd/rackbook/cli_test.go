@@ -326,6 +326,14 @@ func TestServeInfraFlagsAreChecked(t *testing.T) {
 		"write without a repo":             {[]string{"--infra-write"}, "--infra-write needs --infra-repo"},
 		"age key without a repo":           {[]string{"--sops-age-key-file", "/run/k"}, "--sops-age-key-file needs --infra-repo"},
 		"age key without write":            {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--sops-age-key-file", "/run/k"}, pin...), "--sops-age-key-file needs --infra-write"},
+		"console without a repo":           {[]string{"--infra-console"}, "--infra-console needs --infra-repo"},
+		"console socket without a repo":    {[]string{"--infra-console-socket", "/run/c.sock"}, "--infra-console-socket needs --infra-repo"},
+		"console key without a repo":       {[]string{"--infra-console-key-file", "/run/c.key"}, "--infra-console-key-file needs --infra-repo"},
+		"console socket without console":   {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-console-socket", "/run/c.sock"}, pin...), "--infra-console-socket needs --infra-console"},
+		"console key without console":      {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-console-key-file", "/run/c.key"}, pin...), "--infra-console-key-file needs --infra-console"},
+		"console without socket and key":   {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-console"}, pin...), "--infra-console needs --infra-console-socket"},
+		"console without a key":            {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-console", "--infra-console-socket", "/run/c.sock"}, pin...), "--infra-console needs --infra-console-socket"},
+		"console without a state dir":      {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-console", "--infra-console-socket", "/run/c.sock", "--infra-console-key-file", "/run/c.key"}, pin...), "--infra-console needs --state-dir"},
 		"write without the App":            {append([]string{"--auth", "oidc", "--infra-repo", other, "--infra-admins", "a@x.org", "--infra-write"}, pin...), "--infra-write needs --github-app-id"},
 	} {
 		args := append([]string{"serve", "--listen", "127.0.0.1:0", "--config", cfg, "--no-git"}, c.args...)

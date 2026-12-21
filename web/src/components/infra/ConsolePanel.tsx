@@ -42,6 +42,7 @@ type Run = {
   phase: 'running' | 'done' | 'lost' | 'ended' | 'stopped' | 'error'
   done?: DoneEvent
   reason?: string
+  truncated?: boolean
   error?: ApiError
 }
 
@@ -253,10 +254,10 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
         setRun({ action, phase: 'done', done: ev })
       } else if (ev.type === 'lost') {
         flush()
-        setRun({ action, phase: 'lost' })
+        setRun({ action, phase: 'lost', truncated: ev.truncated })
       } else if (ev.type === 'ended') {
         flush()
-        setRun({ action, phase: 'ended', reason: ev.reason })
+        setRun({ action, phase: 'ended', reason: ev.reason, truncated: ev.truncated })
       }
     }
     try {
@@ -435,6 +436,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
             )}
             {run.phase === 'lost' && <p className={redBox}>{c.lost}</p>}
             {run.phase === 'ended' && <p className={redBox}>{c.ended(run.reason ?? '')}</p>}
+            {(run.phase === 'lost' || run.phase === 'ended') && run.truncated && <span className="text-xs text-muted-foreground">{c.result.truncated}</span>}
             {run.phase === 'stopped' && <p className="text-muted-foreground">{c.stopped}</p>}
             {changed && (
               <p className={`${alertBox} bg-muted/40`}>
