@@ -271,7 +271,8 @@ A host that is already on the tailnet is installed with one command (the pin and
 token is the `ih1.` line of `infra-hub token`):
 
 ```
-curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z [--hub] [--force]
+curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z \
+  --sigstore-repo-id=<id> --sigstore-owner-id=<id> [--floor='<commit> <unix time>'] [--hub] [--force]
 ```
 
 `--release` is required: the tag the infra repository pins (`infra_hub_release`), so the new host starts on the
@@ -285,25 +286,30 @@ Ubuntu (apt) with x86_64 or aarch64:
    apt (the same set as the infra repository's `infra_agent` role), and `sops` from its GitHub release (version 3.13.3,
    keep it in step with infra's `sops_version`), checked against the `sops-v3.13.3.checksums.txt` of that release;
 2. creates `/etc/infra` (0700) and, if missing, `/etc/infra/age.key` (`age-keygen`), and prints the age **public** key;
-3. writes `/etc/infra/agent.env` (0600) with the token, the host name and `INFRA_AGENT_MODE=apply`;
+3. writes `/etc/infra/agent.env` (0600) with the token, the host name, `INFRA_AGENT_MODE=apply` and, when given, the Sigstore
+   identity (`INFRA_AGENT_SIGNATURE=sigstore`, `INFRA_AGENT_SIGSTORE_REPO_ID`, `INFRA_AGENT_SIGSTORE_OWNER_ID`);
 4. downloads `infra-agent-linux-<arch>` of the release named by `--release` (a Rackbook release, v0.16.0 or later),
    checks it against the release's `SHA256SUMS`, runs `version` on it, installs it as
    `/usr/local/lib/infra-agent/<tag>/infra-agent` and moves the stable symlink `/usr/local/lib/infra-agent/infra-agent`;
 5. writes `/etc/systemd/system/infra-agent.service` (the text of [infra-agent.service](infra-agent.service), with
    `ExecStart` at the stable symlink) and does **not** start it;
-6. prints the next steps: register the host in the infra repository with the printed age public key and merge; put
-   `INFRA_AGENT_SIGSTORE_REPO_ID` and `INFRA_AGENT_SIGSTORE_OWNER_ID` into `/etc/infra/agent.env`; then
-   `infra-agent check-config` and `systemctl enable --now infra-agent`.
+6. prints the next steps: register the host in the infra repository with the printed age public key and merge; then
+   `infra-agent check-config` and `infra-agent run --once` (that run applies the configuration, and the infra
+   repository's `infra_agent` role takes over the unit and starts the agent).
 
 The Sigstore IDs are not taken from the hub: the bundle is verified against them, so they have to come from the
-administrator, not from the thing whose bundle they check. A fresh host has no applied record, so the first bundle it accepts is any
-validly signed one, however old (the guard that infra's `bootstrap-host.sh` offers, `INFRA_FLOOR`, is not part of this
-script).
+administrator, not from the thing whose bundle they check; that is why they are arguments of the command (`gh api
+repos/KazuhaHub/infra -q .id` and `gh api users/KazuhaHub -q .id`). Both or neither: without them `agent.env` has no
+Sigstore identity, the agent refuses to start (`check-config` says which setting is missing) and the script says so.
+A fresh host has no applied record, so the first bundle it accepts is any validly signed one, however old. `--floor='<commit>
+<unix time>'` closes that: it writes `/var/lib/infra/applied` (the record of the first-floor rule below), when that file is
+missing, with the current commit of `main` and a time after that commit was signed; the agent then accepts no bundle signed
+before it.
 
-`--hub` is for hub hosts: it also creates `/etc/infra/deploy_key` (ed25519, no passphrase), prints its public key (add it
-as a read-only deploy key of the infra repository on GitHub), writes `/etc/infra/github_known_hosts` with GitHub's
-published ed25519 host key (the same constant as `bootstrap-host.sh`), and adds `INFRA_AGENT_GITHUB_REPO` to
-`agent.env`.
+`--hub` is for hub hosts: it also writes `/etc/infra/github_known_hosts` with GitHub's published ed25519 host key and adds
+`INFRA_AGENT_GITHUB_REPO` to `agent.env`. It creates no deploy key (the infra repository retired them on 2026-11-21): the
+GitHub fallback uses the infra-hub GitHub App, and its private key is written by the first agent run from the host's SOPS
+file, so `check-config` reports a missing GitHub key on a new hub until that run has happened.
 
 It can be run again. An existing `age.key` is kept; an existing `agent.env` that differs from what the run would write
 stops the run, and an existing unit that differs is left alone, unless `--force` is given, which keeps the old file as

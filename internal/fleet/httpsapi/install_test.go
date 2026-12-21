@@ -90,6 +90,22 @@ func TestInstallEmbedsTheDocumentedUnit(t *testing.T) {
 	}
 }
 
+// The agent.env of a v0.16 agent needs the Sigstore identity, and the hub variant has no deploy key any more (the GitHub
+// fallback uses the infra-hub GitHub App; infra retired the deploy keys on 2026-11-21).
+func TestInstallWritesTheAgentSettingsAndNoDeployKey(t *testing.T) {
+	s := string(installScript)
+	for _, want := range []string{"INFRA_AGENT_SIGNATURE=sigstore", "INFRA_AGENT_SIGSTORE_REPO_ID=$repo_id", "INFRA_AGENT_SIGSTORE_OWNER_ID=$owner_id", "/var/lib/infra/applied"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the script does not contain %q", want)
+		}
+	}
+	for _, bad := range []string{"ssh-keygen", "deploy_pub"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("the script contains %q", bad)
+		}
+	}
+}
+
 func TestInstallHeadAndMethods(t *testing.T) {
 	h := newHub(t)
 	if code, _ := h.do(t, "POST", "/install", ""); code != 405 {
@@ -136,6 +152,13 @@ func TestInstallRefusesBadInput(t *testing.T) {
 		{"leading dash host", []string{good, "-x", "--release=v0.16.0"}, 1},
 		{"release with a second line", []string{good, "web1", "--release=v0.16.0\nx"}, 1},
 		{"host name with a second line", []string{good, "web1\nx", "--release=v0.16.0"}, 1},
+		{"repository ID without owner ID", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=1462297697"}, 1},
+		{"owner ID without repository ID", []string{good, "web1", "--release=v0.16.0", "--sigstore-owner-id=165913136"}, 1},
+		{"repository ID not a number", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=abc", "--sigstore-owner-id=1"}, 1},
+		{"owner ID with zero first", []string{good, "web1", "--release=v0.16.0", "--sigstore-repo-id=1", "--sigstore-owner-id=0123"}, 1},
+		{"floor without a time", []string{good, "web1", "--release=v0.16.0", "--floor=0123abc"}, 1},
+		{"floor with a bad commit", []string{good, "web1", "--release=v0.16.0", "--floor=xyz 1700000000"}, 1},
+		{"floor with a second line", []string{good, "web1", "--release=v0.16.0", "--floor=0123abc 1\nx"}, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
