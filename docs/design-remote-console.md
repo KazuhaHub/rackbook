@@ -214,6 +214,15 @@ settled something the design left open.
    (an administrator's key is in the rule too, and would pass). So a key that is the committed `age_public_key` of another host
    is refused as well (`not_this_host`). Nothing in the repository can show more than that: that the key is the one the machine
    itself holds is shown only by the machine, when it opens the challenge.
+
+   **One host Rackbook cannot read turns the console off for every host.** To prove that no other host holds the key on offer,
+   Rackbook reads the `age_public_key` of every host, from every file Ansible loads for it (`host_vars/<h>.yml`, `.yaml`,
+   `.json`, a file without extension, or the files inside `host_vars/<h>/`). If it cannot read one of them as a plain mapping
+   (an Ansible Vault file, a symlink, a subdirectory below `host_vars/<h>/`, a merge key `<<`, a repeated key, YAML that does
+   not parse, a file over 1 MiB), it cannot prove that this host does not hold the key, so it refuses the console of every host
+   until that file is fixed (`host_key`, `not_this_host` for the other hosts, `missing` for the host itself). A common layout,
+   `host_vars/<h>/vault`, triggers this. A host that has several forms is fine as long as all of them can be read and give the
+   same key.
 9. **The `ref` is `rb-<seq of console_started>`.** The number is the sequence number the audit log gave the start entry, which is
    written first and synchronously, so a reference exists only for an action the audit log knows. The machine's journal carries
    the same `ref`.

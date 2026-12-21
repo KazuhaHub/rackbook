@@ -240,10 +240,12 @@ func hostAgeKeys(t Tree, host string) (keys []string, badKey bool, why string) {
 			return nil, false, vf.Path + " is a vault"
 		}
 		root, iss := parseMapFile(vf.Path, b)
+		// Any issue (not a mapping, does not parse, a duplicate key: Ansible keeps the
+		// last of two equal keys, mapGet finds the first) means the answer cannot be trusted.
+		if len(iss) > 0 {
+			return nil, false, vf.Path + " is not a plain YAML mapping: " + iss[0].Message
+		}
 		if root == nil {
-			if len(iss) > 0 {
-				return nil, false, vf.Path + " is not a plain YAML mapping"
-			}
 			continue // empty
 		}
 		if mapGet(root, "<<") != nil {

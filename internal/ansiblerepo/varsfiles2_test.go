@@ -303,3 +303,34 @@ func TestConsoleRecipientRefusesASymlinkedHostVarsDirectory(t *testing.T) {
 		t.Fatalf("%q %v", key, err)
 	}
 }
+
+func TestConsoleRecipientRefusesDuplicateKeys(t *testing.T) {
+	t.Parallel()
+	hostKey, otherKey := newAgeKey(t), newAgeKey(t)
+	hv := "inventory/host_vars/"
+	good := "age_public_key: " + hostKey + "\n"
+	for name, c := range map[string]struct {
+		files map[string]string
+		want  error
+	}{
+		"other host repeats the key, ours last": {map[string]string{hv + "alpha.yml": good, hv + "beta.yml": "age_public_key: " + otherKey + "\nage_public_key: " + hostKey + "\n"}, ErrAgeKeyOfOtherHost},
+		"own host repeats the key":              {map[string]string{hv + "alpha.yml": "age_public_key: " + hostKey + "\nage_public_key: " + otherKey + "\n"}, ErrNoAgeKey},
+	} {
+		dir := t.TempDir()
+		write(t, dir, "inventory/hosts.yml", inventory)
+		write(t, dir, ".sops.yaml", "creation_rules:\n  - path_regex: ^secrets/alpha\\.sops\\.yaml$\n    age: "+hostKey+"\n")
+		for rel, body := range c.files {
+			write(t, dir, rel, body)
+		}
+		git(t, dir, "init", "--initial-branch=main")
+		git(t, dir, "add", "-A")
+		git(t, dir, "commit", "-m", "seed")
+		r, err := New(Options{Dir: dir, Branch: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key, _, err := r.ConsoleRecipient(context.Background(), "alpha"); !errors.Is(err, c.want) || key != "" {
+			t.Errorf("%s: %q %v", name, key, err)
+		}
+	}
+}
