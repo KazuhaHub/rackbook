@@ -46,27 +46,41 @@ type witness struct {
 	base    context.Context
 	timeout time.Duration
 	retry   time.Duration
+
+	// inflight holds a channel for every send that has not finished, closed when it does: a send that waits (a reboot)
+	// waits for those too, so that a start event still on its way reaches the hubs before the host goes down, if it gets
+	// there within the wait. While such a send waits, hurry is closed: a send waiting to try again does so at once instead
+	// of after retry. hurrying counts the sends that wait; when the last one is done, hurry is a new open channel.
+	mu       sync.Mutex
+	inflight map[chan struct{}]struct{}
+	hurry    chan struct{}
+	hurrying int
 }
 
-// send reports ev to every hub. With wait above zero it also waits that long for the sends to finish (a reboot).
+// send reports ev to every hub. With wait above zero it also waits that long for the sends to finish, its own and any
+// still on their way from before, whose retries it hurries (a reboot).
 func (w *witness) send(ev wireEvent, wait time.Duration) {
 	if ev.Time == "" {
 		ev.Time = time.Now().UTC().Format(time.RFC3339)
 	}
-	var wg sync.WaitGroup
 	for _, h := range w.hubs {
-		wg.Add(1)
+		finished := w.track()
 		goSafe(w.g, func() {
-			defer wg.Done()
+			defer w.untrack(finished)
 			w.one(h, ev)
 		})
 	}
 	if wait <= 0 {
 		return
 	}
+	w.startHurry()
+	defer w.endHurry()
+	pending := w.pending()
 	done := make(chan struct{})
 	goSafe(w.g, func() {
-		wg.Wait()
+		for _, ch := range pending {
+			<-ch
+		}
 		close(done)
 	})
 	t := time.NewTimer(wait)
@@ -75,6 +89,66 @@ func (w *witness) send(ev wireEvent, wait time.Duration) {
 	case <-done:
 	case <-t.C:
 	}
+}
+
+func (w *witness) track() chan struct{} {
+	ch := make(chan struct{})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.inflight == nil {
+		w.inflight = map[chan struct{}]struct{}{}
+	}
+	w.inflight[ch] = struct{}{}
+	return ch
+}
+
+func (w *witness) untrack(ch chan struct{}) {
+	w.mu.Lock()
+	delete(w.inflight, ch)
+	w.mu.Unlock()
+	close(ch)
+}
+
+// startHurry and endHurry bracket a waiting send: while it waits, a retry that is waiting goes at once.
+func (w *witness) startHurry() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hurrying++
+	if w.hurrying == 1 {
+		if w.hurry == nil {
+			w.hurry = make(chan struct{})
+		}
+		close(w.hurry)
+	}
+}
+
+func (w *witness) endHurry() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hurrying--
+	if w.hurrying == 0 {
+		w.hurry = make(chan struct{})
+	}
+}
+
+// hurried is what a retry waits on beside its timer: a channel that is closed while a send waits.
+func (w *witness) hurried() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.hurry == nil {
+		w.hurry = make(chan struct{})
+	}
+	return w.hurry
+}
+
+func (w *witness) pending() []chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]chan struct{}, 0, len(w.inflight))
+	for ch := range w.inflight {
+		out = append(out, ch)
+	}
+	return out
 }
 
 // one sends ev to one hub: a challenge and the event, with one retry. A hub without the endpoint is not an error.
@@ -87,6 +161,7 @@ func (w *witness) one(h *hubClient, ev wireEvent) {
 				slog.Warn("console event not sent: the agent is stopping", "hub", h.url, "kind", ev.Kind, "err", err)
 				return
 			case <-time.After(w.retry):
+			case <-w.hurried():
 			}
 		}
 		ctx, cancel := context.WithTimeout(w.base, w.timeout)
