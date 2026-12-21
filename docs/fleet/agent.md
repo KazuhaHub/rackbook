@@ -309,7 +309,7 @@ no bundle whose statement time is earlier. Take the commit and time from the sta
 (the `commit` and `time` lines of `bundle` on the signing branch, see [bundle.md](bundle.md)): the host then accepts that
 bundle at once. A floor at the current clock time is safe but makes the host refuse the bundle the hub serves now until the
 next signing (for the KazuhaHub infra repository a merge to `main` or the twelve-hourly run of the signing workflow), so
-the first `run --once` reports `rejected` until then. Without `--floor` the script prints a note, unless the agent has
+the first `run --once` reports `unchanged` (nothing to apply, exit 0: the bundle is older than the floor) until then. Without `--floor` the script prints a note, unless the agent has
 run on the host before.
 
 `--hub` is for hub hosts: it also writes `/etc/infra/github_known_hosts` with GitHub's published ed25519 host key. It creates
@@ -321,7 +321,9 @@ App settings into `agent.env`, and the App's private key from the host's SOPS fi
 It can be run again. An existing `age.key` is always kept, also with `--force`; `--new-age-key` replaces it (the old one is kept
 as `age.key.bak-<time>`, and the new public key has to be registered again). An existing `agent.env` that differs from what
 the run would write stops the run, and an existing unit that differs is left alone, unless `--force` is given, which keeps
-the old file as `<file>.bak-<time>` and writes the new one.
+the old file as `<file>.bak-<time>` and writes the new one. On a hub, a rerun after the infra repository's role has written
+the GitHub App lines into `agent.env` stops on "differs", and with `--force` the GitHub fallback is off until the role runs
+again (with the next commit, or within 24 hours).
 Everything that could refuse is checked before anything is changed. The script is one function called on its last line,
 and every command that might read standard input gets `/dev/null`, so nothing can swallow the rest of a script that is
 piped in.

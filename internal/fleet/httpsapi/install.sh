@@ -40,9 +40,13 @@ render_agent_env() {
     echo "INFRA_AGENT_SIGSTORE_OWNER_ID=$4"
 }
 
-# The floor is "<commit> <unix time>" exactly as the agent reads /var/lib/infra/applied: 40 lower-case hex, a time of 1 or more.
+# The floor is "<commit> <unix time>" as the agent reads /var/lib/infra/applied: 40 lower-case hex and a time of 1 or more.
+# The time is also at most 8589934591 (the largest statement time, bundle/statement.go) and at most a day after now: a floor in
+# the future would make the agent refuse every bundle.
 floor_valid() {
-    printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{40} [1-9][0-9]{0,11}$'
+    printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{40} [1-9][0-9]{0,9}$' || return 1
+    floor_time=${1#* }
+    [ "$floor_time" -le 8589934591 ] && [ "$floor_time" -le $(($(date +%s) + 86400)) ]
 }
 
 main() {
@@ -108,7 +112,7 @@ main() {
     printf '%s\n' "$repo_id" | grep -Eq '^[1-9][0-9]{0,18}$' || die "--sigstore-repo-id must be a number"
     printf '%s\n' "$owner_id" | grep -Eq '^[1-9][0-9]{0,18}$' || die "--sigstore-owner-id must be a number"
     if [ -n "$floor" ]; then
-        floor_valid "$floor" || die "--floor must be '<commit> <unix time>': 40 lower-case hex, a space and a time of 1 or more"
+        floor_valid "$floor" || die "--floor must be '<commit> <unix time>': 40 lower-case hex, a space and a time of 1 or more, not more than a day ahead"
     fi
     [ "${#token}" -le 16384 ] || die "the join token is too long"
     printf '%s\n' "${token#ih1.}" | grep -Eq '^[A-Za-z0-9_-]+$' || die "the join token has characters that are not allowed"

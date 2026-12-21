@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +165,9 @@ func TestInstallRefusesBadInput(t *testing.T) {
 		{"floor with a bad commit", with("--floor=" + strings.Repeat("x", 40) + " 1700000000"), 1, "--floor must be"},
 		{"floor with upper case hex", with("--floor=" + strings.Repeat("A", 40) + " 1700000000"), 1, "--floor must be"},
 		{"floor with time zero", with("--floor=" + commit + " 0"), 1, "--floor must be"},
+		{"floor with a time of eleven digits", with("--floor=" + commit + " 12345678901"), 1, "--floor must be"},
+		{"floor above the largest statement time", with("--floor=" + commit + " 8589934592"), 1, "--floor must be"},
+		{"floor two days ahead", with("--floor=" + commit + " " + strconv.FormatInt(time.Now().Unix()+2*86400, 10)), 1, "--floor must be"},
 		{"floor without a time", with("--floor=" + commit), 1, "--floor must be"},
 		{"floor with a second line", with("--floor=" + commit + " 1\nx"), 1, "line break"},
 	}
@@ -193,6 +197,7 @@ func TestInstallRefusesBadInput(t *testing.T) {
 		for _, args := range [][]string{
 			with(),
 			with("--floor=" + commit + " 1700000000"),
+			with("--floor=" + commit + " " + strconv.FormatInt(time.Now().Unix()+3600, 10)),
 			with("--hub", "--force", "--new-age-key"),
 		} {
 			out, err := exec.Command("sh", append([]string{p}, args...)...).CombinedOutput()
