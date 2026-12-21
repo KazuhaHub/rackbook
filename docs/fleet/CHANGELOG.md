@@ -7,15 +7,19 @@ releases of KazuhaHub/infra-hub.
 
 ### Added
 
-- The remote console, phase 1 ([console.md](console.md)). An administrator can run a fixed list of actions on a machine
-  through Rackbook: `unit.status`, `unit.restart`, `journal.tail`, `apt.update`, `apt.upgradable`, `apt.upgrade`,
-  `packages.repair` and `system.reboot`.
+- The remote console, phase 1, the hub and agent side ([console.md](console.md)); Rackbook's side follows in a later
+  release. With both, an administrator can run a fixed list of actions on a machine through Rackbook: `unit.status`,
+  `unit.restart`, `journal.tail`, `apt.update`, `apt.upgradable`, `apt.upgrade`, `packages.repair` and `system.reboot`.
 - Agent: an optional `/etc/infra/console.json` (and the off switch `/etc/infra/console.off`). The agent holds a request open
   to the hub named in it, runs a TLS 1.3 session with Rackbook inside the relayed stream, pins Rackbook's key and writes
   every action to the journal as a `console` line. `check-config` prints a `console:` line. `run --once` does not start it.
 - Hub: an optional `console` config block with a unix socket, `POST /v1/console/attach/<host>`, and `POST
   /v1/console/event` (always on) for the events that agents report. The newest 20 events per host show as
   `hosts[].console` in `status -o json` and as a `console:` line in the text status.
+- Agent: `INFRA_AGENT_SOURCES`, a list of trusted source repositories as `owner/name=<repository ID>` pairs
+  ([agent.md](agent.md)). A bundle is accepted only if its statement and its Sigstore certificate (identity and numeric
+  repository ID) name the same listed repository; the forward-only rule compares statement times across all of them. This
+  lets an agent trust `KazuhaHub/infra` and `KazuhaHub/ledger` while the infra content moves into the ledger.
 
 ### Changed
 
@@ -28,6 +32,11 @@ releases of KazuhaHub/infra-hub.
   alone for an hour at a time; its apply cycle is not affected.
 - Nothing changes on a host without `console.json`, or on a hub without the `console` block (the events endpoint is
   the only addition, and agents without a console never call it).
+- Rackbook's own side of the console (the endpoints behind the panel on the host page) is not in this release: the
+  panel stays hidden, so the console cannot be used from Rackbook yet.
+- Without `INFRA_AGENT_SOURCES` the agent trusts the one repository it trusts today. With it,
+  `INFRA_AGENT_SIGSTORE_REPO_ID` is ignored with a warning if it is one of the listed IDs and a configuration error
+  otherwise. An older agent stops on the unknown setting: upgrade the agent before adding it to `agent.env`.
 
 ## v0.16.1
 
