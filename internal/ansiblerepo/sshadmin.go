@@ -647,7 +647,7 @@ func sshAdminAction(oldKeys []SSHAdminKey, oldHosts []string, keys []SSHAdminKey
 	for _, k := range keys {
 		now[k.Name] = true
 		if o, ok := byName[k.Name]; !ok {
-			parts = append(parts, "+"+nm(k.Name))
+			parts = append(parts, fmt.Sprintf("+%s", nm(k.Name)))
 		} else if sshKeyID2(o) != sshKeyID2(k) {
 			if sshKeyID2(withoutComments([]SSHAdminKey{o})[0]) == sshKeyID2(k) {
 				parts = append(parts, "~"+nm(k.Name)+" (comment dropped)")
@@ -669,7 +669,7 @@ func sshAdminAction(oldKeys []SSHAdminKey, oldHosts []string, keys []SSHAdminKey
 	for _, h := range hosts {
 		nh[h] = true
 		if !oh[h] {
-			hp = append(hp, "+"+hn(h))
+			hp = append(hp, fmt.Sprintf("+%s", hn(h)))
 		}
 	}
 	for _, h := range oldHosts {
