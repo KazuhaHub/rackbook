@@ -176,6 +176,9 @@ func build(o Options) (http.Handler, []string) {
 	}
 	s.reveals = &revealLimiter{log: s.log}
 	s.console = &consoleState{}
+	if o.Infra != nil && o.Infra.Console != nil {
+		o.Infra.Console.state = s.console
+	}
 	if o.Infra != nil {
 		s.reveals.Path = o.Infra.RevealStatePath
 	}

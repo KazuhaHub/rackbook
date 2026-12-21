@@ -472,8 +472,16 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	shutdownErr := srv.Shutdown(shutdown)
+	// A console action that is still running is cancelled or waited for, and whatever is left gets its end recorded: before the
+	// audit log is closed (the deferred Close), and even when the streams of the browsers kept Shutdown from finishing.
+	if infra != nil && infra.Console != nil {
+		consoleWait, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		infra.Console.Shutdown(consoleWait)
+		stop()
+	}
+	if shutdownErr != nil && !errors.Is(shutdownErr, http.ErrServerClosed) {
+		return shutdownErr
 	}
 	return nil
 }

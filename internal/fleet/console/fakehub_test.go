@@ -306,6 +306,9 @@ func (p *pairedStream) Conn() net.Conn { return &pairedConn{p: p} }
 
 // finish is called by the hub's handler before it returns. It waits for a write in progress, and later writes fail.
 func (p *pairedStream) finish() {
+	// A write that is blocked on a peer that does not read must not hold the handler (and the test) for ever: a deadline in the
+	// past makes it fail, and the lock is then free.
+	_ = p.fl.SetWriteDeadline(time.Now())
 	p.wmu.Lock()
 	p.ended = true
 	p.wmu.Unlock()

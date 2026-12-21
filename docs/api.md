@@ -916,28 +916,31 @@ The stream. Each event is one line `data: <json>` followed by an empty line; the
 | `type` | Other fields |
 |---|---|
 | `started` | `{type, ref, session}`: `ref` is `rb-<seq of console_started>`, the same in the audit log and on the machine's own journal; `session` is the hub's session id |
-| `output` | `{type, data}`: a piece of the action's output (UTF-8, in order). When the browser reads more slowly than the machine writes, pieces are dropped and the `done` event has `truncated: true` |
+| `output` | `{type, data}`: a piece of the action's output (UTF-8, in order). When the browser reads more slowly than the machine writes, pieces are dropped (by count, or when more than 4 MiB wait) and the closing event (`done`, `lost` or `ended`) has `truncated: true` |
 | `wait` | `{"type":"wait"}`: a keep-alive every 15 seconds when nothing else was sent |
 | `done` | `{type, ok, exit, tookMs, truncated, result?, error?: {code, message, reason?}}`: the action ended. `error.code` is `refused` (with `reason`: `config_run` a configuration run holds the machine, `cooldown`, `console_busy`, `ending`, `other`), `failed`, `timeout`, `internal` (also when Rackbook's own handling of the session failed) or another code of the protocol |
-| `lost` | `{"type":"lost"}`: the connection to the machine was lost before the action ended. The action may still be running on the machine |
-| `ended` | `{type, reason}`: the machine ended the session |
+| `lost` | `{type, truncated?}`: the connection to the machine was lost before the action ended (also when Rackbook stopped). The action may still be running on the machine. `truncated: true` only when output was dropped |
+| `ended` | `{type, reason, truncated?}`: the machine ended the session. `truncated: true` only when output was dropped |
 
 The stream is the end of the request: after `done`, `lost` or `ended` the server closes it. A browser that leaves does not stop
 the action: the server finishes it and writes the audit entry; a cancellable action is cancelled when the browser leaves, an
-upgrade, repair or reboot is not.
+upgrade, repair or reboot is not. A browser that has already left before the run is sent gets nothing sent for it, whatever the
+action: it is recorded as `cancelled`.
 
 Audit events (area `infra`): `console_started` is written **before** anything is sent to the hub and fails closed (no entry, no
 session): `{identity, host, action, ref, detail: ["args:<compact JSON>", "commit:<12 characters of the infra repository's head>"]}`.
-`console_finished` ends it with the outcome `ok`, the error code of the action, `ended`, `lost`, `cancelled` (the browser left before
-the run was sent) or `internal` (Rackbook's own failure), and `code` (the refusal reason, the ended reason, `timeout`),
+`console_finished` ends it with the outcome `ok`, the error code of the action, `ended`, `lost` (`code: shutdown` with `reason: rackbook_stopped` when Rackbook stopped while the action ran), `cancelled` (the browser left before
+the run was sent; nothing was sent to the machine, for any action) or `internal` (Rackbook's own failure), and `code` (the refusal reason, the ended reason, `timeout`),
 `detail: ["ref:…", "session:…", "exit:…"]`. `console_refused` records a call refused after authentication, with `code` one of
 `fresh_signin_required`, `host_key` (`reason`), `agent_refused:<reason>`, `not_listening` (`reason`: the hub's code), `busy`,
 `too_many`, `hub_unavailable` (`reason`: the detail), `bad_request`, `internal` or `cancelled`. After a `console_started` every
 request ends with exactly one of `console_finished` and `console_refused`. A caller who may not use the console is not recorded.
 Output is never in the audit log.
 
-**A known gap.** If Rackbook stops while an action runs, `console_started` is there and `console_finished` is not. The
-machine's own journal has the result under the same `ref`; the audit log says only that the action began.
+**A known gap, narrowed.** When Rackbook is stopped in an orderly way, it cancels the actions that can be cancelled and waits up
+to 30 seconds for the others; an action still running then gets `console_finished` with outcome `lost`, `code: shutdown` and
+`reason: rackbook_stopped`, and its session is ended (the action may still be running on the machine; its own journal has the
+result under the same `ref`). If Rackbook is killed or crashes, `console_started` is there and `console_finished` is not.
 
 ## Data types (administrators only)
 

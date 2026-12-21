@@ -88,6 +88,9 @@ type fakeSession struct {
 	hubHook func()
 	hubOnce sync.Once
 
+	// endHook, when set, is called by End after it has noted the call.
+	endHook func()
+
 	cancelled chan struct{}
 	cancels   []int64
 	ends      []string
@@ -138,8 +141,12 @@ func (s *fakeSession) Cancel(id int64) error {
 
 func (s *fakeSession) End(reason string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ends = append(s.ends, reason)
+	hook := s.endHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 func (s *fakeSession) endsOf() []string {
@@ -162,6 +169,7 @@ type cEnv struct {
 	log      *audit.Log
 	auditDir string
 	hostKey  string
+	console  *api.ConsoleOptions
 }
 
 const cInventory = `all:
@@ -195,6 +203,7 @@ func newCEnv(t *testing.T, fc *fakeConsole, tweak func(o *api.Options, io *api.I
 	e.wEnv = newWEnvX(t, wExtra{seed: seed}, func(o *api.Options, io *api.InfraOptions) {
 		o.Audit = e.log
 		c := &api.ConsoleOptions{Client: fc, HostsCache: -1}
+		e.console = c
 		if tweak != nil {
 			tweak(o, io, c)
 		}
@@ -246,6 +255,27 @@ func (e *cEnv) waitKinds(t *testing.T, want string) []audit.Event {
 	}
 	t.Fatalf("audit events %q, want %q", kinds(evs), want)
 	return nil
+}
+
+// waitFinished is waitKinds for a log that ends in console_finished, and then waits until every session has been ended. The end
+// of a session comes after the audit line is written, and the audit log goes on writing (head.json) after the line is there: a
+// test that returned before could see its directory removed under the writer.
+func (e *cEnv) waitFinished(t *testing.T, want string) []audit.Event {
+	t.Helper()
+	evs := e.waitKinds(t, want)
+	e.fc.mu.Lock()
+	sessions := append([]*fakeSession(nil), e.fc.sessions...)
+	e.fc.mu.Unlock()
+	for i, s := range sessions {
+		end := time.Now().Add(5 * time.Second)
+		for len(s.endsOf()) != 1 && time.Now().Before(end) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if got := s.endsOf(); len(got) != 1 {
+			t.Fatalf("session %d: ends %v, want one", i, got)
+		}
+	}
+	return evs
 }
 
 func detail(ev audit.Event, prefix string) string {
@@ -494,7 +524,7 @@ func TestConsoleGoodRun(t *testing.T) {
 	if types(evs) != "started,output,output,done" {
 		t.Fatalf("events %v", evs)
 	}
-	log := e.waitKinds(t, "console_started,console_finished")
+	log := e.waitFinished(t, "console_started,console_finished")
 	ref := fmt.Sprintf("rb-%d", log[0].Seq)
 	if evs[0]["ref"] != ref || evs[0]["session"] != "0123456789abcdef0123456789abcdef" || evs[1]["data"] != "line one\n" || evs[2]["data"] != "line two\n" {
 		t.Errorf("events %v (ref %s)", evs, ref)
@@ -520,7 +550,7 @@ func TestConsoleGoodRun(t *testing.T) {
 	}
 	// every request has its own ref
 	e.run(t, "alpha", runOK, fresh)
-	log = e.waitKinds(t, "console_started,console_finished,console_started,console_finished")
+	log = e.waitFinished(t, "console_started,console_finished,console_started,console_finished")
 	if log[2].Seq == log[0].Seq || fc.opens[1].Ref != fmt.Sprintf("rb-%d", log[2].Seq) {
 		t.Errorf("second ref %v", fc.opens[1].Ref)
 	}
@@ -566,7 +596,7 @@ func TestConsoleDoneErrorsAndRefusalReasons(t *testing.T) {
 		if reason, has := er["reason"]; (c.reason == "") == has || (has && reason != c.reason) {
 			t.Errorf("%s: reason %v", name, er)
 		}
-		fin := e.waitKinds(t, "console_started,console_finished")[1]
+		fin := e.waitFinished(t, "console_started,console_finished")[1]
 		if fin.Outcome != c.outcome || fin.Code != c.auditCode || detail(fin, "exit:") != "1" {
 			t.Errorf("%s: finished %+v", name, fin)
 		}
@@ -602,7 +632,7 @@ func TestConsoleEndedAndLost(t *testing.T) {
 		if string(b) != c.want {
 			t.Errorf("%s: %s, want %s", name, b, c.want)
 		}
-		fin := e.waitKinds(t, "console_started,console_finished")[1]
+		fin := e.waitFinished(t, "console_started,console_finished")[1]
 		if fin.Outcome != c.outcome || fin.Code != c.code {
 			t.Errorf("%s: %+v", name, fin)
 		}
@@ -817,7 +847,7 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 	if r.code != 200 || waits < 2 || evs[0]["type"] != "started" || evs[len(evs)-1]["type"] != "done" {
 		t.Errorf("%d, %d waits: %v", r.code, waits, evs)
 	}
-	got := e.waitKinds(t, "console_started,console_refused,console_finished")
+	got := e.waitFinished(t, "console_started,console_refused,console_finished")
 	if got[1].Code != "busy" {
 		t.Errorf("%+v", got[1])
 	}
@@ -963,7 +993,7 @@ func TestConsoleBrowserLeavesDuringACancellableAction(t *testing.T) {
 	if got := fc.sessions[0].cancelsOf(); len(got) != 1 || got[0] != 1 {
 		t.Errorf("cancels %v", got)
 	}
-	fin := e.waitKinds(t, "console_started,console_finished")[1]
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
 	if fin.Outcome != "failed" {
 		t.Errorf("%+v", fin)
 	}
@@ -1011,7 +1041,7 @@ func TestConsoleBrowserLeavesDuringAnUpgrade(t *testing.T) {
 		}
 	}
 	close(release)
-	got := e.waitKinds(t, "console_started,console_refused,console_finished")
+	got := e.waitFinished(t, "console_started,console_refused,console_finished")
 	if fin := got[2]; fin.Outcome != "ok" || fin.Action != "apt.upgrade" || detail(fin, "ref:") != fmt.Sprintf("rb-%d", got[0].Seq) {
 		t.Errorf("%+v", fin)
 	}
@@ -1040,7 +1070,7 @@ func TestConsoleSlowBrowserNeverHoldsTheSessionBack(t *testing.T) {
 		t.Fatalf("%v", ev)
 	}
 	// The browser reads nothing now. The session still ends: the audit line is written and the machine is let go.
-	e.waitKinds(t, "console_started,console_finished")
+	e.waitFinished(t, "console_started,console_finished")
 	for end := time.Now().Add(5 * time.Second); len(fc.sessions[0].endsOf()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 	}
 	if got := fc.sessions[0].endsOf(); len(got) != 1 {
@@ -1081,7 +1111,7 @@ func TestConsoleASessionThatPanicsIsAnnouncedAndLetGo(t *testing.T) {
 	if evs[2]["ok"] != false || er["code"] != "internal" {
 		t.Errorf("done %v", evs[2])
 	}
-	fin := e.waitKinds(t, "console_started,console_finished")[1]
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
 	if fin.Outcome != "internal" {
 		t.Errorf("%+v", fin)
 	}
@@ -1096,6 +1126,20 @@ func TestConsoleASessionThatPanicsIsAnnouncedAndLetGo(t *testing.T) {
 
 func TestConsoleBrowserGoneBeforeTheRunIsNotSent(t *testing.T) {
 	t.Parallel()
+	// nothing is sent for any action, whether it can be cancelled or not
+	for name, body := range map[string]string{
+		"cancellable":     `{"action":"journal.tail","args":{"lines":5}}`,
+		"not cancellable": `{"action":"apt.upgrade","confirm":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			browserGoneBeforeTheRun(t, body)
+		})
+	}
+}
+
+func browserGoneBeforeTheRun(t *testing.T, body string) {
+	t.Helper()
 	leave := make(chan context.CancelFunc, 1)
 	fc := &fakeConsole{session: func() *fakeSession {
 		return &fakeSession{hubHook: func() {
@@ -1108,7 +1152,7 @@ func TestConsoleBrowserGoneBeforeTheRunIsNotSent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	leave <- cancel
-	req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/api/infra/hosts/alpha/console/run", strings.NewReader(`{"action":"journal.tail","args":{"lines":5}}`))
+	req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/api/infra/hosts/alpha/console/run", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range fresh {
 		req.Header.Set(k, v)
@@ -1116,7 +1160,7 @@ func TestConsoleBrowserGoneBeforeTheRunIsNotSent(t *testing.T) {
 	if resp, err := http.DefaultClient.Do(req); err == nil {
 		resp.Body.Close()
 	}
-	fin := e.waitKinds(t, "console_started,console_finished")[1]
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
 	if fin.Outcome != "cancelled" {
 		t.Errorf("%+v", fin)
 	}
@@ -1243,29 +1287,6 @@ func TestConsoleHostsAreAskedWithAContextOfTheirOwn(t *testing.T) {
 	}
 }
 
-func TestConsoleACancelledAnswerIsNotKept(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	calls := 0
-	fc := &fakeConsole{}
-	fc.hostsFn = func(ctx context.Context) ([]string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		calls++
-		if calls == 1 {
-			return nil, context.Canceled
-		}
-		return []string{"alpha"}, nil
-	}
-	e := newCEnv(t, fc, func(o *api.Options, io *api.InfraOptions, c *api.ConsoleOptions) { c.HostsCache = time.Hour })
-	if _, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, fresh); body["state"] != "hub_unavailable" {
-		t.Errorf("%v", body)
-	}
-	if _, body, _ := e.do(t, "GET", "/api/infra/hosts/alpha/console", nil, fresh); body["state"] != "listening" {
-		t.Errorf("the cancellation was kept: %v", body)
-	}
-}
-
 func TestConsoleHostKeyOfAnotherHost(t *testing.T) {
 	t.Parallel()
 	fc := &fakeConsole{}
@@ -1312,4 +1333,235 @@ func newCEnvKeys(t *testing.T, fc *fakeConsole, keys map[string]string) *cEnv {
 		io.Console = &api.ConsoleOptions{Client: fc, HostsCache: -1}
 	})
 	return e
+}
+
+// ---- the second review's cases ----
+
+func TestConsoleEndedAndLostSayWhenOutputWasDropped(t *testing.T) {
+	t.Parallel()
+	chunk := strings.Repeat("x", 32<<10)
+	for name, c := range map[string]struct {
+		err  error
+		last string
+	}{"ended": {&infraconsole.EndedError{Reason: "switched off"}, "ended"}, "lost": {infraconsole.ErrLost, "lost"}} {
+		fc := &fakeConsole{session: func() *fakeSession {
+			return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+				for i := 0; i < 3000; i++ {
+					on(infraconsole.Event{Type: "output", Data: chunk})
+				}
+				return infraconsole.Done{}, c.err
+			}}
+		}}
+		e := newCEnv(t, fc, nil)
+		br, _, _ := e.openStream(t, "alpha", `{"action":"unit.status","args":{"unit":"nginx.service"}}`)
+		readEvent(t, br)
+		e.waitFinished(t, "console_started,console_finished")
+		var last map[string]any
+		for {
+			if ev := readEvent(t, br); ev["type"] != "output" {
+				last = ev
+				break
+			}
+		}
+		if last["type"] != c.last || last["truncated"] != true {
+			t.Errorf("%s: %v", name, last)
+		}
+	}
+	// without a drop the key is not there
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			return infraconsole.Done{}, infraconsole.ErrLost
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	_, out, _ := e.run(t, "alpha", runOK, fresh)
+	if evs := parseSSE(t, out["_body"].(string)); evs[len(evs)-1]["truncated"] != nil {
+		t.Errorf("%v", evs)
+	}
+}
+
+func TestConsoleQueuedOutputIsCappedByBytes(t *testing.T) {
+	t.Parallel()
+	const chunks = 400 // 50 MiB in all, far fewer events than the count cap
+	chunk := strings.Repeat("y", 128<<10)
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			for i := 0; i < chunks; i++ {
+				on(infraconsole.Event{Type: "output", Data: chunk})
+			}
+			return infraconsole.Done{OK: true}, nil
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	br, _, _ := e.openStream(t, "alpha", `{"action":"unit.status","args":{"unit":"nginx.service"}}`)
+	readEvent(t, br)
+	e.waitFinished(t, "console_started,console_finished")
+	outputs := 0
+	var last map[string]any
+	for {
+		ev := readEvent(t, br)
+		if ev["type"] == "output" {
+			outputs++
+			continue
+		}
+		last = ev
+		break
+	}
+	if outputs >= chunks || last["type"] != "done" || last["truncated"] != true {
+		t.Errorf("%d outputs of %d, last %v", outputs, chunks, last)
+	}
+}
+
+func TestConsoleShutdownCancelsWhatCanBeCancelled(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			on(infraconsole.Event{Type: "output", Data: "tailing\n"})
+			<-s.cancelled
+			return infraconsole.Done{OK: false, Exit: -1, Error: &infraconsole.ActionError{Code: "failed", Message: "cancelled"}}, nil
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	br, _, _ := e.openStream(t, "alpha", `{"action":"journal.tail","args":{"lines":5}}`)
+	readEvent(t, br)
+	readEvent(t, br)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.console.Shutdown(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("Shutdown waited for the whole limit")
+	}
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
+	if fin.Outcome != "failed" || len(fc.sessions[0].cancelsOf()) != 1 {
+		t.Errorf("%+v cancels %v", fin, fc.sessions[0].cancelsOf())
+	}
+}
+
+func TestConsoleShutdownGivesUpOnWhatCannotBeStopped(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
+			<-release
+			return infraconsole.Done{OK: true}, nil
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	br, _, _ := e.openStream(t, "alpha", `{"action":"apt.upgrade","confirm":true}`)
+	readEvent(t, br)
+	readEvent(t, br)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	e.console.Shutdown(ctx)
+	if len(fc.sessions[0].cancelsOf()) != 0 {
+		t.Error("an action that cannot be cancelled was cancelled")
+	}
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
+	if fin.Outcome != "lost" || fin.Code != "shutdown" || fin.Reason != "rackbook_stopped" || detail(fin, "ref:") == "" {
+		t.Errorf("%+v", fin)
+	}
+	// the run ends later: it must not write a second line, nor end the session twice
+	close(release)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
+			break
+		}
+	}
+	if got := kinds(e.events(t)); !strings.HasPrefix(got, "console_started,console_finished,console_started,console_finished") || strings.Count(got, "console_finished") != 2 {
+		t.Errorf("%s", got)
+	}
+	if got := fc.sessions[0].endsOf(); len(got) != 1 {
+		t.Errorf("ends %v", got)
+	}
+}
+
+func TestConsoleShutdownWaitsForAnActionThatFinishes(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{run: func(s *fakeSession, a string, args json.RawMessage, on func(infraconsole.Event)) (infraconsole.Done, error) {
+			on(infraconsole.Event{Type: "output", Data: "Unpacking\n"})
+			<-release
+			return infraconsole.Done{OK: true}, nil
+		}}
+	}}
+	e := newCEnv(t, fc, nil)
+	br, _, _ := e.openStream(t, "alpha", `{"action":"apt.upgrade","confirm":true}`)
+	readEvent(t, br)
+	readEvent(t, br)
+	time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	e.console.Shutdown(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("Shutdown waited for the whole limit")
+	}
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
+	if fin.Outcome != "ok" {
+		t.Errorf("%+v", fin)
+	}
+}
+
+func TestConsoleShutdownWithNothingRunning(t *testing.T) {
+	t.Parallel()
+	e := newCEnv(t, &fakeConsole{}, nil)
+	e.run(t, "alpha", runOK, fresh)
+	e.waitFinished(t, "console_started,console_finished")
+	e.console.Shutdown(context.Background())
+	var none *api.ConsoleOptions
+	none.Shutdown(context.Background())
+	(&api.ConsoleOptions{}).Shutdown(context.Background())
+}
+
+func TestConsoleAPanicWhileEndingTheSessionDoesNotKeepTheMachine(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{endHook: func() { panic("end failed") }}
+	}}
+	e := newCEnv(t, fc, nil)
+	code, out, _ := e.run(t, "alpha", runOK, fresh)
+	if code != 200 || !strings.Contains(out["_body"].(string), `"type":"done"`) {
+		t.Fatalf("%d %v", code, out)
+	}
+	e.waitFinished(t, "console_started,console_finished")
+	fc.session = nil
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the machine stayed taken")
+		}
+	}
+}
+
+func TestConsoleAPanicBeforeTheRunStartsLetsTheMachineGo(t *testing.T) {
+	t.Parallel()
+	fc := &fakeConsole{session: func() *fakeSession {
+		return &fakeSession{hubHook: func() { panic("no session id") }}
+	}}
+	e := newCEnv(t, fc, nil)
+	req, _ := http.NewRequest("POST", e.ts.URL+"/api/infra/hosts/alpha/console/run", strings.NewReader(`{"action":"unit.status","args":{"unit":"nginx.service"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range fresh {
+		req.Header.Set(k, v)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	fin := e.waitFinished(t, "console_started,console_finished")[1]
+	if fin.Outcome != "internal" {
+		t.Errorf("%+v", fin)
+	}
+	fc.session = nil
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if code, _, _ := e.run(t, "alpha", runOK, fresh); code == 200 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the machine stayed taken")
+		}
+	}
 }

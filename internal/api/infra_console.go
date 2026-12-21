@@ -68,6 +68,8 @@ type ConsoleOptions struct {
 	HostsCache time.Duration
 	// WaitEvery is how often a quiet stream gets a wait event (0 = 15 seconds).
 	WaitEvery time.Duration
+
+	state *consoleState // set by api.New; Shutdown works on it
 }
 
 const (
@@ -85,6 +87,51 @@ type consoleState struct {
 	hosts []string
 	herr  error
 	hat   time.Time
+
+	// the runs in flight (consoleStream): wg counts them, runs lists them for Shutdown
+	wg   sync.WaitGroup
+	rmu  sync.Mutex
+	runs map[*consoleRun]struct{}
+}
+
+// consoleRun is what Shutdown can do to a run that is going on.
+type consoleRun struct {
+	leave   func()           // the browser is gone: a cancellable action is cancelled, the rest goes on
+	abandon func(why string) // records the end of the run as lost, ends the session
+	done    chan struct{}    // closed when the run's goroutine is over
+}
+
+// Shutdown is for the moment the server stops: call it after http.Server.Shutdown and before the audit log is closed. Actions
+// that can be cancelled are cancelled; the others are waited for until ctx is done. A run that is still going then gets its
+// console_finished line (outcome lost, reason rackbook_stopped) and its session is ended, so that every console_started has its
+// console_finished. It returns once that is done.
+func (c *ConsoleOptions) Shutdown(ctx context.Context) {
+	if c == nil || c.state == nil {
+		return
+	}
+	st := c.state
+	st.rmu.Lock()
+	rs := make([]*consoleRun, 0, len(st.runs))
+	for r := range st.runs {
+		r.leave()
+		rs = append(rs, r)
+	}
+	st.rmu.Unlock()
+	for _, r := range rs {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+		}
+	}
+	for _, r := range rs {
+		select {
+		case <-r.done:
+		default:
+			if ctx.Err() != nil {
+				r.abandon("rackbook_stopped")
+			}
+		}
+	}
 }
 
 func (s *server) infraConsoleRoutes(mux *routeMux) {
@@ -115,7 +162,7 @@ func (s *server) consoleHostKnown(w http.ResponseWriter, host string) bool {
 
 // consoleListening is the list of machines that have an agent waiting, kept for a few seconds across requests. The hub is asked
 // with a context of its own, with its own time limit: one visitor who closes the page must not leave the others an error that
-// was never the hub's. An answer that is only a cancellation is not kept.
+// was never the hub's.
 func (s *server) consoleListening() ([]string, error) {
 	c := s.o.Infra.Console
 	ttl := c.HostsCache
@@ -131,9 +178,6 @@ func (s *server) consoleListening() ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	hosts, err := c.Client.Hosts(ctx)
-	if errors.Is(err, context.Canceled) {
-		return nil, err
-	}
 	st.hosts, st.herr, st.hat = hosts, err, time.Now()
 	return st.hosts, st.herr
 }
@@ -414,17 +458,69 @@ func refusalReason(msg string) string {
 	return "other"
 }
 
-// consoleOutputQueue is how many output events wait for a browser that is slower than the machine.
-const consoleOutputQueue = 256
+// consoleOutputQueue is how many output events wait for a browser that is slower than the machine, and consoleOutputBytes how
+// many bytes of them: whichever is reached first, the rest is dropped.
+const (
+	consoleOutputQueue = 256
+	consoleOutputBytes = 4 << 20
+)
+
+// consoleQueued is an output event in the queue and its size.
+type consoleQueued struct {
+	ev any
+	n  int
+}
+
+// consoleSafely runs f so that a panic in it is logged and goes no further: what must always follow (the release of the machine,
+// the end of the session) is not skipped, and the process does not stop for it.
+func (s *server) consoleSafely(what, host, action, ref string, f func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			s.log.Error("console: "+what+" failed", "host", host, "action", action, "ref", ref, "panic", v, "stack", string(debug.Stack()))
+		}
+	}()
+	f()
+}
 
 // consoleStream runs the action and sends what happens to the browser as server-sent events. The run does not belong to the
 // request: when the browser goes away a cancellable action is cancelled and the rest, to the machine's answer, the audit line
 // and the end of the session, goes on without it. Nothing the session does ever waits for the browser: output that the browser
-// is too slow to take is dropped (the done event then says truncated), and the closing event is kept apart from the output,
-// so that it is always delivered to a browser that is still there.
+// is too slow to take is dropped (the closing event then says truncated), and the closing event is kept apart from the output,
+// so that it is always delivered to a browser that is still there. The run is counted in consoleState so that Shutdown can wait
+// for it.
 func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess ConsoleSession, who *auth.Identity, host, action string, args json.RawMessage, act infraconsole.Action, ref string, release func()) {
-	events := make(chan any, consoleOutputQueue) // output only; closed when the session is over
-	var final any                                // the closing event: set before events is closed, read after
+	launched := false
+	var finishOnce, endOnce sync.Once
+	base := audit.Event{Event: "console_finished", Area: "infra", Host: host, Action: action}
+	base.By(who)
+	base.Detail = []string{"ref:" + ref}
+	// finish writes the one console_finished line of the session; the first caller wins (the run, or Shutdown giving it up).
+	finish := func(e audit.Event) {
+		finishOnce.Do(func() {
+			s.consoleSafely("the audit line of the end", host, action, ref, func() {
+				if s.o.Audit != nil {
+					s.o.Audit.Record(e)
+				}
+			})
+		})
+	}
+	endSession := func() {
+		endOnce.Do(func() { s.consoleSafely("ending the session", host, action, ref, func() { sess.End("done") }) })
+	}
+	defer func() {
+		if !launched { // something failed between taking the machine and starting the run: nothing else will let them go
+			e := base
+			e.Outcome = "internal"
+			finish(e)
+			endSession()
+			release()
+		}
+	}()
+	hub := sess.HubSession()
+
+	events := make(chan consoleQueued, consoleOutputQueue) // output only; closed when the session is over
+	var queuedBytes atomic.Int64
+	var final any // the closing event: set before events is closed, read after
 	stopped := make(chan struct{})
 	var stopOnce sync.Once
 	gone := func() { stopOnce.Do(func() { close(stopped) }) }
@@ -435,11 +531,31 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 			cancelOnce.Do(func() { go func() { _ = sess.Cancel(1) }() })
 		}
 	}
+	leave := func() {
+		gone()
+		if running.Load() {
+			cancel()
+		}
+	}
+	st := s.console
+	me := &consoleRun{leave: leave, done: make(chan struct{})}
+	me.abandon = func(why string) {
+		e := base
+		e.Detail = []string{"ref:" + ref, "session:" + hub}
+		e.Outcome, e.Code, e.Reason = "lost", "shutdown", why
+		finish(e)
+		endSession()
+	}
 
 	run := func() {
-		fin := audit.Event{Event: "console_finished", Area: "infra", Host: host, Action: action}
-		fin.By(who)
-		fin.Detail = []string{"ref:" + ref, "session:" + sess.HubSession()}
+		fin := base
+		fin.Detail = []string{"ref:" + ref, "session:" + hub}
+		defer close(me.done)
+		defer func() {
+			st.rmu.Lock()
+			delete(st.runs, me)
+			st.rmu.Unlock()
+		}()
 		defer close(events)
 		defer release() // the machine is free for the next click before the browser sees the stream end
 		defer func() {
@@ -448,18 +564,14 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 				fin.Outcome, fin.Code = "internal", ""
 				final = consoleDone{Type: "done", Error: &consoleDoneError{Code: "internal", Message: "internal error"}}
 			}
-			if s.o.Audit != nil {
-				s.o.Audit.Record(fin)
-			}
-			sess.End("done")
+			finish(fin)
+			endSession()
 		}()
 
 		select {
-		case <-stopped:
-			if act.Cancellable { // the browser left before the run was sent: nobody wants the answer
-				fin.Outcome = "cancelled"
-				return
-			}
+		case <-stopped: // the browser left before the run was sent: nobody wants the answer, so nothing is sent, whatever the action
+			fin.Outcome = "cancelled"
+			return
 		default:
 		}
 		dropped := false
@@ -471,9 +583,16 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 			default:
 			}
 			if ev.Type == "output" {
+				n := int64(len(ev.Data))
+				if queuedBytes.Add(n) > consoleOutputBytes {
+					queuedBytes.Add(-n)
+					dropped = true
+					return
+				}
 				select {
-				case events <- map[string]any{"type": "output", "data": ev.Data}:
+				case events <- consoleQueued{map[string]any{"type": "output", "data": ev.Data}, int(n)}:
 				default:
+					queuedBytes.Add(-n)
 					dropped = true
 				}
 			}
@@ -499,13 +618,21 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 			final = ev
 		case errors.As(err, &ended):
 			fin.Outcome, fin.Code = "ended", ended.Reason
-			final = map[string]any{"type": "ended", "reason": ended.Reason}
+			m := map[string]any{"type": "ended", "reason": ended.Reason}
+			if dropped {
+				m["truncated"] = true
+			}
+			final = m
 		default:
 			fin.Outcome = "lost"
 			if errors.Is(err, infraconsole.ErrTimeout) {
 				fin.Code = "timeout"
 			}
-			final = map[string]any{"type": "lost"}
+			m := map[string]any{"type": "lost"}
+			if dropped {
+				m["truncated"] = true
+			}
+			final = m
 		}
 	}
 
@@ -527,17 +654,18 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 		}
 		return rc.Flush()
 	}
-	leave := func() {
-		gone()
-		if running.Load() {
-			cancel()
-		}
-	}
 	// The run starts once the browser has been told it began, so that a browser that is already gone is known by then.
-	started := write(map[string]any{"type": "started", "ref": ref, "session": sess.HubSession()})
+	started := write(map[string]any{"type": "started", "ref": ref, "session": hub})
 	if started != nil || r.Context().Err() != nil {
 		gone()
 	}
+	st.rmu.Lock()
+	if st.runs == nil {
+		st.runs = map[*consoleRun]struct{}{}
+	}
+	st.runs[me] = struct{}{}
+	st.rmu.Unlock()
+	launched = true
 	go run()
 	if started != nil {
 		return
@@ -557,14 +685,15 @@ func (s *server) consoleStream(w http.ResponseWriter, r *http.Request, sess Cons
 		return true
 	}
 	// next handles what the channel gave; false ends the loop.
-	next := func(ev any, open bool) bool {
+	next := func(q consoleQueued, open bool) bool {
 		if !open {
 			if final != nil {
 				send(final)
 			}
 			return false
 		}
-		return send(ev)
+		queuedBytes.Add(-int64(q.n))
+		return send(q.ev)
 	}
 	for {
 		select {

@@ -35,8 +35,8 @@ export type ConsoleEvent =
   | { type: 'output'; data: string }
   | { type: 'wait' }
   | DoneEvent
-  | { type: 'lost' }
-  | { type: 'ended'; reason?: string }
+  | { type: 'lost'; truncated?: boolean }
+  | { type: 'ended'; reason?: string; truncated?: boolean }
 // ---- the actions ---------------------------------------------------------------------------
 
 export type ActionGroup = { id: 'service' | 'logs' | 'packages' | 'power'; actions: string[] }
