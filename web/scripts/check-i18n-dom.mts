@@ -364,6 +364,7 @@ const pages = [
   '/infra/hosts/alpha-host/edit',
   '/infra/hosts/alpha-host/secrets',
   '/infra/groups',
+  '/infra/ssh-keys',
   '/infra/certs',
   '/infra/iplists',
   '/infra/commits',

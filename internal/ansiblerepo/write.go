@@ -84,6 +84,9 @@ type Edit struct {
 	Files         []FileEdit
 	// ConfirmSecretScan lets findings that may be false positives through.
 	ConfirmSecretScan bool
+	// sshAdmin lets the edit write inventory/group_vars/all.yml. Only SSHAdminEdit sets it: the file is
+	// otherwise not editable (it holds connection and templating variables the checks for edited files refuse).
+	sshAdmin bool
 }
 
 // Outcome is what an edit did or would do.
@@ -410,6 +413,11 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 }
 
 func exemptFromRewrite(i Issue) bool {
+	// all.yml is written only by the SSH keys editor, which changes the two infra_ssh_admin_* variables: a secret
+	// finding anywhere else in the file is content the edit did not touch, so it stays what the repository already had
+	if i.File == allVarsFile && i.Code == "secret.found" && !strings.HasPrefix(i.Path, "infra_ssh_") {
+		return true
+	}
 	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group" ||
 		i.Code == "inventory.bad_host_name" || i.Code == "inventory.bad_group_name" || i.Code == "inventory.host_name_clash")
 }
@@ -440,7 +448,7 @@ func (r *Repo) planEdit(ctx context.Context, e Edit) (*plan, error) {
 	var diffs []FileDiff
 	cur := dirTree{r}
 	for _, f := range e.Files {
-		if !editable(f.Path) && !isSecretsPath(f.Path) {
+		if !editable(f.Path) && !isSecretsPath(f.Path) && !(e.sshAdmin && f.Path == allVarsFile) {
 			return nil, fmt.Errorf("%s is not a file the editors may change", f.Path)
 		}
 		if err := hostVarsFileProblem(cur, f.Path); err != nil {

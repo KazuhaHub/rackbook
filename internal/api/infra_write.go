@@ -30,6 +30,7 @@ func (s *server) infraWriteRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/infra/groups", s.infraGroups)
 	mux.HandleFunc("POST /api/infra/groups", s.infraSetGroups)
 	mux.HandleFunc("POST /api/infra/commits/{hash}/revert", s.infraRevert)
+	s.infraSSHKeyRoutes(mux)
 }
 
 // writesOn: the editors are enabled and the server is not read-only.

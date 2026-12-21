@@ -198,6 +198,7 @@ function AppSidebar() {
                 {[
                   { to: '/infra', icon: <Server />, label: t.infra.tabs.hosts, active: pathname === '/infra' || pathname.startsWith('/infra/hosts/') },
                   ...(meta.user?.canInfraWrite ? [{ to: '/infra/groups', icon: <Layers />, label: t.infra.tabs.groups, active: pathname === '/infra/groups' }] : []),
+                  { to: '/infra/ssh-keys', icon: <KeyRound />, label: t.infra.tabs.sshKeys, active: pathname === '/infra/ssh-keys' },
                   { to: '/infra/certs', icon: <ShieldCheck />, label: t.infra.tabs.certs, active: pathname === '/infra/certs' },
                   { to: '/infra/iplists', icon: <List />, label: t.infra.tabs.iplists, active: pathname === '/infra/iplists' },
                   { to: '/infra/commits', icon: <FileClock />, label: t.infra.tabs.commits, active: pathname === '/infra/commits' },

@@ -858,6 +858,9 @@ sign-in). `base` is the object ID the `GET` returned for the file; a file that c
 | `POST /api/infra/hosts/{name}/features/{feature}` | `{base, enabled, settings: {name: value}, preview?, confirmSecretScan?}`: `enabled: false` removes `features.<feature>`; otherwise the settings listed (empty or omitted = default) replace those of the feature and nothing else changes. A `secret: true` setting with a non-empty value is stored in the host's SOPS file under `feature_<feature>_<setting>` in the same commit (empty or omitted = keep it; `secretsBase` optionally names the object ID of the SOPS file as the editor saw it); `422 invalid` `feature.secret_unavailable` without `--sops-age-key-file`, `feature.bad_value` for a value its definition refuses. `base` is the one of the host's `vars` |
 | `GET /api/infra/groups` | `{base, membership: {groups, hosts, direct: {host: [group]}}}`: who `inventory/hosts.yml` lists directly in each group of `all.children` |
 | `POST /api/infra/groups` | `{base, changes: [{host, group, member}], preview?}` |
+| `GET /api/infra/ssh-keys` | Readable by infra auditors too (public keys are not secret). `{base, configured, keys: [{name, key, options?, from?, type, fingerprint, comment?}], hosts: [name], managed: [name], problems: [issue]}` for `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`. `base` is the object ID of that file (`""` = it does not exist yet); `configured` is true when either variable is set; `fingerprint` is `SHA256:...` as `ssh-keygen -l` prints it; `managed` are the hosts the list may name; `problems` are what the checks find in the list now |
+| `POST /api/infra/ssh-keys/inspect` | `{key}` (a pasted public key line, administrators only, no fresh sign-in needed, changes nothing): `{key, type, fingerprint, comment?}` with the line normalised to single spaces; `422 invalid` `{issues: [{code: ssh.key_format\|ssh.key_rsa\|ssh.key_decode, ...}]}` when the role would not take it |
+| `POST /api/infra/ssh-keys` | `{base, keys: [{name, key, options?, from?}], hosts: [name], preview?, confirmSecretScan?}`: replaces `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` and nothing else in `inventory/group_vars/all.yml` (the only call that can write that file); an unknown field is `400 bad_request`. The commit subject names what changed (`infra(group_vars/all): ssh admin keys +a -b; hosts +h`). Answer as for the other editors |
 | `POST /api/infra/commits/{hash}/revert` | `{preview?}`: commits the files that commit touched back to how they were before it |
 
 Errors of a write: `409 conflict` `{reason: changed|later_commits, files, later, diffs}` (diffs: the
@@ -873,6 +876,14 @@ anyone else. Issues with severity `confirm` (a heuristic secret finding) are let
 `feature.secret_in_vars`, `feature.secret_unavailable`, `feature.hidden_value`, `feature.bad_value`,
 `feature.missing_required`, `secret.found`, `secrets.invalid`, `secrets.no_metadata`, `secrets.not_encrypted`,
 `secrets.recipients`, `secrets.no_rule`.
+
+SSH admin key codes (the rules of the infra repository's role `ssh_admin_keys`, `422 invalid` unless a warning; `params` carry `entry`
+(the 1-based position), `name`, `host` and so on): `ssh.empty` (the list is empty: it would lock everyone out), `ssh.list_type`,
+`ssh.entry_type`, `ssh.unknown_field`, `ssh.name`, `ssh.name_dup`, `ssh.key_format`, `ssh.key_rsa` (inspect only), `ssh.key_decode`,
+`ssh.key_dup`, `ssh.options_type`, `ssh.options_bad`, `ssh.options_dup`, `ssh.options_not_sk`, `ssh.from_format`, `ssh.from_item`,
+`ssh.hosts_type`, `ssh.hosts_dup`, `ssh.host_unmanaged` (against the group named `managed`, as the role does), `ssh.plain_scalar` (a name, key, `from` or host written unquoted as something YAML 1.1 reads as a non-string, such as `yes` or `1:2:3:4:5:6:7:8`; the editor always writes them double-quoted), `ssh.location` (`infra_ssh_*` in a `group_vars` file other than `all.yml`), and the
+warning `ssh.no_hosts` (no host is listed, so the keys are written nowhere). `infra_ssh_*` in `host_vars` or `hosts.yml` is `vars.infra_key`,
+whose message points at the SSH keys page.
 
 ### Secrets (`--sops-age-key-file`)
 

@@ -1033,11 +1033,33 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   without `--sops-age-key-file` they are refused.
 - **Groups**: a host × group table that adds or removes hosts under `all.children.<group>.hosts` in
   `inventory/hosts.yml`, again changing only those lines.
+- **SSH keys** (`/infra/ssh-keys`): the fleet's root SSH key list. It edits `infra_ssh_admin_keys` and
+  `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`, which the infra repository's role `ssh_admin_keys` writes into a
+  managed block of root's `authorized_keys` on the listed hosts. The page lists each key with its name, type, SHA256
+  fingerprint, `from` and options, adds a key from a pasted `.pub` line (the type and fingerprint are shown before anything is
+  saved), removes a key, and ticks the managed hosts the list applies to. A list that names no host is not written anywhere, and the
+  page says so. Only those two variables change: every other value of `all.yml` is kept, and so are the other lines, comments and the text of every
+  entry that did not change, when the lists are in block form (a one-line `[..]` list becomes block form). A layout the editor cannot edit that
+  way, which would need the whole file re-encoded, is refused: edit it in Git. The checks are the role's own (`roles/ssh_admin_keys/filter_plugins/ssh_admin_keys.py`, `docs/ssh-admin-keys.md`
+  section 1), run on the whole tree before the commit: the list is never empty (an empty list would lock everyone out), names are
+  `[a-z0-9][a-z0-9-]{0,63}` and unique, a key is one `type base64 [comment]` line of type `ssh-ed25519`,
+  `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256` or `sk-ecdsa-sha2-nistp256@openssh.com` that decodes (no RSA, no options in the
+  line), no key twice, `options` only `no-touch-required` and `verify-required` and only on `sk-` keys, `from` only IP addresses and
+  CIDRs with no host bits set, and every host is a managed host and listed once. The commit subject names what changed
+  (`infra(group_vars/all): ssh admin keys +alice-laptop -old-key; hosts +beta`), never a key. `all.yml` can be written only
+  by this editor, and `infra_ssh_*` stays refused in `host_vars`, `hosts.yml` and every other `group_vars` file (`vars.infra_key`,
+  `ssh.location`), because the role reads them only from `all.yml`. Names, hosts and `from` are written double-quoted (an unquoted `yes` or `1:2:3:4:5:6:7:8` would not be text for Ansible, and one already in the
+  file is refused, `ssh.plain_scalar`); a comment in a pasted key line is dropped, since the role writes the entry's name as the comment. Host
+  names are checked against the group named `managed`, as the role does. Only the secret findings under `infra_ssh_*` count as this edit's own: other
+  findings already in `all.yml` stay warnings, so a save needs no secret-scan confirmation for them. Infra auditors see the list read-only.
+  A commit of this editor is not offered a *Revert* button. Removing
+  a host from the list removes the managed block on it at the agent's next run: keep another way in.
 - **History**: each commit that only touched files these editors own gets a *Revert* button, which
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
 
-Only `inventory/hosts.yml`, `inventory/host_vars/*.yml` and (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` can be written. `group_vars` are shown but never
+Only `inventory/hosts.yml`, `inventory/host_vars/*.yml`, (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` and, through the SSH keys editor
+alone, the two `infra_ssh_admin_*` variables of `inventory/group_vars/all.yml` can be written. `group_vars` are otherwise shown but never
 edited here: they legitimately hold templating and connection variables (`ansible_connection`), which the
 rules below refuse in a file Rackbook writes.
 
@@ -1132,7 +1154,7 @@ console in the current language and nothing is committed):
 - **host_vars are evaluated by Ansible as root on every machine, so**: no key or string value at any depth
   (block scalars included) contains `{{`, `{%` or `{#`, and no top-level key starts with `ansible_`
   (connection, privilege and interpreter variables), no top-level key starts with `infra_agent_`, `infra_console`,
-  `infra_hub_` or `infra_ssh_` (the agent, the remote console, the hub and the admin SSH keys are set by a PR in `group_vars`; only `infra_hub_release`, which pins a release, may
+  `infra_hub_` or `infra_ssh_` (the agent, the remote console and the hub are set by a PR in `group_vars`, the admin SSH keys on the SSH keys page; only `infra_hub_release`, which pins a release, may
   be set per host; refused as `vars.infra_key`);
 - the same variable checks apply to every variable `inventory/hosts.yml` carries (`all.vars`, the `vars:` of every group at any
   depth, and every host entry that is a mapping), where what was already committed stays a warning and what an edit adds is refused,
@@ -1143,7 +1165,10 @@ console in the current language and nothing is committed):
 - each `features.<name>` entry exists in `features/` and its settings fit `feature.yml`: known keys,
   types, enum values, whole-string patterns, `min`/`max`, 512 characters at most, no control
   characters, no `{{`, `{%` or `{#`, required settings (also `required_when`), no secret settings;
-- Rackbook's secret scan on `host_vars` and `group_vars` (a heuristic finding may be confirmed by the editor).
+- `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`, when either is set, follow the role's rules
+  (`ssh.*` codes: see the API reference), and `infra_ssh_*` in any other `group_vars` file is an error (`ssh.location`);
+- Rackbook's secret scan on `host_vars` and `group_vars` (a heuristic finding may be confirmed by the editor; the `key` of an SSH admin
+  key entry that is a plain public key line is not taken for a token).
 
 What an edit writes must pass every check, whatever state the file was in. Problems the repository
 already had in files the edit does not write are shown as warnings and do not block it. Diffs and revert
@@ -2709,7 +2734,7 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 固定的那一个（签发方、客户端 ID、身份声明 `--infra-oidc-identity-claim` 和租户 `--infra-oidc-tenant` 都来自命令行，不来自台账里可被改动的 `auth.oidc`）；API 令牌、MCP、OAuth 令牌一律 `403`。`--infra-admins`（以及各自独立的 `--infra-auditors`）除了具体身份，还可以再带**最多一个** `group:<id>` 或 `app-role:<值>`：在 Entra 里改这个用户组或应用角色就能增减管理员，不必重新部署；它要求签发方、客户端和租户都已固定，只对 OIDC 浏览器会话有效（令牌、OAuth、MCPHub、本地账号永远不行），用户组或应用角色被截断时视为不匹配；仅靠它得到的权限在登录后 `--infra-claims-absolute`（默认且最长 24 小时，最短 1 小时，只在命令行设置、不读 `rackbook.yml`）失效，需重新登录。代价是：谁能改这个 Entra 用户组或应用角色的分配，谁就能让任何人成为每台主机的 root，所以应使用只有指定负责人能修改的专用用户组，或由指定 Entra 管理员分配的应用角色（详见上文 *Infra administrators by one group or app role*）。
 加上 `--infra-write` 后，管理员还能编辑 host_vars、按 `feature.yml` 生成的功能开关表单和主机分组，并在提交历史里还原某次提交：
 每次保存就是一个直接提交到主分支的提交（作者是登录的人，带 `Edited-by`、`Edited-via`、`Files` 尾注），提交前由
-Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*`、`infra_agent_*`、`infra_console*`、`infra_hub_*`（`infra_hub_release` 除外）、`infra_ssh_*` 变量（`vars.infra_key`），`inventory/hosts.yml` 里的 `vars:` 与主机条目同样检查（回退也一样），不能把主机加入 group_vars 设有 `infra_agent_*`/`infra_console*`/`infra_ssh_*` 的组，不许有锚点、别名、合并键；group_vars 不可编辑），写入需要最近
+Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*`、`infra_agent_*`、`infra_console*`、`infra_hub_*`（`infra_hub_release` 除外）、`infra_ssh_*` 变量（`vars.infra_key`），`inventory/hosts.yml` 里的 `vars:` 与主机条目同样检查（回退也一样），不能把主机加入 group_vars 设有 `infra_agent_*`/`infra_console*`/`infra_ssh_*` 的组，不许有锚点、别名、合并键；group_vars 除 `all.yml` 里的 `infra_ssh_admin_keys`/`infra_ssh_admin_hosts`（只能在“SSH 公钥”页编辑）外不可编辑），写入需要最近
 `--infra-write-max-age`（默认 12 小时）内登录过。密钥（SOPS）的编辑见 v0.7.4：加上 `--sops-age-key-file`（Rackbook 自己的 age 密钥，镜像里自带固定版本的 `sops` 与 `age`）后，每台主机多一个“密钥”页，只列键名；“查看”单独请求、不缓存、限速并写审计（不含值）；设置、删除各是一次提交；功能里 `secret: true` 的设置写入 `feature_<功能>_<设置>`。状态文件（`--hub-status-file`）超过 3 分钟
 没更新时显示“状态不可用”。详见上面的 *Infrastructure view and editors*。
 

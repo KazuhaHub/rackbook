@@ -47,6 +47,7 @@ const InfraCommits = lazy(retryImport(() => import('@/pages/InfraCommits')))
 const InfraHostEdit = lazy(retryImport(() => import('@/pages/InfraHostEdit')))
 const InfraSecrets = lazy(retryImport(() => import('@/pages/InfraSecrets')))
 const InfraGroups = lazy(retryImport(() => import('@/pages/InfraGroups')))
+const InfraSSHKeys = lazy(retryImport(() => import('@/pages/InfraSSHKeys')))
 // data types (admin)
 const Types = lazy(retryImport(() => import('@/pages/Types')))
 const TypeEditor = lazy(retryImport(() => import('@/pages/TypeEditor')))
@@ -117,6 +118,7 @@ function RefineApp() {
           <Route path="infra/hosts/:name/edit" element={<InfraHostEdit />} />
           <Route path="infra/hosts/:name/secrets" element={<InfraSecrets />} />
           <Route path="infra/groups" element={<InfraGroups />} />
+          <Route path="infra/ssh-keys" element={<InfraSSHKeys />} />
           <Route path="infra/commits" element={<InfraCommits />} />
           <Route path="types" element={<Types />} />
           <Route path="types/-/new" element={<TypeEditor mode="create" />} />
