@@ -1072,7 +1072,8 @@ identity provider: a fresh sign-in is the second factor.
 **Fresh sign-in.** Some actions on /infra will need more than a recent session: a *fresh sign-in*, which means the identity
 provider itself authenticated the person within the last 12 hours, by the `auth_time` claim of the ID token. Any sign-in counts
 when its `auth_time` says so, including one the provider renewed silently from its own session, so signing in once in the morning is
-enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=600` to the request, then reads the
+enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=600` to the request (and, when the current session is a single sign-on one whose
+identity claim is `preferred_username`, `upn` or `email`, `login_hint` with that name (not the `#EXT#` name of an Entra guest), so the provider can fill it in; it does not bind who signs in), then reads the
 `auth_time` claim of the ID token and refuses the sign-in (`not_fresh`; the session the person already had stays as it is) unless
 that time is no earlier than a minute before the attempt began. `max_age` is not 0 because Microsoft Entra likely (not confirmed
 on a tenant) ends the ID token's life at about `auth_time` plus `max_age`, which would make the token expired on arrival. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:

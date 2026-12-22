@@ -356,15 +356,116 @@ func TestFreshSignInIdentityProviderError(t *testing.T) {
 // An authorization URL whose query cannot be parsed fails the start like any other start error.
 func TestFreshAuthURLNeedsAParsableQuery(t *testing.T) {
 	t.Parallel()
-	if _, err := freshAuthURL("https://idp.example/authorize?state=%zz&x=1"); err == nil {
+	if _, err := freshAuthURL("https://idp.example/authorize?state=%zz&x=1", ""); err == nil {
 		t.Fatal("a broken query is refused")
 	}
-	got, err := freshAuthURL("https://idp.example/authorize?state=s&prompt=none&max_age=300")
+	got, err := freshAuthURL("https://idp.example/authorize?state=s&prompt=none&max_age=300", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(got)
 	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "600" || q.Get("state") != "s" {
 		t.Fatalf("%s", got)
+	}
+}
+
+// A forced sign-in tells the provider who is signing in again, so that the person does not type the name; an ordinary sign-in and
+// a browser with no valid session send no name.
+func TestFreshStartSendsTheSignInName(t *testing.T) {
+	t.Parallel()
+	hint := func(b *browser, target string) (string, bool) {
+		t.Helper()
+		r := b.get(target)
+		az, err := url.Parse(r.Loc())
+		if err != nil || r.StatusCode != 302 {
+			t.Fatalf("%s: %d %q", target, r.StatusCode, r.Loc())
+		}
+		return az.Query().Get("login_hint"), az.Query().Has("login_hint")
+	}
+	const fresh = "/auth/oidc/start?fresh=1"
+
+	e := newEnv(t, options{})
+	b := e.browser()
+	if h, sent := hint(b, fresh); sent {
+		t.Fatalf("no session: %q", h)
+	}
+	b.login("admin", "")
+	if h, _ := hint(b, fresh); h != "kazuha@kazuha.org" {
+		t.Fatalf("the session's sign-in name: %q", h)
+	}
+	if h, sent := hint(b, "/auth/oidc/start"); sent {
+		t.Fatalf("an ordinary sign-in: %q", h)
+	}
+	if h, sent := hint(b, fresh+"&login_hint=other%40example.org"); !sent || h != "kazuha@kazuha.org" {
+		t.Fatalf("the name comes from the session, not from the link: %q", h)
+	}
+	// the hint does not bind who signs in: the identity is the ID token's
+	if r := b.loginFresh("editor", ""); r.StatusCode != 303 || e.sessionOf(b).ID == "kazuha@kazuha.org" {
+		t.Fatalf("another account may sign in: %d %q", r.StatusCode, r.Loc())
+	}
+
+	// Only a session that is valid now gives a name, and only when the identity is a sign-in name. Every case starts from one that does.
+	var now int64
+	for _, c := range []struct {
+		name   string
+		oidc   string
+		change func(*session)
+		cookie func(string) string
+		want   string
+	}{
+		{name: "a valid session", want: "someone@example.org"},
+		{name: "a name with no domain", change: func(s *session) { s.ID = "alice" }, want: "alice"},
+		{name: "upn", oidc: "    identity_claim: upn\n", change: func(s *session) { s.Clm = "upn" }, want: "someone@example.org"},
+		{name: "email", oidc: "    identity_claim: email\n", change: func(s *session) { s.Clm = "email" }, want: "someone@example.org"},
+		{name: "a signature that does not verify", cookie: func(v string) string {
+			p, _, _ := strings.Cut(v, ".")
+			return p + ".AAAA"
+		}},
+		{name: "expired", change: func(s *session) { s.Issued, s.Seen = now-400*86400, now-400*86400 }},
+		{name: "another issuer", change: func(s *session) { s.Iss = "https://other.example" }},
+		{name: "another client", change: func(s *session) { s.Cli = "other" }},
+		{name: "an Entra guest", change: func(s *session) { s.ID = "someone_example.org#ext#@tenant.example" }},
+		{name: "a subject", oidc: "    identity: subject\n", change: func(s *session) { s.Clm = "sub" }},
+		{name: "a display name", oidc: "    identity_claim: name\n", change: func(s *session) { s.Clm = "name" }},
+	} {
+		ce := newEnv(t, options{oidc: c.oidc}) // one each: sign-in starts are rate limited
+		now = ce.clk.Now().Unix()
+		sess := session{ID: "someone@example.org", Method: auth.MethodOIDC, Clm: "preferred_username", Iss: ce.idp.Issuer, Cli: clientID, Issued: now, Seen: now}
+		if c.change != nil {
+			c.change(&sess)
+		}
+		v, err := ce.svc.codec.seal(sess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.cookie != nil {
+			v = c.cookie(v)
+		}
+		cb := ce.browser()
+		cb.setCookie(SessionCookie, v)
+		if h, sent := hint(cb, fresh); h != c.want || sent != (c.want != "") {
+			t.Errorf("%s: login_hint %q (sent %v), want %q", c.name, h, sent, c.want)
+		}
+	}
+
+	// a passkey session that is live gives no name, even if it named a claim: its person did not sign in at the provider
+	pe := newEnv(t, options{passkeys: true, nogit: true})
+	dev := pe.enrolled("admin")
+	pb := pe.browser()
+	if r := dev.login(pb, ""); r.StatusCode != 200 {
+		t.Fatalf("passkey login: %d %s", r.StatusCode, r.Body)
+	}
+	ps := pe.sessionOf(pb)
+	ps.Clm = "preferred_username"
+	v, err := pe.svc.codec.seal(ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb.setCookie(SessionCookie, v)
+	if st, _ := pb.meta(); st != 200 || ps.Method != auth.MethodPasskey {
+		t.Fatalf("the passkey session is live: %d %s", st, ps.Method)
+	}
+	if h, sent := hint(pb, fresh); sent {
+		t.Errorf("a passkey session: %q", h)
 	}
 }

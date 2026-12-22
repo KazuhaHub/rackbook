@@ -642,7 +642,7 @@ Public endpoints (no session):
   `/branding/logo` answers `404` (the console then shows its default mark).
 - `GET /auth/oidc/start[?return=<path>]` — redirects to the IdP and sets the
   `__Host-rackbook_login` binding cookie. `return` must be a same-origin path.
-  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=600`); the callback then needs the ID
+  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=600`, and `login_hint` with the name of the current single sign-on session when its identity claim is `preferred_username`, `upn` or `email`, except the `#EXT#` name of an Entra guest); the callback then needs the ID
   token's `auth_time` to be no earlier than a minute before the attempt began and no more than a minute in the future, else it redirects to `/auth/login?error=not_fresh` (and writes `login_refused` with reason
   `not_fresh`) and leaves the session the person had as it is. A fresh sign-in puts `auth_time` in the session (`fsh`) and its `login`
   event carries the detail `fresh`; an ordinary sign-in carries the ID token's `auth_time` the same way when it is not more than a minute in the future (the token's `iat` is not compared with it), and none without it. Its `login` event then carries the detail `auth_time:<unix seconds>` instead of `fresh`, so the audit trail shows the provider's own authentication time; it gives a fresh sign-in only while that time is less than the window (12 hours) old. A gate that needs one answers `403 fresh_signin_required`
