@@ -19,6 +19,7 @@ import { customFormats } from '../src/lib/formats.ts'
 import { getAtPath, isLongValue, pointerSegments, restoreStep, setAtPath, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
 import { isSecretName } from '../src/lib/secretName.ts'
 import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
+import { MANY_HOSTS, bulkTargets, choose, filterHosts, groupCounts, keepHosts, manyHosts, matchesHost, setTicked, shownHosts, tally, unfiltered } from '../src/lib/hostFilter.ts'
 import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, keyKind, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
@@ -842,6 +843,44 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('host vars draft', keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false), { data: { target: 'vars', text: 'a: 1' }, lost: false })
   eq('host vars draft with a secret', keepHost({ target: 'vars', base: 'b', text: 'token: x' }, specs, false), { data: null, lost: true })
   eq('host vars draft where the file is hidden', parseHost({ base: 'b', data: { target: 'vars', text: 'a: 1' } }, specs, false), null)
+}
+
+{
+  const hosts = [
+    { name: 'edge-01', groups: ['managed', 'edge'] },
+    { name: 'db-03', groups: ['managed', 'db'] },
+    { name: 'gamma-host', groups: [] },
+  ]
+  const names = (l: { name: string }[]) => l.map((h) => h.name)
+  eq('toolbar only for a long list', [manyHosts(4), manyHosts(MANY_HOSTS), manyHosts(MANY_HOSTS + 1)], [false, false, true])
+  eq('search by host name, any case', names(filterHosts(hosts, ' EDGE-0 ', [])), ['edge-01'])
+  eq('search by group name', names(filterHosts(hosts, 'managed', [])), ['edge-01', 'db-03'])
+  eq('every word must match', [matchesHost(hosts[1], 'db 03', []), matchesHost(hosts[1], 'db edge', [])], [true, false])
+  eq('any chosen group, in the order given', names(filterHosts(hosts, '', ['db', 'edge'])), ['edge-01', 'db-03'])
+  eq('search, group and status together', names(filterHosts(hosts, '0', ['managed'], (h) => h === 'db-03')), ['db-03'])
+  eq('a kept host stays in its place', names(filterHosts(hosts, '', [], (h) => h === 'gamma-host', new Set(['edge-01']))), ['edge-01', 'gamma-host'])
+  eq('group counts', groupCounts(hosts, []), [['db', 1], ['edge', 1], ['managed', 2]])
+  eq('a chosen group without hosts stays', groupCounts(hosts, ['old']).at(-1), ['old', 0])
+
+  const many = Array.from({ length: MANY_HOSTS + 1 }, (_, i) => ({ name: `h-${i}`, groups: [i < 2 ? 'db' : 'edge'] }))
+  const db = choose(unfiltered, { groups: ['db'] })
+  const short = shownHosts(many.slice(0, MANY_HOSTS), db, () => false)
+  eq('a short list is not filtered', [short.toolbar, short.active, short.shown.length], [false, false, MANY_HOSTS])
+  const all = shownHosts(many, unfiltered)
+  eq('nothing chosen', [all.toolbar, all.active, all.shown.length], [true, false, many.length])
+  eq('a chosen group narrows a long list', names(shownHosts(many, db).shown), ['h-0', 'h-1'])
+  const kept = keepHosts(db, ['h-5'])
+  eq('a changed host stays shown', names(shownHosts(many, kept).shown), ['h-0', 'h-1', 'h-5'])
+  eq('a new choice lets kept hosts go', names(shownHosts(many, choose(kept, { text: 'h-' })).shown), ['h-0', 'h-1'])
+  eq('a bulk tick takes the shown hosts only', bulkTargets(names(shownHosts(many, db).shown), ['h-1', 'h-7'], true), ['h-0'])
+  eq('a bulk untick takes the shown hosts only', bulkTargets(names(shownHosts(many, db).shown), ['h-1', 'h-7'], false), ['h-1'])
+
+  const ticked = ['a', 'b', 'gone']
+  eq('hosts a bulk tick changes', bulkTargets(['a', 'c', 'd'], ticked, true), ['c', 'd'])
+  eq('hosts a bulk untick changes', bulkTargets(['a', 'c', 'd'], ticked, false), ['a'])
+  eq('bulk tick', setTicked(ticked, ['a', 'c'], true), ['a', 'b', 'gone', 'c'])
+  eq('bulk untick leaves the hosts not named', setTicked(ticked, ['a', 'c'], false), ['b', 'gone'])
+  eq('states counted in order, none left out', tally(['failed', 'applied', 'applied'], ['applied', 'waiting', 'failed']), [['applied', 2], ['failed', 1]])
 }
 
 if (failed) process.exit(1)

@@ -31,7 +31,7 @@ function diffOf(path: string, before: string, after: string) {
   return { path, status: 'modified' as const, diff: out.join('\n') + '\n' }
 }
 
-export function createInfraMock(sshMode: string) {
+export function createInfraMock(sshMode: string, hostCount = 0) {
   const start = Date.now()
   let head = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
   const oldHead = '0123456789abcdef0123456789abcdef01234567'
@@ -44,6 +44,16 @@ export function createInfraMock(sshMode: string) {
     'alpha-host': { applied: head, result: 'ok', at: start - 299_000 },
     'beta-host': { applied: oldHead, result: 'failed', at: start - 299_000 },
   }
+  // MOCK_HOSTS: managed hosts up to that many, in several groups; most applied, some failed, behind, silent or left off the key list
+  const roles = ['edge', 'web', 'db', 'worker']
+  const extra: string[] = []
+  for (let i = 0; hosts.length < hostCount; i++) {
+    const role = roles[i % roles.length]
+    const name = `${role}-${String(Math.floor(i / roles.length) + 1).padStart(2, '0')}`
+    hosts.push({ name, groups: ['managed', role], content: `tailscale_ip: 100.64.${1 + Math.floor(i / 250)}.${1 + (i % 250)}\nfeatures: {}\n`, saved: false, secrets: [], secretsBase: sha(name) })
+    if (i % 23 !== 11) reports[name] = { applied: i % 19 === 7 ? oldHead : head, result: i % 29 === 3 ? 'failed' : 'ok', at: start - 299_000 }
+    if (i % 31 !== 5) extra.push(name)
+  }
   const fp = (s: string) => 'SHA256:' + s.padEnd(43, 'x').slice(0, 43)
   let ssh: { configured: boolean; keys: Key[]; hosts: string[] } = {
     configured: sshMode !== 'none',
@@ -51,7 +61,7 @@ export function createInfraMock(sshMode: string) {
       { name: 'alice-laptop', key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock alice@laptop', type: 'ssh-ed25519', fingerprint: fp('3q2+7wMockFingerprintAliceLaptop'), comment: 'alice@laptop' },
       { name: 'bob-yubikey', key: 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMockMock', type: 'sk-ssh-ed25519@openssh.com', fingerprint: fp('9fKq1pMockFingerprintYubikey'), options: ['verify-required'], from: '100.64.0.0/10' },
     ],
-    hosts: sshMode === 'none' || sshMode === 'hosts-empty' ? [] : ['alpha-host'],
+    hosts: sshMode === 'none' || sshMode === 'hosts-empty' ? [] : ['alpha-host', ...extra],
   }
   const commits: Commit[] = [
     { hash: head, author: 'Mock Editor', time: new Date(start - 3600_000).toISOString(), subject: 'infra(host_vars/alpha-host): enable beszel-agent', files: ['inventory/host_vars/alpha-host.yml'], revertible: true },
@@ -60,7 +70,7 @@ export function createInfraMock(sshMode: string) {
 
   const sshText = (s = ssh) => stringify({ ntp: 'pool', infra_ssh_admin_keys: s.keys.map(({ name, key, options, from }) => ({ name, key, ...(options ? { options } : {}), ...(from ? { from } : {}) })), infra_ssh_admin_hosts: s.hosts })
   const sshBase = () => (ssh.configured ? sha(sshText()) : '')
-  const groupNames = ['hub', 'managed']
+  const groupNames = ['hub', 'managed', ...(hostCount > 3 ? roles : [])]
   const inventory = (of = hosts) => stringify({ all: { children: Object.fromEntries(groupNames.map((g) => [g, { hosts: Object.fromEntries(of.filter((h) => h.groups.includes(g)).map((h) => [h.name, {}])) }])) } })
   const varsBase = (h: Host) => sha(h.content ?? '')
   const varsPath = (h: Host) => `inventory/host_vars/${h.name}.yml`
