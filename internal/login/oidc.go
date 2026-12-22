@@ -55,7 +55,7 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 	if fresh {
 		// The provider is asked to sign the person in again (prompt=login) and to say when it did (max_age makes auth_time
 		// part of the ID token, OIDC Core 3.1.2.1); the callback checks that it did.
-		authURL, err = freshAuthURL(az.URL)
+		authURL, err = freshAuthURL(az.URL, s.loginHint(r))
 		if err != nil {
 			s.log.Error("OIDC begin failed", "err", err)
 			s.loginFail(w, r, "idp_unavailable", ret)
@@ -79,8 +79,25 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 // the start of the attempt.
 const freshMaxAge = 600
 
-// freshAuthURL adds prompt=login and max_age=freshMaxAge to an authorization URL, replacing any value already there.
-func freshAuthURL(raw string) (string, error) {
+// loginHint is the sign-in name of the session r carries, for the provider to fill in when that person signs in again; empty when
+// there is none to give: no valid single sign-on session, an identity that is not a sign-in name (a subject, a display name), or the
+// UPN Entra makes for a guest (user_home.example#EXT#@tenant), which is not the name the guest types.
+// It is a convenience and decides nothing: the callback takes the identity from the ID token, whoever signs in.
+func (s *Service) loginHint(r *http.Request) string {
+	sess, err := s.readSession(r)
+	if err != nil || sess.Method != auth.MethodOIDC || strings.Contains(sess.ID, "#ext#") {
+		return ""
+	}
+	switch sess.Clm {
+	case "preferred_username", "upn", "email":
+		return sess.ID
+	}
+	return ""
+}
+
+// freshAuthURL adds prompt=login, max_age=freshMaxAge and, when hint is not empty, login_hint to an authorization URL, replacing
+// any value already there.
+func freshAuthURL(raw, hint string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", err
@@ -91,6 +108,9 @@ func freshAuthURL(raw string) (string, error) {
 	}
 	q.Set("prompt", "login")
 	q.Set("max_age", strconv.Itoa(freshMaxAge))
+	if hint != "" {
+		q.Set("login_hint", hint)
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
