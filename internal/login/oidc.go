@@ -216,7 +216,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	assertion, err := p.Complete(r.Context(), state, code, entry.state)
 	if err != nil {
-		s.log.Warn("login failed: ID token or code exchange rejected", "reason", completeReason(err), "remote", r.RemoteAddr)
+		s.log.Warn("login failed: ID token or code exchange rejected", "reason", completeReason(err), "detail", completeDetail(err), "remote", r.RemoteAddr)
 		s.loginFail(w, r, "idp_error", entry.ret)
 		return
 	}
@@ -520,4 +520,11 @@ func completeReason(err error) string {
 		return "state"
 	}
 	return "other"
+}
+
+// completeDetail names the check inside the library that rejected the ID
+// token. It is a fixed phrase chosen by the library, never token or claim
+// content, so it is safe to log. It is empty when the library gave none.
+func completeDetail(err error) string {
+	return authoidc.TokenReason(err)
 }
