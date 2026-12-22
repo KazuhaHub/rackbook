@@ -1,8 +1,10 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { ApiError, apiFetch } from './api'
 import { freshNeed, type FreshNeed } from './freshSignInLogic.ts'
+import { findsSecret } from './draftStore.ts'
+import type { HostList } from './infra'
 
 export type Issue = {
   code: string
@@ -115,45 +117,126 @@ export function problemOf(e: unknown): EditProblem {
 }
 
 export type FlowState = {
-  phase: 'idle' | 'checking' | 'review' | 'committing' | 'done'
-  /** the section that asked (a page can have several editors) */
+  phase: 'idle' | 'checking' | 'review' | 'committing'
+  /** the editor that asked; set while the review dialog is open */
   key?: string
+  /** counts the reviews, so that nothing of an earlier one is carried over */
+  seq?: number
   outcome?: Outcome
   problem?: EditProblem
 }
 
-/** The review-then-commit flow of every editor: POST with preview, show the diff and the checks, POST again to commit. */
+/** A change that was saved, with what was known of the hosts just before. */
+export type Saved = {
+  commit: string
+  issues: Issue[]
+  /** the hosts it affects; null for a revert, which does not say */
+  hosts: string[] | null
+  savedAt: number
+  headBefore?: string
+  receivedBefore: Record<string, string | undefined>
+}
+
+/** Reads the head and the last reports just before a save, to tell later which reports came after it. */
+export function useHostsBefore() {
+  const qc = useQueryClient()
+  return useCallback(async () => {
+    try {
+      const list = await qc.fetchQuery({ queryKey: ['rb', 'infra', 'hosts'], queryFn: () => apiFetch<HostList>('/infra/hosts'), staleTime: 0, retry: false })
+      return { headBefore: list.repo.head, receivedBefore: Object.fromEntries(list.hosts.map((h) => [h.name, h.report?.receivedAt])) }
+    } catch {
+      return { headBefore: undefined, receivedBefore: {} }
+    }
+  }, [qc])
+}
+
+/** The record of a save the server has just answered. */
+export const savedOf = (o: Outcome, hosts: string[] | null, before: Pick<Saved, 'headBefore' | 'receivedBefore'>): Saved => ({
+  commit: o.commit ?? '',
+  issues: o.issues,
+  hosts,
+  savedAt: Date.now(),
+  ...before,
+})
+
+export type ReviewOptions = { hosts: string[] | null; onSaved?: () => void }
+
+/**
+ * The review-then-commit flow of every editor: POST with preview, show the diff and the checks in a dialog, POST the same body again to
+ * commit. It lives on the page, not in an editor that remounts, so the result of a save stays.
+ */
 export function useEditFlow() {
   const qc = useQueryClient()
+  const hostsBefore = useHostsBefore()
   const [state, setState] = useState<FlowState>({ phase: 'idle' })
-  const [last, setLast] = useState<{ path: string; body: Record<string, unknown> } | null>(null)
+  const [saved, setSaved] = useState<Saved | null>(null)
+  /** a review found a value that is or may be a secret, and none since has passed without one */
+  const [scanAsked, setScanAsked] = useState(false)
+  const seq = useRef(0) // an answer counts only while its review is the latest and open
+  const committing = useRef(false)
+  const last = useRef<{ key: string; path: string; body: Record<string, unknown>; options: ReviewOptions } | null>(null)
 
-  const review = useCallback(async (key: string, path: string, body: Record<string, unknown>) => {
-    setLast({ path, body })
-    setState({ phase: 'checking', key })
+  const review = useCallback(async (key: string, path: string, body: Record<string, unknown>, options: ReviewOptions) => {
+    if (committing.current) return
+    const n = ++seq.current
+    last.current = { key, path, body, options }
+    setState({ phase: 'checking', key, seq: n })
     try {
       const outcome = await apiFetch<Outcome>(path, { method: 'POST', body: JSON.stringify({ ...body, preview: true }) })
-      setState({ phase: 'review', key, outcome })
+      if (n !== seq.current) return
+      // a refusal for another reason does not clear an earlier finding
+      setScanAsked((was) => findsSecret(outcome.issues) || (was && outcome.blocked))
+      setState({ phase: 'review', key, seq: n, outcome })
     } catch (e) {
-      setState({ phase: 'idle', key, problem: problemOf(e) })
+      if (n !== seq.current) return
+      const problem = problemOf(e)
+      if (problem.kind === 'invalid' && findsSecret(problem.issues)) setScanAsked(true)
+      setState({ phase: 'idle', key, seq: n, problem })
     }
   }, [])
 
+  /** Runs the last review again (after a passkey renewed the sign-in). */
+  const again = useCallback(() => {
+    const r = last.current
+    if (r) void review(r.key, r.path, r.body, r.options)
+  }, [review])
+
   const commit = useCallback(
     async (confirmSecretScan: boolean) => {
-      if (!last) return
+      const r = last.current
+      if (!r || committing.current || state.phase !== 'review' || state.seq !== seq.current) return
+      committing.current = true
+      const n = state.seq
+      setSaved(null)
       setState((s) => ({ ...s, phase: 'committing', problem: undefined }))
       try {
-        const outcome = await apiFetch<Outcome>(last.path, { method: 'POST', body: JSON.stringify({ ...last.body, preview: false, confirmSecretScan }) })
-        setState((s) => ({ phase: 'done', key: s.key, outcome }))
+        const before = await hostsBefore()
+        const outcome = await apiFetch<Outcome>(r.path, { method: 'POST', body: JSON.stringify({ ...r.body, preview: false, confirmSecretScan }) })
+        const done = savedOf(outcome, r.options.hosts, before)
+        // the editors get the new files before the form can be used again
         await qc.invalidateQueries({ queryKey: ['rb', 'infra'] })
+        setState({ phase: 'idle' })
+        setSaved(done)
+        setScanAsked(false)
+        r.options.onSaved?.()
       } catch (e) {
-        setState((s) => ({ phase: 'idle', key: s.key, problem: problemOf(e), outcome: undefined }))
+        // no outcome: what was reviewed cannot be committed again without a new review
+        const problem = problemOf(e)
+        if (problem.kind === 'invalid' && findsSecret(problem.issues)) setScanAsked(true)
+        setState({ phase: 'idle', key: r.key, seq: n, problem })
+      } finally {
+        committing.current = false
       }
     },
-    [last, qc],
+    [state.phase, state.seq, qc, hostsBefore],
   )
 
-  const reset = useCallback(() => setState({ phase: 'idle' }), [])
-  return { state, review, commit, reset }
+  const close = useCallback(() => {
+    if (committing.current) return
+    seq.current++
+    setState({ phase: 'idle' })
+  }, [])
+  const dismiss = useCallback(() => setSaved(null), [])
+  const forgetScan = useCallback(() => setScanAsked(false), [])
+  return { state, saved, scanAsked, review, again, commit, close, dismiss, forgetScan }
 }

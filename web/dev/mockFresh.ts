@@ -55,7 +55,7 @@ export function createFreshMock(flag: string | undefined) {
     if (!kind || method === 'GET') return false
     const [head, a, b, c, d] = parts
     if (head === 'infra') {
-      if (a === 'groups' && !b) return true
+      if ((a === 'groups' || a === 'ssh-keys') && !b) return true
       if (a === 'hosts' && ((c === 'vars' && !d) || (c === 'features' && !!d) || (c === 'secrets' && ['reveal', 'set', 'unset', 'reencrypt'].includes(String(d))))) return true
       return a === 'commits' && c === 'revert'
     }

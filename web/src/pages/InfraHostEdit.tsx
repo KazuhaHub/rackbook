@@ -1,7 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ArrowLeft } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -10,9 +9,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
-import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
+import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
+import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { ApiError } from '@/lib/api'
+import { keepHost, parseHost, partlyLost, type HostDraft } from '@/lib/draftStore'
 import { useInfraHost } from '@/lib/infra'
 import { useEditFlow, writeNeed, useFeatureSpecs, useHostVars, useSecrets, useWriteState, type FeatureSpec, type SettingSpec } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
@@ -77,43 +78,31 @@ function FieldInput({ spec, value, onChange, id, stored }: { spec: SettingSpec; 
   )
 }
 
-function FeatureCard({
-  spec,
-  present,
-  initial,
-  busy,
-  secrets,
-  onReview,
-}: {
-  spec: FeatureSpec
-  present: boolean
-  initial: Record<string, unknown>
-  busy: boolean
-  secrets: Secrets
-  onReview: (enabled: boolean, settings: Record<string, unknown>) => void
-}) {
-  const [enabled, setEnabled] = useState(present)
-  const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(spec.settings.map((s) => [s.name, asText(initial[s.name])])))
-  const submit = () => {
-    const out: Record<string, unknown> = {}
-    for (const s of spec.settings) {
-      const v = vals[s.name]
-      if (v === '') continue // an empty secret box keeps the stored value
-      out[s.name] = s.type === 'int' ? Number(v) : s.type === 'bool' ? v === 'true' : v
-    }
-    onReview(enabled, out)
-  }
+type Values = Record<string, string>
+type FeatureForm = { enabled: boolean; vals: Values }
+
+/** The form as the file has it: a feature's settings as text, secrets empty. */
+const formOf = (spec: FeatureSpec, present: boolean, settings: Record<string, unknown>): FeatureForm => ({
+  enabled: present,
+  vals: Object.fromEntries(spec.settings.map((s) => [s.name, asText(settings[s.name])])),
+})
+
+/** How many things of the form differ from the file; a typed secret counts. The settings of a feature left off are not saved. */
+const formChanges = (a: FeatureForm, file: FeatureForm) => (a.enabled === file.enabled ? 0 : 1) + (a.enabled ? Object.keys(a.vals).filter((k) => a.vals[k] !== (file.vals[k] ?? '')).length : 0)
+
+function FeatureCard({ spec, form, disabled, secrets, onChange }: { spec: FeatureSpec; form: FeatureForm; disabled: boolean; secrets: Secrets; onChange: (f: FeatureForm) => void }) {
   return (
-    <div className="rounded-xl border bg-card p-4 shadow-xs">
+    <fieldset disabled={disabled} className="min-w-0 rounded-xl border bg-card p-4 shadow-xs disabled:opacity-60">
+      <legend className="sr-only">{spec.name}</legend>
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-mono text-sm font-medium">{spec.name}</span>
         {spec.description && <span className="text-xs text-muted-foreground">{spec.description}</span>}
       </div>
       <div className="mt-3 flex items-center gap-2">
-        <Checkbox id={`on-${spec.name}`} checked={enabled} onCheckedChange={(v) => setEnabled(!!v)} />
+        <Checkbox id={`on-${spec.name}`} checked={form.enabled} disabled={disabled} onCheckedChange={(v) => onChange({ ...form, enabled: !!v })} />
         <Label htmlFor={`on-${spec.name}`}>{t.infra.edit.features.on}</Label>
       </div>
-      {enabled && (
+      {form.enabled && (
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           {spec.settings.map((s) => (
             <div key={s.name} className="space-y-1">
@@ -125,25 +114,35 @@ function FeatureCard({
                 spec={s}
                 id={`${spec.name}-${s.name}`}
                 stored={secrets.enabled ? secrets.stored.has(`feature_${spec.name}_${s.name}`) : null}
-                value={vals[s.name] ?? ''}
-                onChange={(v) => setVals((o) => ({ ...o, [s.name]: v }))} />
+                value={form.vals[s.name] ?? ''}
+                onChange={(v) => onChange({ ...form, vals: { ...form.vals, [s.name]: v } })}
+              />
               {s.description && <p className="text-xs text-muted-foreground">{s.description}</p>}
               {s.default !== undefined && s.default !== null && !s.secret && <p className="text-xs text-muted-foreground">{t.infra.edit.features.defaultIs(String(s.default))}</p>}
             </div>
           ))}
         </div>
       )}
-      <Button size="sm" className="mt-4" disabled={busy} onClick={submit}>
-        {t.infra.edit.features.save}
-      </Button>
-    </div>
+    </fieldset>
   )
+}
+
+/** The settings a feature's save sends; an empty box is left out, which keeps a stored secret. */
+function settingsOf(spec: FeatureSpec, vals: Values): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const s of spec.settings) {
+    const v = vals[s.name]
+    if (v === undefined || v === '') continue
+    out[s.name] = s.type === 'int' ? Number(v) : s.type === 'bool' ? v === 'true' : v
+  }
+  return out
 }
 
 export default function InfraHostEdit() {
   const { name = '' } = useParams()
   const { meta } = useMeta()
   const canWrite = !!meta.user?.canInfraWrite
+  const user = meta.user?.id ?? ''
   const write = useWriteState(canWrite)
   const vars = useHostVars(name, canWrite)
   const specs = useFeatureSpecs(canWrite)
@@ -151,21 +150,69 @@ export default function InfraHostEdit() {
   const secretsQ = useSecrets(name, canWrite)
   const secrets: Secrets = { enabled: !!secretsQ.data?.enabled, stored: new Set(secretsQ.data?.file?.keys.map((k) => k.name)) }
   const flow = useEditFlow()
-  const [text, setText] = useState<string | null>(null)
-  const busy = flow.state.phase === 'checking' || flow.state.phase === 'committing'
+  const features = useMemo(() => specs.data?.features ?? [], [specs.data])
+  // The forms take their values from the host and their base from the file: the host must have been read after the file, or a draft
+  // could put old values on a new base and undo someone's change without a conflict.
+  const current = !!host.data && host.dataUpdatedAt >= vars.dataUpdatedAt
+  const refetchHost = host.refetch
+  useEffect(() => {
+    if (vars.dataUpdatedAt) void refetchHost()
+  }, [vars.dataUpdatedAt, refetchHost])
+  const ready = !!vars.data && !!specs.data && current
+  const stored = useStoredDraft(user, ready)
+  const restored = useMemo(() => (stored && ready ? parseHost(stored, features, vars.data?.hidden === 0) : null), [stored, ready, features, vars.data])
+  // The one unsaved change of the page: host_vars and every feature write the same file, so only one editor holds changes at a time,
+  // and it keeps the base of the file it started from.
+  const [edited, setEdited] = useState<HostDraft | null>()
+  const [noteClosed, setNoteClosed] = useState(false)
+  const raw = edited === undefined ? restored : edited
 
-  const content = text ?? vars.data?.content ?? ''
-  const base = vars.data?.base ?? ''
+  const fileForm = (spec: FeatureSpec) => {
+    const cur = host.data?.host.features.find((x) => x.name === spec.name)
+    return formOf(spec, !!cur && cur.enabled, cur?.settings ?? {})
+  }
+  const rawSpec = raw?.target === 'feature' ? features.find((f) => f.name === raw.name) : undefined
+  const count = !raw
+    ? 0
+    : raw.target === 'vars'
+      ? Number(raw.text !== (vars.data?.content ?? ''))
+      : rawSpec
+        ? formChanges({ enabled: raw.enabled, vals: { ...fileForm(rawSpec).vals, ...raw.vals } }, fileForm(rawSpec))
+        : 1
+  const draft = count > 0 ? raw : null
+  const dirty = !!draft
+  const lockedVars = !!draft && draft.target !== 'vars'
+  const lockedFeature = (f: string) => !!draft && !(draft.target === 'feature' && draft.name === f)
+  const kept = draft ? keepHost(draft, features, flow.scanAsked) : null
+  const keep = kept ? (kept.lost ? 'lost' : 'kept') : undefined
+
+  const discard = () => {
+    setEdited(null)
+    setNoteClosed(true)
+    flow.forgetScan()
+  }
   const reload = () => {
-    flow.reset()
-    setText(null)
+    discard()
     void vars.refetch()
     void host.refetch()
   }
   const path = `/infra/hosts/${encodeURIComponent(name)}`
+  const save = () => {
+    if (!draft) return
+    const options = { hosts: [name], onSaved: discard }
+    if (draft.target === 'vars') void flow.review('vars', `${path}/vars`, { base: draft.base, content: draft.text }, options)
+    else if (rawSpec)
+      void flow.review(
+        `feature:${draft.name}`,
+        `${path}/features/${encodeURIComponent(draft.name)}`,
+        { base: draft.base, enabled: draft.enabled, settings: settingsOf(rawSpec, { ...fileForm(rawSpec).vals, ...draft.vals }) },
+        options,
+      )
+  }
   const stale = write.data && !write.data.fresh
   const notFound = vars.error instanceof ApiError && vars.error.statusCode === 404
 
+  const onRenew = () => writeStoredDraft(user, draft?.base ?? '', kept?.data ?? null)
   return (
     <InfraFrame header={false}>
       <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
@@ -178,12 +225,14 @@ export default function InfraHostEdit() {
         <Skeleton className="h-40 w-full" />
       ) : notFound ? (
         <EmptyState title={t.infra.host.notFound} />
-      ) : vars.isError ? (
+      ) : !vars.data ? (
         <LoadError error={vars.error} />
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
+          {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
+          {restored && dirty && !noteClosed && <RestoredNote partly={!!stored && partlyLost(stored)} onDismiss={() => setNoteClosed(true)} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
 
           <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
             {vars.data.hidden > 0 ? (
@@ -191,53 +240,52 @@ export default function InfraHostEdit() {
             ) : (
               <>
                 {!vars.data.exists && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.newFile}</p>}
+                {lockedVars && <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.oneAtATime}</p>}
                 <Textarea
                   aria-label={t.infra.edit.vars.label}
-                  value={content}
-                  onChange={(e) => setText(e.target.value)}
+                  value={draft?.target === 'vars' ? draft.text : vars.data.content}
+                  disabled={lockedVars}
+                  onChange={(e) => setEdited({ target: 'vars', base: draft?.target === 'vars' ? draft.base : vars.data.base, text: e.target.value })}
                   spellCheck={false}
                   className="min-h-64 font-mono text-xs leading-relaxed"
                 />
-                <Button className="mt-3" disabled={busy || content === (vars.data.content ?? '')} onClick={() => flow.review('vars', `${path}/vars`, { base, content })}>
-                  {t.infra.edit.review}
-                </Button>
-                <EditResult flow={flow.state} mine={flow.state.key === 'vars'} onCommit={flow.commit} onReload={reload} onCancel={flow.reset} />
               </>
             )}
           </Section>
 
           <Section title={t.infra.edit.features.title} hint={t.infra.edit.features.hint}>
-            {specs.isPending || host.isPending ? (
+            {specs.isPending || (!current && !host.isError) ? (
               <Skeleton className="h-24 w-full" />
-            ) : specs.isError ? (
-              <LoadError error={specs.error} />
+            ) : !specs.data || !current ? (
+              <LoadError error={specs.error ?? host.error} />
             ) : specs.data.features.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t.infra.edit.features.none}</p>
             ) : (
               <div className="space-y-4">
                 {specs.data.invalid.length > 0 && <p className="text-xs text-muted-foreground">{t.infra.edit.features.broken(specs.data.invalid.join(', '))}</p>}
-                {specs.data.features.map((f) => {
-                  const cur = host.data?.host.features.find((x) => x.name === f.name)
+                {draft && features.some((f) => lockedFeature(f.name)) && <p className="text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.oneAtATime}</p>}
+                {features.map((f) => {
+                  const file = fileForm(f)
+                  const mine = draft?.target === 'feature' && draft.name === f.name ? draft : null
                   return (
-                    <div key={f.name}>
-                      <FeatureCard
-                        key={JSON.stringify([f.name, !!cur, cur?.settings ?? null, flow.state.phase === 'done' && flow.state.key === `feature:${f.name}` ? flow.state.outcome?.commit : null])}
-                        spec={f}
-                        present={!!cur}
-                        initial={cur?.settings ?? {}}
-                        busy={busy}
-                        secrets={secrets}
-                        onReview={(enabled, settings) => flow.review(`feature:${f.name}`, `${path}/features/${encodeURIComponent(f.name)}`, { base, enabled, settings })}
-                      />
-                      <EditResult flow={flow.state} mine={flow.state.key === `feature:${f.name}`} onCommit={flow.commit} onReload={reload} onCancel={flow.reset} />
-                    </div>
+                    <FeatureCard
+                      key={f.name}
+                      spec={f}
+                      form={mine ? { enabled: mine.enabled, vals: { ...file.vals, ...mine.vals } } : file}
+                      disabled={lockedFeature(f.name)}
+                      secrets={secrets}
+                      onChange={(next) => setEdited({ target: 'feature', name: f.name, base: mine?.base ?? vars.data.base, ...next })}
+                    />
                   )
                 })}
               </div>
             )}
           </Section>
+          {dirty && <SaveBar text={t.infra.edit.bar.unsaved(count)} onDiscard={discard} onSave={save} canSave />}
+          <ReviewDialog flow={flow} title={t.infra.edit.reviewTitle} keep={keep} onReload={reload} />
         </>
       )}
+      <UnsavedGuard dirty={dirty} lost={kept?.lost} committing={flow.state.phase === 'committing'} onRenew={onRenew} />
     </InfraFrame>
   )
 }

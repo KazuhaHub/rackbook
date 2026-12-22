@@ -1024,7 +1024,7 @@ commit straight to the followed branch** (no pull request): the branch is applie
 so Rackbook checks the change itself first (below). No CI gate is assumed.
 
 - **Variables**: the raw YAML of `inventory/host_vars/<host>.yml`, with a diff to review before
-  anything is committed. A file that holds secret-looking values is never shown or edited here.
+  anything is committed (see *How an editor saves* below). A file that holds secret-looking values is never shown or edited here.
 - **Feature switches**: a form generated from `features/<name>/feature.yml` (setting types, enum
   values, patterns, ranges, defaults, `required` and `required_when`; the format is the infra
   repository's `docs/feature-spec.md`). Saving a feature rewrites only its `features.<name>` entry; the
@@ -1057,6 +1057,21 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
 - **History**: each commit that only touched files these editors own gets a *Revert* button, which
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
+
+**How an editor saves.** On the SSH keys, groups and host pages nothing is committed while you edit: a bar at the bottom counts the
+unsaved changes and offers *Discard* and *Check and save*. The diff, the checks, the secret-scan confirmation and the final commit
+button (also for a revert) open in a dialog, so the form cannot change between the review and the commit. On a host page
+`host_vars` and the feature switches write one file, so only one of them holds unsaved changes at a time. After a save the page
+says which commit it made and, for each host it affects, whether the hub has heard that it applied it (*Waiting*, *Applied*,
+*Failed*, *No report* or *Status unavailable*); hosts usually apply a change within a few minutes. A revert links to the hosts page
+instead. The secrets page shows the result next to the control used.
+
+Leaving a page with unsaved changes (also a secret value typed but not saved), or closing or reloading the tab, asks first.
+Signing in again by single sign-on or with a local account leaves the page, whether you choose to or the session has run out:
+the unsaved changes are kept in the tab's `sessionStorage` for up to 30 minutes and restored for the same person on the same
+page, with the file version they were made on, so a file changed in between is a conflict and is not overwritten. Secrets are
+never stored: not a value from the secrets page, not a secret feature setting, and not a `host_vars` text that looks secret (the
+page says so before you sign in again, and asks before it leaves). Signing out from the user menu does not keep anything.
 
 Only `inventory/hosts.yml`, `inventory/host_vars/*.yml`, (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` and, through the SSH keys editor
 alone, the two `infra_ssh_admin_*` variables of `inventory/group_vars/all.yml` can be written. `group_vars` are otherwise shown but never

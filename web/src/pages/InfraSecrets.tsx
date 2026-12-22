@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
@@ -10,11 +10,12 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
-import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
+import { ProblemView, ReauthNotice, SavedNotice } from '@/components/infra/EditReview'
+import { UnsavedGuard } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { ApiError, apiFetch } from '@/lib/api'
-import { problemOf, writeNeed, useSecrets, useWriteState, type FlowState, type Outcome, type SecretKey } from '@/lib/infraEdit'
+import { problemOf, savedOf, writeNeed, useHostsBefore, useSecrets, useWriteState, type EditProblem, type Outcome, type Saved, type SecretKey } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 /** A shown value goes away after this long, and with the page. */
@@ -35,6 +36,9 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   )
 }
 
+/** What came of the last save, delete or re-encrypt, shown next to the control used. */
+type Result = { at: 'row' | 'add' | 'reencrypt'; key: string; saved?: Saved; problem?: EditProblem }
+
 export default function InfraSecrets() {
   const { name = '' } = useParams()
   const { meta } = useMeta()
@@ -42,8 +46,11 @@ export default function InfraSecrets() {
   const qc = useQueryClient()
   const write = useWriteState(canWrite)
   const q = useSecrets(name, !!meta.user?.canInfra)
-  const [flow, setFlow] = useState<FlowState>({ phase: 'idle' })
+  const hostsBefore = useHostsBefore()
+  const [result, setResult] = useState<Result | null>(null)
   const [busy, setBusy] = useState(false)
+  // a commit has been sent and not yet answered
+  const [sending, setSending] = useState(false)
   // the value on screen: held in this component only, never in the query cache
   const [shown, setShown] = useState<{ key: string; value: string } | null>(null)
   const [revealProblem, setRevealProblem] = useState<{ key: string; message: string } | null>(null)
@@ -85,116 +92,137 @@ export default function InfraSecrets() {
     }
   }
 
-  const change = async (action: 'set' | 'unset', key: string, val: string) => {
-    if (!file) return
+  // one commit: the values go to the server and nowhere else
+  const commit = async (at: Result['at'], key: string, action: string, body: Record<string, unknown>, done?: () => void) => {
     hide()
     setBusy(true)
-    setFlow({ phase: 'committing', key })
+    setSending(true)
+    setResult(null)
     try {
-      const outcome = await apiFetch<Outcome>(`${base}/${action}`, { method: 'POST', body: JSON.stringify({ base: file.base, key, value: val }) })
-      setFlow({ phase: 'done', key, outcome })
-      setEditing(null)
-      setValue('')
-      if (action === 'set' && key === newKey) {
+      const before = await hostsBefore()
+      const o = await apiFetch<Outcome>(`${base}/${action}`, { method: 'POST', body: JSON.stringify(body) })
+      setResult({ at, key, saved: savedOf(o, [name], before) })
+      done?.()
+      await qc.invalidateQueries({ queryKey: ['rb', 'infra'] })
+    } catch (e) {
+      setResult({ at, key, problem: problemOf(e) })
+    } finally {
+      setBusy(false)
+      setSending(false)
+    }
+  }
+
+  const change = (at: 'row' | 'add', action: 'set' | 'unset', key: string, val: string) => {
+    if (!file) return
+    void commit(at, key, action, { base: file.base, key, value: val }, () => {
+      if (at === 'add') {
         setNewKey('')
         setNewValue('')
+      } else if (editing === key) {
+        // deleting another key leaves what is typed in this one
+        setEditing(null)
+        setValue('')
       }
-      await qc.invalidateQueries({ queryKey: ['rb', 'infra'] })
-    } catch (e) {
-      setFlow({ phase: 'idle', key, problem: problemOf(e) })
-    } finally {
-      setBusy(false)
-    }
+    })
   }
 
-  const reencrypt = async () => {
-    if (!file) return
+  const replace = (key: string) => {
+    if (editing === key) return
+    if (value !== '' && editing && !window.confirm(t.infra.secrets.confirmDrop(editing))) return
     hide()
-    setBusy(true)
-    setFlow({ phase: 'committing', key: 'reencrypt' })
-    try {
-      const outcome = await apiFetch<Outcome>(`${base}/reencrypt`, { method: 'POST', body: JSON.stringify({ base: file.base }) })
-      setFlow({ phase: 'done', key: 'reencrypt', outcome })
-      await qc.invalidateQueries({ queryKey: ['rb', 'infra'] })
-    } catch (e) {
-      setFlow({ phase: 'idle', key: 'reencrypt', problem: problemOf(e) })
-    } finally {
-      setBusy(false)
-    }
+    setEditing(key)
+    setValue('')
   }
+  // a value whose row is gone has no box to show it in
+  const typed = (value !== '' && !!file?.keys.some((k) => k.name === editing)) || newValue !== ''
 
   const reload = () => {
-    setFlow({ phase: 'idle' })
+    setResult(null)
     void q.refetch()
   }
-  const noop = () => {}
+
+  const outcome = (r: Result) => (
+    <div className="mt-3 max-w-xl">
+      {r.saved && <SavedNotice className="" saved={r.saved} onDismiss={() => setResult(null)} />}
+      {r.problem && <ProblemView problem={r.problem} keep="secrets" onRenewed={() => setResult(null)} onReload={reload} reloadLabel={t.infra.edit.conflict.reloadFile} />}
+    </div>
+  )
 
   const row = (k: SecretKey) => (
-    <tr key={k.name} className="border-b align-top last:border-0">
-      <td className="px-4 py-2.5 font-mono text-xs break-all">{k.name}</td>
-      <td className="px-4 py-2.5">
-        {shown?.key === k.name && (
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all whitespace-pre-wrap">{shown.value}</code>
-            <Button size="xs" variant="outline" onClick={hide}>
-              <EyeOff /> {t.infra.secrets.hide}
-            </Button>
-          </div>
-        )}
-        {revealProblem?.key === k.name && (
-          <p role="alert" className="text-xs text-destructive">
-            {revealProblem.message}
-          </p>
-        )}
-        {editing === k.name && (
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              void change('set', k.name, value)
-            }}
-          >
-            <Textarea autoComplete="off" spellCheck={false} rows={4} aria-label={t.infra.secrets.newValueFor(k.name)} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-w-md font-mono text-xs" />
-            <Button size="xs" type="submit" disabled={busy || value === ''}>
-              {t.infra.secrets.save}
-            </Button>
-            <Button size="xs" type="button" variant="outline" onClick={() => (setEditing(null), setValue(''))}>
-              {t.infra.edit.back2}
-            </Button>
-          </form>
-        )}
-      </td>
-      <td className="px-4 py-2.5 text-right whitespace-nowrap">
-        {k.editable ? (
-          <div className="flex justify-end gap-2">
-            {file?.canDecrypt && (
-              <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => void reveal(k.name)}>
-                <Eye /> {t.infra.secrets.reveal}
+    <Fragment key={k.name}>
+      <tr className="border-b align-top last:border-0">
+        <td className="px-4 py-2.5 font-mono text-xs break-all">{k.name}</td>
+        <td className="px-4 py-2.5">
+          {shown?.key === k.name && (
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all whitespace-pre-wrap">{shown.value}</code>
+              <Button size="xs" variant="outline" onClick={hide}>
+                <EyeOff /> {t.infra.secrets.hide}
               </Button>
-            )}
-            {writable && (
-              <>
-                <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => (hide(), setEditing(k.name), setValue(''))}>
-                  {t.infra.secrets.replace}
+            </div>
+          )}
+          {revealProblem?.key === k.name && (
+            <p role="alert" className="text-xs text-destructive">
+              {revealProblem.message}
+            </p>
+          )}
+          {editing === k.name && (
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                change('row', 'set', k.name, value)
+              }}
+            >
+              <Textarea autoComplete="off" spellCheck={false} rows={4} aria-label={t.infra.secrets.newValueFor(k.name)} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-w-md font-mono text-xs" />
+              <Button size="xs" type="submit" disabled={busy || value === ''}>
+                {t.infra.secrets.save}
+              </Button>
+              <Button size="xs" type="button" variant="outline" onClick={() => (setEditing(null), setValue(''))}>
+                {t.infra.secrets.cancel}
+              </Button>
+            </form>
+          )}
+        </td>
+        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+          {k.editable ? (
+            <div className="flex justify-end gap-2">
+              {file?.canDecrypt && (
+                <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => void reveal(k.name)}>
+                  <Eye /> {t.infra.secrets.reveal}
                 </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || !!stale}
-                  onClick={() => {
-                    if (window.confirm(t.infra.secrets.confirmDelete(k.name))) void change('unset', k.name, '')
-                  }}
-                >
-                  <Trash2 /> {t.infra.secrets.delete}
-                </Button>
-              </>
-            )}
-          </div>
-        ) : (
-          <span className="text-xs text-muted-foreground">{t.infra.secrets.notEditable}</span>
-        )}
-      </td>
-    </tr>
+              )}
+              {writable && (
+                <>
+                  <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => replace(k.name)}>
+                    {t.infra.secrets.replace}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={busy || !!stale}
+                    onClick={() => {
+                      if (window.confirm(t.infra.secrets.confirmDelete(k.name))) change('row', 'unset', k.name, '')
+                    }}
+                  >
+                    <Trash2 /> {t.infra.secrets.delete}
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">{t.infra.secrets.notEditable}</span>
+          )}
+        </td>
+      </tr>
+      {result?.at === 'row' && result.key === k.name && (
+        <tr className="border-b last:border-0">
+          <td colSpan={3} className="px-4 pb-3">
+            {outcome(result)}
+          </td>
+        </tr>
+      )}
+    </Fragment>
   )
 
   return (
@@ -207,14 +235,14 @@ export default function InfraSecrets() {
         <Skeleton className="h-40 w-full" />
       ) : notFound ? (
         <EmptyState title={t.infra.host.notFound} />
-      ) : q.isError ? (
+      ) : !q.data ? (
         <LoadError error={q.error} />
       ) : !q.data.enabled || !file ? (
         <EmptyState icon={<KeyRound />} title={t.infra.secrets.off} body={t.infra.secrets.offBody} />
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.secrets.note}</p>
-          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep="secrets" />}
 
           <Section title={t.infra.secrets.fileTitle} hint={file.path}>
             <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -268,6 +296,8 @@ export default function InfraSecrets() {
                 </table>
               </div>
             )}
+            {/* a deleted key has no row left to say it under */}
+            {result?.at === 'row' && !file.keys.some((k) => k.name === result.key) && outcome(result)}
           </Section>
 
           {canReencrypt && (
@@ -288,12 +318,13 @@ export default function InfraSecrets() {
                   variant={recipientsDiffer ? 'default' : 'outline'}
                   disabled={busy || !!stale}
                   onClick={() => {
-                    if (window.confirm(t.infra.secrets.confirmReencrypt)) void reencrypt()
+                    if (window.confirm(t.infra.secrets.confirmReencrypt)) void commit('reencrypt', 'reencrypt', 'reencrypt', { base: file.base })
                   }}
                 >
                   <RefreshCw /> {t.infra.secrets.reencrypt}
                 </Button>
               )}
+              {result?.at === 'reencrypt' && outcome(result)}
             </Section>
           )}
 
@@ -303,7 +334,7 @@ export default function InfraSecrets() {
                 className="grid max-w-xl gap-3"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  void change('set', newKey, newValue)
+                  change('add', 'set', newKey, newValue)
                 }}
               >
                 <div className="space-y-1">
@@ -321,11 +352,13 @@ export default function InfraSecrets() {
                   </Button>
                 </div>
               </form>
+              {result?.at === 'add' && outcome(result)}
             </Section>
           )}
-          <EditResult flow={flow} mine={flow.key !== undefined} onCommit={noop} onReload={reload} onCancel={() => setFlow({ phase: 'idle' })} />
         </>
       )}
+      {/* asked before a typed value is lost; a value is never stored */}
+      <UnsavedGuard dirty={typed} committing={sending} />
     </InfraFrame>
   )
 }

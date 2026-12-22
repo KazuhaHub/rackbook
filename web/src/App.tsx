@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router'
+import { createBrowserRouter, Route, Routes } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import { Refine } from '@refinedev/core'
 import routerProvider, { DocumentTitleHandler, UnsavedChangesNotifier } from '@refinedev/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -139,58 +140,75 @@ function titleFor(ledger: string, label: unknown, action?: string) {
   return (action === 'create' ? d.create : action === 'edit' ? d.edit : d.other)(String(label), base)
 }
 
+function RootRoutes() {
+  return (
+    <Routes>
+      {/* the login page needs no session, so it lives outside MetaProvider */}
+      <Route
+        path="/auth/login"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <Login />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="/auth/local/setup"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <LocalSetup />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="/auth/local/reauth"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <LocalReauth />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="*"
+        element={
+          <MetaProvider
+            loading={<div className="p-8"><PageFallback /></div>}
+            failed={(e, retry) => <Unreachable error={e} onRetry={retry} />}
+          >
+            <RefineApp />
+          </MetaProvider>
+        }
+      />
+    </Routes>
+  )
+}
+
+// A data router (useBlocker needs one) with one splat route around the tree of <Routes>. Made once: a language switch remounts the
+// provider, not the router. Our error boundary is around it, so a render error never reaches the router's own error page.
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: (
+      <ErrorBoundary>
+        <RootRoutes />
+      </ErrorBoundary>
+    ),
+  },
+])
+
 export default function App() {
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delay={200}>
           <LocaleBoundary>
-            <BrowserRouter>
-              <Routes>
-                {/* the login page needs no session, so it lives outside MetaProvider */}
-                <Route
-                  path="/auth/login"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <Login />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="/auth/local/setup"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <LocalSetup />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="/auth/local/reauth"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <LocalReauth />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="*"
-                  element={
-                    <MetaProvider
-                      loading={<div className="p-8"><PageFallback /></div>}
-                      failed={(e, retry) => <Unreachable error={e} onRetry={retry} />}
-                    >
-                      <RefineApp />
-                    </MetaProvider>
-                  }
-                />
-              </Routes>
-            </BrowserRouter>
+            <RouterProvider router={router} />
           </LocaleBoundary>
           <Toaster richColors position="bottom-right" />
         </TooltipProvider>

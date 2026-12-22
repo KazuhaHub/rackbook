@@ -34,6 +34,7 @@
 // ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
 // MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
+// Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
 // with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
@@ -52,6 +53,7 @@ import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
 import { createConsoleMock } from './mockConsole.ts'
+import { createInfraMock } from './mockInfra.ts'
 import { freshMock } from './mockFresh.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
@@ -215,7 +217,7 @@ export function mockApi(root: string): Plugin {
   const expiryFields: Record<string, { expiryField: string; revokedField: string }> = {
     credentials: { expiryField: 'expires', revokedField: 'revoked' },
   }
-  const infraHead = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '')
   const modules = [
     { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]
@@ -865,7 +867,6 @@ export function mockApi(root: string): Plugin {
     }
     if (head === 'infra' && method === 'POST' && user.canInfra) {
       const body = await readBody(req)
-      const preview = body.preview === true
       if (cname === 'hosts' && rest[1] === 'secrets' && rest[2] === 'reveal') return send(res, 200, { key: body.key, value: 'mock-secret-value' }), true
       if (cname === 'ssh-keys' && rest[0] === 'inspect') {
         const line = String(body.key ?? '').trim().split(/\s+/)
@@ -875,68 +876,35 @@ export function mockApi(root: string): Plugin {
         }
         return send(res, 200, { key: line.join(' '), type: line[0], fingerprint: 'SHA256:' + (line[1] + 'x'.repeat(43)).slice(-43), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }), true
       }
-      if (cname === 'ssh-keys') {
-        const keys = Array.isArray(body.keys) ? body.keys : []
-        const hostsNow = Array.isArray(body.hosts) ? body.hosts : []
-        const blocked = keys.length === 0
-        const lines = [...keys.map((k: { name: string }) => '+  - name: ' + k.name), ...hostsNow.map((h: string) => '+  - ' + h)]
-        return send(res, 200, {
-          ...(preview || blocked ? {} : { commit: infraHead }),
-          blocked,
-          diffs: [{ path: 'inventory/group_vars/all.yml', status: 'modified', diff: '--- a/inventory/group_vars/all.yml\n+++ b/inventory/group_vars/all.yml\n@@ -1,3 +1,3 @@\n ntp: pool\n-infra_ssh_admin_keys: []\n+infra_ssh_admin_keys:\n' + lines.join('\n') + '\n' }],
-          issues: blocked
-            ? [{ code: 'ssh.empty', severity: 'error', file: 'inventory/group_vars/all.yml', message: 'infra_ssh_admin_keys is empty' }]
-            : hostsNow.length === 0
-              ? [{ code: 'ssh.no_hosts', severity: 'warning', file: 'inventory/group_vars/all.yml', message: 'no host is listed' }]
-              : [],
-        }), true
-      }
-      const path = cname === 'groups' ? 'inventory/hosts.yml' : 'inventory/host_vars/alpha-host.yml'
-      return send(res, 200, {
-        ...(preview ? {} : { commit: infraHead }),
-        blocked: false,
-        diffs: [{ path, status: 'modified', diff: '--- a/' + path + '\n+++ b/' + path + '\n@@ -1,3 +1,3 @@\n tailscale_ip: 100.64.0.1\n-features: {}\n+features:\n+  beszel-agent: {}\n' }],
-        issues: [{ code: 'inventory.no_secrets', severity: 'warning', file: 'secrets/gamma-host.sops.yaml', params: { host: 'gamma-host' }, message: 'managed host gamma-host has no secrets file' }],
-      }), true
+      const r = infraMock.post([cname, ...rest], body)
+      if (!r) return false
+      return send(res, r.status, r.body), true
     }
     if (head === 'infra' && method === 'GET' && user.canInfra) {
       const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString()
       const hub = { state: 'ok', ageSeconds: 12, time: ago(12) }
-      const repo = { branch: 'main', head: infraHead, syncedAt: ago(40) }
-      const report = (applied: string, result: string, message: string) => ({
-        appliedCommit: applied, result, message, time: ago(300), receivedAt: ago(299),
-        features: [{ name: 'beszel-agent', result: 'ok' }],
-      })
-      const hosts = [
-        { name: 'alpha-host', groups: ['hub', 'managed'], hasVars: true, features: ['beszel-agent'], report: report(infraHead, 'ok', 'applied'), behind: false },
-        { name: 'beta-host', groups: ['managed'], hasVars: true, features: [], report: report('0123456789abcdef0123456789abcdef01234567', 'failed', 'feature beszel-agent failed'), behind: true },
-        { name: 'gamma-host', groups: [], hasVars: false, features: [], behind: false },
-      ]
-      if (cname === 'hosts' && rest[1] === 'vars') return send(res, 200, { path: 'inventory/host_vars/' + rest[0] + '.yml', exists: true, base: 'a'.repeat(40), hidden: 0, content: 'tailscale_ip: 100.64.0.1\nfeatures: {}\n' }), true
+      const repo = infraMock.repo()
+      if (cname === 'hosts' && rest[1] === 'vars') {
+        const v = infraMock.vars(rest[0])
+        return v ? (send(res, 200, v), true) : (send(res, 404, { error: 'not_found', message: 'no such host' }), true)
+      }
       if (cname === 'hosts' && rest[1] === 'secrets') {
         const pub = 'age1nat457r4f36vu5h6v48g4t4g39lua8md7er754fzvnxxrmhdh6mzpwl58u'
+        const stored = infraMock.secrets(rest[0])
         return send(res, 200, {
           enabled: true, canWrite: true, publicKey: pub,
           file: {
-            host: rest[0], path: 'secrets/' + rest[0] + '.sops.yaml', exists: true, base: 'c'.repeat(40),
-            keys: [{ name: 'cloudflare_dns_token', editable: true }, { name: 'feature_beszel-agent_token', editable: true }, { name: 'Legacy_Key', editable: false }],
+            host: rest[0], path: 'secrets/' + rest[0] + '.sops.yaml', exists: true, base: stored.base,
+            keys: stored.keys,
             recipients: [pub, 'age1uyhyewqasw0dgv8zalj57qd3jq3r5s5dlzd5wnvquzrazsk2k5ms3qpjck'], rule: [pub, 'age1cpazu35npqzx56ky54mwlsq2xqc8z4fl9httz6cwtk9vkuqsga6dagg0zd'], canDecrypt: true, lastModified: ago(3600),
           },
         }), true
       }
-      if (cname === 'hosts' && rest[0] === undefined) return send(res, 200, { repo, hub, hosts }), true
+      if (cname === 'hosts' && rest[0] === undefined) return send(res, 200, { repo, hub, hosts: infraMock.hosts() }), true
       if (cname === 'hosts') {
-        const h = hosts.find((x) => x.name === rest[0])
+        const h = infraMock.host(rest[0])
         if (!h) return send(res, 404, { error: 'not_found', message: 'no such host' }), true
-        return send(res, 200, {
-          repo, hub, behind: h.behind, ...(h.report ? { report: h.report } : {}),
-          host: {
-            name: h.name, groups: h.groups, hasVars: h.hasVars,
-            vars: h.hasVars ? 'tailscale_ip: 100.64.0.1\nfeatures:\n  beszel-agent:\n    mode: websocket\n    token: (hidden)\n' : undefined,
-            hidden: h.hasVars ? 1 : 0,
-            features: h.features.map((n) => ({ name: n, enabled: true })).concat([{ name: 'old-feature', enabled: false }]),
-          },
-        }), true
+        return send(res, 200, { repo, hub, ...h }), true
       }
       if (cname === 'certs') return send(res, 200, { hub, certs: [
         { name: 'alpha.example.org', owner: 'alpha-host', notAfter: ago(-86400 * 60), failing: false },
@@ -955,25 +923,9 @@ export function mockApi(root: string): Plugin {
         { name: 'docker_stats', type: 'bool', default: false },
         { name: 'token', type: 'string', secret: true },
       ] }] }), true
-      if (cname === 'ssh-keys') {
-        // MOCK_SSH_KEYS=none: the list does not exist yet; hosts-empty: keys but no host is listed (not enabled anywhere)
-        const mode = process.env.MOCK_SSH_KEYS ?? ''
-        const fp = (s: string) => 'SHA256:' + s.padEnd(43, 'x').slice(0, 43)
-        const keys = mode === 'none' ? [] : [
-          { name: 'alice-laptop', key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockMockMockMockMockMockMockMockMockMockMock alice@laptop', type: 'ssh-ed25519', fingerprint: fp('3q2+7wMockFingerprintAliceLaptop'), comment: 'alice@laptop' },
-          { name: 'bob-yubikey', key: 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMockMock', type: 'sk-ssh-ed25519@openssh.com', fingerprint: fp('9fKq1pMockFingerprintYubikey'), options: ['verify-required'], from: '100.64.0.0/10' },
-        ]
-        return send(res, 200, {
-          base: mode === 'none' ? '' : 'd'.repeat(40), configured: mode !== 'none', keys,
-          hosts: mode === 'none' || mode === 'hosts-empty' ? [] : ['alpha-host'], managed: ['alpha-host', 'beta-host'], problems: [],
-        }), true
-      }
-      if (cname === 'groups') return send(res, 200, { base: 'b'.repeat(40), membership: { groups: ['hub', 'managed'], hosts: ['alpha-host', 'beta-host'], direct: { 'alpha-host': ['hub', 'managed'], 'beta-host': ['managed'] } } }), true
-      if (cname === 'hosts' && rest[1] === 'vars') return send(res, 200, { path: 'inventory/host_vars/' + rest[0] + '.yml', exists: true, base: 'a'.repeat(40), hidden: 0, content: 'tailscale_ip: 100.64.0.1\nfeatures: {}\n' }), true
-      if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: [
-        { hash: infraHead, author: 'Mock Editor', time: ago(3600), subject: 'infra(host_vars/alpha-host): enable beszel-agent', files: ['inventory/host_vars/alpha-host.yml'], revertible: true },
-        { hash: '0123456789abcdef0123456789abcdef01234567', author: 'Mock Editor', time: ago(86400 * 2), subject: 'certs: add beta.example.org', files: ['roles/hub/files/certs.yml'], revertible: false, reason: 'not_editable' },
-      ] }), true
+      if (cname === 'ssh-keys') return send(res, 200, infraMock.ssh()), true
+      if (cname === 'groups') return send(res, 200, infraMock.groups()), true
+      if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: infraMock.commits() }), true
     }
     if (head === 'expiring' && method === 'GET') {
       const days = Number(url.searchParams.get('days') ?? 30)
