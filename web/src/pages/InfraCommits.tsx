@@ -18,9 +18,8 @@ export default function InfraCommits() {
   const canRevert = !!q.data?.canRevert && !!meta.user?.canInfraWrite
   const headers = [t.infra.commits.columns.commit, t.infra.commits.columns.subject, t.infra.commits.columns.author, t.infra.commits.columns.time, ...(canRevert ? [t.infra.commits.columns.actions] : [])]
   return (
-    <InfraFrame>
+    <InfraFrame page="commits">
       <RepoLine repo={q.data?.repo} />
-      <p className="mb-4 text-xs text-muted-foreground">{t.infra.commits.hint}</p>
       {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />

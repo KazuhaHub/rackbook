@@ -66,6 +66,9 @@ export type SSHList = { base: string; rows: SSHRow[]; hosts: string[]; was: stri
 /** The "add a key" form, not yet in the list. */
 export type SSHAdd = { line: string; name: string; from: string; options: string[] }
 
+/** A key type in short, for the list; null for one the editor does not know. */
+export const keyKind = (type: string) => (type.startsWith('sk-') ? 'sk' : type === 'ssh-ed25519' ? 'ed25519' : type.startsWith('ecdsa-') ? 'ecdsa' : null)
+
 export const emptyAdd: SSHAdd = { line: '', name: '', from: '', options: [] }
 /** The options do not count: their boxes show only for a pasted security key. */
 export const addPending = (a: SSHAdd) => !!(a.line.trim() || a.name || a.from)

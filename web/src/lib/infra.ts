@@ -17,7 +17,7 @@ export type Report = {
   features?: FeatureResult[]
 }
 
-export type InfraHost = { name: string; groups: string[]; hasVars: boolean; features: string[]; report?: Report; behind: boolean }
+export type InfraHost = { name: string; groups: string[]; hasVars: boolean; features: string[]; report?: Report; behind: boolean; commitUnknown?: boolean }
 export type HostList = { repo: RepoState; hub: Hub; hosts: InfraHost[] }
 
 export type FeatureConf = { name: string; enabled: boolean; settings?: Record<string, unknown> }

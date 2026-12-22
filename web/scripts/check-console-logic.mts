@@ -18,8 +18,8 @@ import {
 import { customFormats } from '../src/lib/formats.ts'
 import { getAtPath, isLongValue, pointerSegments, restoreStep, setAtPath, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
 import { isSecretName } from '../src/lib/secretName.ts'
-import { applyState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
-import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
+import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
+import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, keyKind, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
   backrefTitle,
@@ -748,6 +748,44 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('apply: hub stale', applyState(save, { hub: 'stale' }, host(commit, 'ok', later, false)), 'unavailable')
   eq('apply: status failed to load', applyState(save, 'error', undefined), 'unavailable')
   eq('apply: status loading', applyState(save, 'loading', undefined), 'waiting')
+}
+
+// where a host stands without a save to go by (the SSH keys page)
+{
+  const now: StatusView = { hub: 'ok', head: 'abcdef0123' }
+  const on = (result: string, behind: boolean, appliedCommit = 'abcdef0123'): HostSnapshot => ({ behind, report: { result, appliedCommit } })
+  const at = (host: HostSnapshot | undefined, status: StatusView = now, list = { head: 'abcdef0123', managed: true }) => hostState(status, host, list)
+  eq('host on main', at(on('ok', false)), 'applied')
+  eq('host unchanged on main', at(on('unchanged', false)), 'applied')
+  eq('host behind', at(on('ok', true)), 'waiting')
+  eq('host behind after a failure', at(on('failed', true, '1111111')), 'last_failed')
+  eq('host behind and unreachable', at(on('unreachable', true, '1111111')), 'waiting')
+  eq('host failed on main', at(on('failed', false)), 'failed')
+  eq('host on main, hub not reached', at(on('unreachable', false)), 'applied')
+  eq('host on main, bundle rejected', at(on('rejected', false)), 'applied')
+  eq('applied commit unknown', at({ ...on('ok', true), commitUnknown: true }), null)
+  eq('host that only verifies', at(on('verified', true, '')), null)
+  eq('nothing applied yet, not behind', at(on('ok', false, '')), 'waiting')
+  eq('host without a report', at({ behind: false }), null)
+  eq('unknown host', at(undefined), null)
+  eq('host not managed', at(on('ok', false), now, { head: 'abcdef0123', managed: false }), null)
+  eq('list of an older commit', at(on('ok', false), { ...now, head: '2222222' }), null)
+  // with the save still the head, the answer is the saved notice's
+  {
+    const mark: SaveMark = { commit: 'abcdef0123', savedAt: 1000, receivedBefore: new Date(500).toISOString() }
+    const after = (result: string, ms: number): HostSnapshot => ({ behind: true, report: { appliedCommit: '1111111', result, receivedAt: new Date(ms).toISOString() } })
+    const list = { head: 'abcdef0123', managed: true }
+    eq('failed before the save', hostState(now, after('failed', 500), list, mark), 'waiting')
+    eq('failed after the save', hostState(now, after('failed', 2000), list, mark), 'failed')
+    eq('failed after the save, not managed', hostState(now, after('failed', 2000), { ...list, managed: false }, mark), null)
+    eq('a newer head than the save', hostState({ ...now, head: '2222222' }, after('failed', 2000), { ...list, head: '2222222' }, mark), 'last_failed')
+  }
+  eq('list head unknown', hostState(now, on('ok', false), { managed: true }), null)
+  eq('stale hub', at(on('ok', false), { ...now, hub: 'stale' }), null)
+  eq('failed sync', at(on('ok', false), { ...now, repoError: 'x' }), null)
+  eq('no head', at(on('ok', false), { hub: 'ok' }), null)
+
+  eq('key kinds', ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com', 'ssh-rsa'].map(keyKind), ['ed25519', 'ecdsa', 'sk', 'sk', null])
 }
 
 // the drafts kept over a renewal of the sign-in

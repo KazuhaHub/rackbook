@@ -1035,10 +1035,14 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   `inventory/hosts.yml`, again changing only those lines.
 - **SSH keys** (`/infra/ssh-keys`): the fleet's root SSH key list. It edits `infra_ssh_admin_keys` and
   `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`, which the infra repository's role `ssh_admin_keys` writes into a
-  managed block of root's `authorized_keys` on the listed hosts. The page lists each key with its name, type, SHA256
-  fingerprint, `from` and options, adds a key from a pasted `.pub` line (the type and fingerprint are shown before anything is
-  saved), removes a key, and ticks the managed hosts the list applies to. A list that names no host is not written anywhere, and the
-  page says so. Only those two variables change: every other value of `all.yml` is kept, and so are the other lines, comments and the text of every
+  managed block of root's `authorized_keys` on the listed hosts. The page lists each key with its name, short type, `from` and
+  options (*Details* adds the SHA256 fingerprint, the full key, comment and exact type), adds a key from a pasted `.pub` line in a
+  dialog opened by *Add a key* (the type and fingerprint are shown before the key goes into the list; closing the dialog keeps what
+  was typed), removes a key, and ticks the managed hosts the list applies to. Beside a ticked host it says *Not saved* when the tick
+  differs from the saved list, else *Applied*, *Waiting*, *Failed* or, when it is not known which commit failed, *Last run failed*, from the
+  host's last report and the followed branch, or nothing when that does not tell: the hub or the repository is not current, the
+  branch has moved since the list was read, the host is not managed, or its applied commit is unknown. A list that names no host is not written anywhere, and the page says so. Only those
+  two variables change: every other value of `all.yml` is kept, and so are the other lines, comments and the text of every
   entry that did not change, when the lists are in block form (a one-line `[..]` list becomes block form). A layout the editor cannot edit that
   way, which would need the whole file re-encoded, is refused: edit it in Git. The checks are the role's own (`roles/ssh_admin_keys/filter_plugins/ssh_admin_keys.py`, `docs/ssh-admin-keys.md`
   section 1), run on the whole tree before the commit: the list is never empty (an empty list would lock everyone out), names are
@@ -1059,7 +1063,8 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
 
 **How an editor saves.** On the SSH keys, groups and host pages nothing is committed while you edit: a bar at the bottom counts the
-unsaved changes and offers *Discard* and *Check and save*. The diff, the checks, the secret-scan confirmation and the final commit
+unsaved changes and offers *Discard* and *Check and save*. The diff, the checks, the statement that the save is one commit straight
+to the branch, the secret-scan confirmation and the final commit
 button (also for a revert) open in a dialog, so the form cannot change between the review and the commit. On a host page
 `host_vars` and the feature switches write one file, so only one of them holds unsaved changes at a time. After a save the page
 says which commit it made and, for each host it affects, whether the hub has heard that it applied it (*Waiting*, *Applied*,

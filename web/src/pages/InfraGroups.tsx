@@ -37,11 +37,14 @@ function GroupsTable({ data, now, onToggle }: { data: InventoryFile; now: Set<st
                   <td className="px-4 py-2 font-mono text-xs break-all">{h}</td>
                   {m.groups.map((g) => (
                     <td key={g} className="px-3 py-2 text-center">
-                      <Checkbox
-                        aria-label={`${h} / ${g}`}
-                        checked={now.has(k(h, g))}
-                        onCheckedChange={(v) => onToggle(h, g, !!v)}
-                      />
+                      {/* the box is not inline: text-align does not move it under its heading */}
+                      <div className="flex justify-center">
+                        <Checkbox
+                          aria-label={`${h} / ${g}`}
+                          checked={now.has(k(h, g))}
+                          onCheckedChange={(v) => onToggle(h, g, !!v)}
+                        />
+                      </div>
                     </td>
                   ))}
                 </tr>
@@ -104,7 +107,7 @@ export default function InfraGroups() {
   const keep = dirty ? 'kept' : undefined
   const onRenew = () => writeStoredDraft(user, draft?.base ?? '', dirty ? { changes } : null)
   return (
-    <InfraFrame>
+    <InfraFrame page="groups">
       {!canWrite ? (
         <EmptyState title={t.infra.edit.writeOff} />
       ) : q.isPending ? (
@@ -113,8 +116,6 @@ export default function InfraGroups() {
         <LoadError error={q.error} />
       ) : (
         <>
-          <p className="mb-1 text-sm text-muted-foreground">{t.infra.edit.groups.hint}</p>
-          <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
           {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
           {restored && dirty && !noteClosed && <RestoredNote onDismiss={() => setNoteClosed(true)} />}
           {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}

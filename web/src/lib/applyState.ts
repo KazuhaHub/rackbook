@@ -14,7 +14,7 @@ export type SaveMark = {
   /** receivedAt of the report the host had just before the save */
   receivedBefore?: string
 }
-export type HostSnapshot = { behind: boolean; report?: { appliedCommit?: string; result: string; receivedAt?: string } }
+export type HostSnapshot = { behind: boolean; commitUnknown?: boolean; report?: { appliedCommit?: string; result: string; receivedAt?: string } }
 export type StatusView = { hub: string; head?: string; repoError?: string }
 
 /** The cycle results that mean something went wrong (internal/fleet/httpsapi/report.go). */
@@ -38,4 +38,25 @@ export function applyState(save: SaveMark, status: StatusView | 'loading' | 'err
   const pastSave = !!status.head && (sameCommit(status.head, save.commit) || (!!save.headBefore && status.head !== save.headBefore))
   if (!host.behind && !status.repoError && !!report.appliedCommit && after && pastSave) return 'applied'
   return 'waiting'
+}
+
+/**
+ * Where a host stands on the followed branch as it is now, for a list that was loaded at `list.head`. Right after a save that is still
+ * the head, the answer is the one of the saved notice. Without it, a failed last run of a host that is behind is "last_failed": the
+ * report does not say which commit went wrong. A hub that was not reached or a bundle that was rejected leaves the applied files in
+ * place. null when the data does not tell: the hub or the repository is not current, the list is of another commit, the host is not
+ * managed (the role skips it), there is no report, or the applied commit is unknown.
+ */
+export function hostState(status: StatusView, host: HostSnapshot | undefined, list: { head?: string; managed: boolean }, save?: SaveMark): 'applied' | 'waiting' | 'failed' | 'last_failed' | null {
+  const report = host?.report
+  if (status.hub !== 'ok' || status.repoError || !status.head || list.head !== status.head || !list.managed || !report) return null
+  if (save && sameCommit(status.head, save.commit)) {
+    const s = applyState(save, status, host)
+    return s === 'applied' || s === 'waiting' || s === 'failed' ? s : null
+  }
+  if (host.behind && host.commitUnknown) return null
+  if (!host.behind && report.appliedCommit) return report.result === 'failed' ? 'failed' : 'applied'
+  if (report.result === 'failed') return 'last_failed'
+  // a host that only verifies is not going to apply it
+  return report.result === 'verified' ? null : 'waiting'
 }

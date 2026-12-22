@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Plus } from 'lucide-react'
+import { Link } from 'react-router'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -11,8 +15,10 @@ import { IssueList, ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNoti
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { ApiError, apiFetch } from '@/lib/api'
-import { addPending, emptyAdd, keepSSH, parseSSH, partlyLost, sshChanges, type SSHAdd, type SSHList, type SSHRow as Row } from '@/lib/draftStore'
-import { useEditFlow, writeNeed, useInfraSSHKeys, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo } from '@/lib/infraEdit'
+import { hostState } from '@/lib/applyState'
+import { useInfraHosts } from '@/lib/infra'
+import { addPending, emptyAdd, keepSSH, keyKind, parseSSH, partlyLost, sshChanges, type SSHAdd, type SSHList, type SSHRow as Row } from '@/lib/draftStore'
+import { useEditFlow, writeNeed, useInfraSSHKeys, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo, type Saved } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 // The rules are the role's (docs/ssh-admin-keys.md of the infra repository); the server checks them all, these only guide typing.
@@ -30,7 +36,8 @@ const suggestName = (comment?: string) =>
 
 const sameKey = (a: string, b: string) => a.split(' ').slice(0, 2).join(' ') === b.split(' ').slice(0, 2).join(' ')
 
-function AddKey({ rows, value, onChange, onAdd }: { rows: Row[]; value: SSHAdd; onChange: (f: (a: SSHAdd) => SSHAdd) => void; onAdd: (r: Row) => void }) {
+/** The form in the dialog. What is typed lives on the page, so closing the dialog keeps it. */
+function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value: SSHAdd; onChange: (f: (a: SSHAdd) => SSHAdd) => void; onAdd: (r: Row) => void; onClose: () => void }) {
   const { name, line, from, options } = value
   // what the server says of the pasted line; an answer counts only while the text is still the one it was asked about
   const [answer, setAnswer] = useState<{ line: string; info?: SSHKeyInfo; problem?: string } | null>(null)
@@ -94,9 +101,8 @@ function AddKey({ rows, value, onChange, onAdd }: { rows: Row[]; value: SSHAdd; 
     })
   }
   return (
-    <section className="mt-6 rounded-xl border bg-card p-4 shadow-xs">
-      <h2 className="mb-3 text-base font-semibold">{t.infra.edit.ssh.addTitle}</h2>
-      <div className="grid gap-4 md:grid-cols-2">
+    <>
+      <div className="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto p-1 md:grid-cols-2">
         <div className="space-y-1.5 md:col-span-2">
           <Label htmlFor="ssh-key">{t.infra.edit.ssh.keyLabel}</Label>
           <Textarea
@@ -163,46 +169,127 @@ function AddKey({ rows, value, onChange, onAdd }: { rows: Row[]; value: SSHAdd; 
           </fieldset>
         )}
       </div>
-      <Button variant="outline" className="mt-4" disabled={!ready} onClick={add}>
-        {t.infra.edit.ssh.add}
-      </Button>
-    </section>
+      <DialogFooter className="shrink-0">
+        <Button variant="outline" onClick={onClose}>
+          {t.infra.edit.close}
+        </Button>
+        <Button disabled={!ready} onClick={add}>
+          {t.infra.edit.ssh.add}
+        </Button>
+      </DialogFooter>
+    </>
   )
 }
 
+const NotSaved = () => <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.badgeNew}</span>
+
 function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => void; canRemove: boolean; readOnly: boolean }) {
   const [show, setShow] = useState(false)
+  const kind = keyKind(r.type)
+  const details: [string, string | undefined][] = [
+    [t.infra.edit.ssh.fingerprint, r.fingerprint],
+    [t.infra.edit.ssh.type, r.type],
+    [t.infra.edit.ssh.commentIs, r.comment],
+    [t.infra.edit.ssh.options, r.options?.join(', ')],
+    [t.infra.edit.ssh.from, r.from || t.infra.edit.ssh.anyAddress],
+    [t.infra.edit.ssh.keyLabel, r.key],
+  ]
   return (
-    <tr className={`border-b align-top last:border-0 ${r.removed ? 'bg-destructive/5 text-muted-foreground line-through decoration-destructive/40' : ''}`}>
-      <td className="px-4 py-2 font-mono text-xs whitespace-nowrap">
-        {r.name}
-        {r.fresh && <span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] text-emerald-700 no-underline dark:text-emerald-400">{t.infra.edit.ssh.badgeNew}</span>}
-        {r.removed && <span className="ml-2 rounded bg-destructive/10 px-1.5 py-0.5 font-sans text-[10px] text-destructive">{t.infra.edit.ssh.badgeRemoved}</span>}
-      </td>
-      <td className="px-3 py-2 font-mono text-xs break-all">{r.type || t.infra.edit.ssh.none}</td>
-      <td className="px-3 py-2 font-mono text-xs break-all">
-        {r.fingerprint || t.infra.edit.ssh.none}
-        <div className="mt-1 font-sans">
-          <button type="button" className="text-xs text-primary underline-offset-4 hover:underline" onClick={() => setShow((v) => !v)} aria-expanded={show}>
-            {t.infra.edit.ssh.showKey}
-          </button>
+    <li className={`px-3 py-2 sm:px-4 ${r.removed ? 'bg-destructive/5' : ''}`}>
+      <div className="flex items-start gap-3">
+        <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className={`font-mono font-medium break-all ${r.removed ? 'text-muted-foreground line-through' : ''}`}>{r.name}</span>
+          <span className="text-muted-foreground">{kind === 'sk' ? t.infra.edit.ssh.securityKey : (kind ?? r.type)}</span>
+          {/* a restriction and an option stand out without opening the details */}
+          {r.from ? (
+            <span className="rounded border border-foreground/30 px-1.5 py-0.5 break-all">
+              {t.infra.edit.ssh.from}
+              {t.common.colon}
+              <span className="font-mono">{r.from}</span>
+            </span>
+          ) : (
+            <span className="text-muted-foreground">{t.infra.edit.ssh.anyAddress}</span>
+          )}
+          {r.options?.map((o) => (
+            <span key={o} className={`rounded border px-1.5 py-0.5 font-mono break-all ${o === 'no-touch-required' ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'border-foreground/30'}`}>
+              {o}
+            </span>
+          ))}
+          {r.fresh && <NotSaved />}
+          {r.removed && <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">{t.infra.edit.ssh.badgeRemoved}</span>}
         </div>
-        {show && <pre className="mt-1 max-w-md overflow-x-auto rounded border bg-muted/30 p-2 text-[11px] break-all whitespace-pre-wrap">{r.key}</pre>}
-      </td>
-      <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">{r.from ? r.from : <span className="font-sans text-muted-foreground">{t.infra.edit.ssh.anyAddress}</span>}</td>
-      <td className="px-3 py-2 font-mono text-xs">{r.options?.length ? r.options.join(', ') : t.infra.edit.ssh.none}</td>
-      <td className="px-3 py-2 text-right">
-        {readOnly ? null : r.removed ? (
-          <Button size="sm" variant="outline" onClick={onToggle}>
-            {t.infra.edit.ssh.undo}
+        <div className="flex shrink-0 flex-col-reverse items-end gap-1 sm:flex-row sm:items-center">
+          <Button size="sm" variant="ghost" aria-expanded={show} aria-label={`${t.infra.edit.ssh.details} ${r.name}`} onClick={() => setShow((v) => !v)}>
+            {t.infra.edit.ssh.details}
           </Button>
-        ) : (
-          <Button size="sm" variant="outline" disabled={!canRemove} title={canRemove ? undefined : t.infra.edit.ssh.lastKey} onClick={onToggle}>
-            {t.infra.edit.ssh.remove}
-          </Button>
-        )}
-      </td>
-    </tr>
+          {!readOnly && (
+            <Button size="sm" variant="outline" disabled={!canRemove} aria-describedby={canRemove ? undefined : LAST_KEY_ID} onClick={onToggle}>
+              {r.fresh || r.removed ? t.infra.edit.ssh.undo : t.infra.edit.ssh.remove}
+            </Button>
+          )}
+        </div>
+      </div>
+      {show && (
+        <dl className="mt-2 space-y-1.5 rounded-lg border bg-muted/30 p-2 text-xs">
+          {details.map(([label, v]) => (
+            <div key={label}>
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="font-mono break-all">{v || t.infra.edit.ssh.none}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </li>
+  )
+}
+
+/** The hosts the list is written to: each with whether its tick is saved, else how far the saved list has got there. */
+function Hosts({
+  all,
+  managed,
+  head,
+  saved,
+  ticked,
+  lastSave,
+  readOnly,
+  onTick,
+}: {
+  all: string[]
+  managed: string[]
+  /** the head the list on screen is of */
+  head?: string
+  saved: string[]
+  ticked: string[]
+  /** the save whose notice is on the page */
+  lastSave: Saved | null
+  readOnly: boolean
+  onTick: (host: string, on: boolean) => void
+}) {
+  const q = useInfraHosts(true)
+  const status = q.data && !q.isError ? { hub: q.data.hub.state, head: q.data.repo.head, repoError: q.data.repo.error } : null
+  return (
+    <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      {all.map((h) => {
+        const changed = ticked.includes(h) !== saved.includes(h)
+        const mark = lastSave ? { ...lastSave, receivedBefore: lastSave.receivedBefore[h] } : undefined
+        const state = !changed && ticked.includes(h) && status ? hostState(status, q.data?.hosts.find((x) => x.name === h), { head, managed: managed.includes(h) }, mark) : null
+        const label = state === 'last_failed' ? t.infra.edit.ssh.lastFailed : state && t.infra.edit.apply.state[state]
+        return (
+          <li key={h} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
+            <Checkbox id={`ssh-host-${h}`} checked={ticked.includes(h)} disabled={readOnly} onCheckedChange={(v) => onTick(h, !!v)} />
+            <Label htmlFor={`ssh-host-${h}`} className="min-w-0 flex-1 font-mono text-xs break-all">
+              {h}
+            </Label>
+            {changed && <NotSaved />}
+            {state && (
+              <Link to={`/infra/hosts/${encodeURIComponent(h)}`} aria-label={`${h}${t.common.colon}${label}`}>
+                <Badge variant={state === 'failed' || state === 'last_failed' ? 'destructive' : state === 'applied' ? 'secondary' : 'outline'}>{label}</Badge>
+              </Link>
+            )}
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -214,26 +301,33 @@ const listOf = (data: SSHAdminState): SSHList => ({ base: data.base, rows: data.
 /** The managed hosts first, in their order; a listed host that is no longer managed stays, so it can be unticked. */
 const ordered = (managed: string[], hosts: string[]) => [...managed.filter((h) => hosts.includes(h)), ...hosts.filter((h) => !managed.includes(h))]
 
+const ADD_ID = 'ssh-add-open'
+const LAST_KEY_ID = 'ssh-last-key'
+
 function SSHEditor({
   data,
   list,
-  add,
+  pending,
+  lastSave,
   readOnly,
   onList,
-  onAddChange,
-  onAdd,
+  onOpenAdd,
 }: {
-  data: SSHAdminState
+  data: SSHAdminState & { head?: string }
   list: SSHList
-  add: SSHAdd
+  /** the add form holds something that is not in the list */
+  pending: boolean
+  lastSave: Saved | null
   readOnly: boolean
   onList: (f: (l: SSHList) => SSHList) => void
-  onAddChange: (f: (a: SSHAdd) => SSHAdd) => void
-  onAdd: (r: Row) => void
+  onOpenAdd: (opener: HTMLElement) => void
 }) {
   const rows = list.rows
   const live = rows.filter((r) => !r.removed)
   const unticked = data.hosts.some((h) => !list.hosts.includes(h))
+  // undoing a removal is always fine; a new key can go unless it is all that is left of a list that had one
+  const canRemove = (r: Row) => r.removed || live.length > 1 || (r.fresh && rows.every((x) => x.fresh))
+  const lastKept = !readOnly && !rows.every(canRemove)
   const allHosts = [...data.managed, ...[...new Set([...data.hosts, ...list.was, ...list.hosts])].filter((h) => !data.managed.includes(h))]
   return (
     <>
@@ -248,60 +342,57 @@ function SSHEditor({
           <IssueList issues={data.problems.filter((p) => p.severity !== 'warning')} />
         </div>
       )}
-      <h2 className="mb-2 text-base font-semibold">{t.infra.edit.ssh.keysTitle}</h2>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold">{t.infra.edit.ssh.keysTitle}</h2>
+        {!readOnly && (
+          <Button id={ADD_ID} size="sm" variant="outline" onClick={(e) => onOpenAdd(e.currentTarget)}>
+            <Plus />
+            {pending ? t.infra.edit.ssh.addContinue : t.infra.edit.ssh.addTitle}
+          </Button>
+        )}
+      </div>
       {rows.length === 0 ? (
         <EmptyState title={t.infra.edit.ssh.keysNone} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                <th className="h-10 px-4 font-semibold">{t.infra.edit.ssh.name}</th>
-                <th className="h-10 px-3 font-semibold">{t.infra.edit.ssh.type}</th>
-                <th className="h-10 px-3 font-semibold">{t.infra.edit.ssh.fingerprint}</th>
-                <th className="h-10 px-3 font-semibold">{t.infra.edit.ssh.from}</th>
-                <th className="h-10 px-3 font-semibold">{t.infra.edit.ssh.options}</th>
-                <th className="h-10 px-3" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <KeyRow
-                  key={`${r.name}-${r.fingerprint}-${i}`}
-                  r={r}
-                  canRemove={live.length > 1}
-                  readOnly={readOnly}
-                  onToggle={() => onList((l) => ({ ...l, rows: r.fresh ? l.rows.filter((_, j) => j !== i) : l.rows.map((x, j) => (j === i ? { ...x, removed: !x.removed } : x)) }))}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul className="divide-y rounded-xl border bg-card shadow-xs">
+          {rows.map((r, i) => (
+            <KeyRow
+              key={`${r.name}-${r.fingerprint}-${i}`}
+              r={r}
+              canRemove={canRemove(r)}
+              readOnly={readOnly}
+              onToggle={() => {
+                // the row of a new key goes away with its button, so the focus moves first
+                if (r.fresh) document.getElementById(ADD_ID)?.focus()
+                onList((l) => ({ ...l, rows: r.fresh ? l.rows.filter((_, j) => j !== i) : l.rows.map((x, j) => (j === i ? { ...x, removed: !x.removed } : x)) }))
+              }}
+            />
+          ))}
+        </ul>
       )}
-      {!readOnly && live.length <= 1 && rows.length > 0 && <p className="mt-2 text-xs text-muted-foreground">{t.infra.edit.ssh.lastKey}</p>}
-      {!readOnly && <AddKey rows={rows} value={add} onChange={onAddChange} onAdd={onAdd} />}
+      {lastKept && (
+        <p id={LAST_KEY_ID} className="mt-2 text-xs text-muted-foreground">
+          {t.infra.edit.ssh.lastKey}
+        </p>
+      )}
+      {rows.some((r) => r.removed) && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.removedNote}</p>}
 
       <section className="mt-6">
-        <h2 className="mb-1 text-base font-semibold">{t.infra.edit.ssh.hostsTitle}</h2>
-        <p className="mb-3 text-xs text-muted-foreground">{t.infra.edit.ssh.hostsHint}</p>
+        <h2 className="mb-2 text-base font-semibold">{t.infra.edit.ssh.hostsTitle}</h2>
         {allHosts.length === 0 ? (
           <EmptyState title={t.infra.edit.ssh.hostsNone} />
         ) : (
-          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {allHosts.map((h) => (
-              <li key={h} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-                <Checkbox
-                  id={`ssh-host-${h}`}
-                  checked={list.hosts.includes(h)}
-                  disabled={readOnly}
-                  onCheckedChange={(v) => onList((l) => ({ ...l, hosts: v ? [...l.hosts, h] : l.hosts.filter((x) => x !== h) }))}
-                />
-                <Label htmlFor={`ssh-host-${h}`} className="font-mono text-xs break-all">
-                  {h}
-                </Label>
-              </li>
-            ))}
-          </ul>
+          <Hosts
+            all={allHosts}
+            managed={data.managed}
+            // a draft kept from an older list is not the one the hosts applied
+            head={list.base === data.base ? data.head : undefined}
+            lastSave={lastSave}
+            saved={data.hosts}
+            ticked={list.hosts}
+            readOnly={readOnly}
+            onTick={(h, on) => onList((l) => ({ ...l, hosts: on ? [...l.hosts, h] : l.hosts.filter((x) => x !== h) }))}
+          />
         )}
         {!readOnly && unticked && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.hostsLoseAccess}</p>}
       </section>
@@ -323,6 +414,13 @@ export default function InfraSSHKeys() {
   const [edited, setEdited] = useState<Draft>()
   const [noteClosed, setNoteClosed] = useState(false)
   const draft = edited ?? restored ?? untouched
+  const [adding, setAdding] = useState(false)
+  /** what opened the add dialog, to give the focus back to */
+  const opener = useRef<HTMLElement | null>(null)
+  const openAdd = (from: HTMLElement) => {
+    opener.current = from
+    setAdding(true)
+  }
   const update = useCallback((f: (d: Draft) => Draft) => setEdited((prev) => f(prev ?? restored ?? untouched)), [restored])
   const setAdd = useCallback((f: (a: SSHAdd) => SSHAdd) => update((d) => ({ ...d, add: f(d.add) })), [update])
 
@@ -335,6 +433,14 @@ export default function InfraSSHKeys() {
   const changes = draft.list ? sshChanges(draft.list) : 0
   const pending = addPending(draft.add)
   const dirty = canWrite && (changes > 0 || pending)
+  // when the branch has moved, read the list again; an open draft keeps the list it was made on, and no host state is shown
+  const hostsHead = useInfraHosts(!!meta.user?.canInfra).data?.repo.head
+  const listHead = data?.head
+  const loaded = !!data
+  const { refetch } = q
+  useEffect(() => {
+    if (!dirty && loaded && hostsHead && hostsHead !== listHead) void refetch()
+  }, [dirty, loaded, hostsHead, listHead, refetch])
   const kept = keepSSH(draft.list, draft.add)
   const discard = () => {
     setEdited(untouched)
@@ -365,30 +471,60 @@ export default function InfraSSHKeys() {
   const keep = dirty ? (kept.lost ? 'lost' : 'kept') : undefined
   const onRenew = () => writeStoredDraft(user, draft.list?.base ?? data?.base ?? '', dirty ? kept.data : null)
   return (
-    <InfraFrame>
+    <InfraFrame page="sshKeys">
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />
       ) : !data || !list ? (
         <LoadError error={q.error} />
       ) : (
         <>
-          <h2 className="sr-only">{t.infra.edit.ssh.title}</h2>
-          <p className="mb-1 text-sm text-muted-foreground">{t.infra.edit.ssh.hint}</p>
-          <p className="mb-4 text-xs text-muted-foreground">{canWrite ? t.infra.edit.commitNote : t.infra.edit.ssh.readOnly}</p>
+          {!canWrite && <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.ssh.readOnly}</p>}
           {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
           {restored && dirty && !noteClosed && <RestoredNote partly={!!stored && partlyLost(stored)} onDismiss={() => setNoteClosed(true)} />}
           {canWrite && write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
           <SSHEditor
             data={data}
             list={list}
-            add={draft.add}
+            pending={pending}
+            lastSave={flow.saved}
             readOnly={!canWrite}
             onList={setList}
-            onAddChange={setAdd}
-            onAdd={(r) => update((d) => ({ list: { ...(d.list ?? listOf(data)), rows: [...(d.list ?? listOf(data)).rows, r] }, add: emptyAdd }))}
+            onOpenAdd={openAdd}
           />
+          <Dialog open={adding} onOpenChange={setAdding}>
+            <DialogContent
+              showCloseButton={false}
+              // the button in the save bar goes away once nothing is left in the form
+              finalFocus={() => (opener.current?.isConnected ? opener.current : (document.getElementById(ADD_ID) ?? true))}
+              className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl"
+            >
+              <DialogHeader>
+                <DialogTitle>{t.infra.edit.ssh.addTitle}</DialogTitle>
+              </DialogHeader>
+              <AddKey
+                rows={list.rows}
+                value={draft.add}
+                onChange={setAdd}
+                onClose={() => setAdding(false)}
+                onAdd={(r) => {
+                  update((d) => ({ list: { ...(d.list ?? listOf(data)), rows: [...(d.list ?? listOf(data)).rows, r] }, add: emptyAdd }))
+                  opener.current = document.getElementById(ADD_ID)
+                  setAdding(false)
+                }}
+              />
+            </DialogContent>
+          </Dialog>
           {dirty && (
-            <SaveBar text={t.infra.edit.bar.unsaved(changes + (pending ? 1 : 0))} note={pending ? t.infra.edit.ssh.addPending : undefined} onDiscard={discard} onSave={save} canSave={changes > 0} />
+            <SaveBar text={t.infra.edit.bar.unsaved(changes + (pending ? 1 : 0))} note={
+                pending ? (
+                  <>
+                    {t.infra.edit.ssh.addPending}{' '}
+                    <Button variant="link" size="xs" className="h-auto px-0 underline" onClick={(e) => openAdd(e.currentTarget)}>
+                      {t.infra.edit.ssh.openForm}
+                    </Button>
+                  </>
+                ) : undefined
+              } onDiscard={discard} onSave={save} canSave={changes > 0} />
           )}
           <ReviewDialog
             flow={flow}
