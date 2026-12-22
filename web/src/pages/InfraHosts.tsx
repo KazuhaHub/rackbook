@@ -17,7 +17,7 @@ export default function InfraHosts() {
   const { meta } = useMeta()
   const q = useInfraHosts(!!meta.user?.canInfra)
   return (
-    <InfraFrame>
+    <InfraFrame page="hosts">
       <HubBanner hub={q.data?.hub} />
       <RepoLine repo={q.data?.repo} />
       {q.isPending ? (

@@ -56,18 +56,42 @@ export function LoadError({ error }: { error: unknown }) {
   return <EmptyState title={t.infra.loadFailed} body={errorMessage(error)} />
 }
 
-/** Header and tabs of every /infra page; the page itself only renders for infra administrators. */
-export function InfraFrame({ children, header = true }: { children: React.ReactNode; header?: boolean }) {
+export type InfraPage = 'hosts' | 'groups' | 'sshKeys' | 'certs' | 'iplists' | 'commits'
+
+/** What the page is for, at more length than its one sentence. */
+function About({ page }: { page: InfraPage }) {
+  const { meta } = useMeta()
+  // the certificates and IP lists are only what the hub reports: nothing is committed from them
+  const commits = page !== 'certs' && page !== 'iplists'
+  const access = meta.user?.canInfraWrite ? (commits ? t.infra.edit.commitNote : null) : meta.user?.infraAuditor ? t.infra.about.auditor : t.infra.about.readOnly
+  return (
+    <details className="mt-1">
+      <summary className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground">{t.infra.about.title}</summary>
+      <div className="mt-2 max-w-3xl space-y-2 text-sm text-muted-foreground">
+        {[...t.infra.pages[page].about, ...(access ? [access] : [])].map((p) => (
+          <p key={p}>{p}</p>
+        ))}
+      </div>
+    </details>
+  )
+}
+
+/**
+ * Tabs of every /infra page, and the header of a list page (a page about one host has its own heading). The page itself only renders for
+ * infra administrators and auditors.
+ */
+export function InfraFrame({ children, page }: { children: React.ReactNode; page?: InfraPage }) {
   const { meta } = useMeta()
   if (!meta.user?.canInfra && meta.user?.infraNoSecondFactor) return <EmptyState icon={<ShieldAlert />} title={t.infra.adminOnly} body={t.infra.noSecondFactorBody} />
   if (!meta.user?.canInfra) return <EmptyState icon={<ShieldAlert />} title={t.infra.adminOnly} body={t.infra.adminOnlyBody} />
   return (
     <div>
-      {header && (
+      {page && (
         <PageHeader
           icon={<Server />}
-          title={t.infra.title}
-          description={meta.user?.canInfraWrite ? t.infra.subtitleWrite : meta.user?.infraAuditor ? t.infra.subtitleAuditor : t.infra.subtitle}
+          title={t.infra.tabs[page]}
+          description={t.infra.pages[page].intro}
+          about={<About page={page} />}
           actions={meta.user?.infraAuditor && <Badge variant="outline">{t.infra.auditorBadge}</Badge>}
         />
       )}

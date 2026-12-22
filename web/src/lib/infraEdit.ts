@@ -78,8 +78,21 @@ export const useFeatureSpecs = (enabled: boolean) =>
 export const useInfraGroups = (enabled: boolean) =>
   useQuery({ queryKey: ['rb', 'infra', 'groups'], queryFn: () => apiFetch<InventoryFile>('/infra/groups'), enabled, ...quiet })
 
-export const useInfraSSHKeys = (enabled: boolean) =>
-  useQuery({ queryKey: ['rb', 'infra', 'ssh-keys'], queryFn: () => apiFetch<SSHAdminState>('/infra/ssh-keys'), enabled, ...quiet })
+/** The head of the followed branch, when it can be read. */
+const readHead = () =>
+  apiFetch<HostList>('/infra/hosts').then(
+    (l) => l.repo.head,
+    () => undefined,
+  )
+
+/** The list with the head it was read at; no head when the branch moved while reading, or it could not be read. */
+async function readSSHKeys(): Promise<SSHAdminState & { head?: string }> {
+  const before = await readHead()
+  const list = await apiFetch<SSHAdminState>('/infra/ssh-keys')
+  return { ...list, head: before && before === (await readHead()) ? before : undefined }
+}
+
+export const useInfraSSHKeys = (enabled: boolean) => useQuery({ queryKey: ['rb', 'infra', 'ssh-keys'], queryFn: readSSHKeys, enabled, ...quiet })
 
 /** The English-free text of an issue: the translation of its code, else the server's message. */
 export function issueText(i: Issue): string {

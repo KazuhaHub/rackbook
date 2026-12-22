@@ -260,6 +260,7 @@ export function ReviewDialog({
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
+        <p className="text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
         {state.phase === 'checking' && (
           <p role="status" className="text-sm text-muted-foreground">
             {t.infra.edit.checking}
@@ -289,7 +290,7 @@ export function ReviewDialog({
 }
 
 /** The bar at the bottom of an editor, only there while something is unsaved. */
-export function SaveBar({ text, note, onDiscard, onSave, canSave }: { text: string; note?: string; onDiscard: () => void; onSave: () => void; canSave: boolean }) {
+export function SaveBar({ text, note, onDiscard, onSave, canSave }: { text: string; note?: React.ReactNode; onDiscard: () => void; onSave: () => void; canSave: boolean }) {
   return (
     <div role="region" aria-label={t.infra.edit.bar.label} className="sticky bottom-0 z-20 -mx-4 mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 border-t bg-background/95 px-4 py-3 backdrop-blur sm:-mx-8 sm:px-8">
       <div role="status" className="min-w-0 flex-1 text-sm">

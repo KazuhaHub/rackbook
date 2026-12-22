@@ -21,9 +21,12 @@ export function PageHeader({
   actions,
   eyebrow,
   icon,
+  about,
 }: {
   title: ReactNode
   description?: ReactNode
+  /** more about the page, under the description (a details element) */
+  about?: ReactNode
   actions?: ReactNode
   eyebrow?: ReactNode
   icon?: ReactNode
@@ -40,6 +43,7 @@ export function PageHeader({
           {eyebrow && <div className="mb-1 text-xs text-muted-foreground">{eyebrow}</div>}
           <h1 className="text-2xl font-semibold tracking-tight break-words">{title}</h1>
           {description && <p className="mt-1.5 max-w-3xl text-sm text-muted-foreground">{description}</p>}
+          {about}
         </div>
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}

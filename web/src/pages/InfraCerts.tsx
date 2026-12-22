@@ -11,7 +11,7 @@ export default function InfraCerts() {
   const { meta } = useMeta()
   const q = useInfraCerts(!!meta.user?.canInfra)
   return (
-    <InfraFrame>
+    <InfraFrame page="certs">
       <HubBanner hub={q.data?.hub} />
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />

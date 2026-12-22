@@ -214,7 +214,7 @@ export default function InfraHostEdit() {
 
   const onRenew = () => writeStoredDraft(user, draft?.base ?? '', kept?.data ?? null)
   return (
-    <InfraFrame header={false}>
+    <InfraFrame>
       <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
         <ArrowLeft className="size-4" /> {t.infra.edit.back}
       </Link>
