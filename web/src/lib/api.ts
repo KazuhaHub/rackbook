@@ -36,6 +36,9 @@ export class ApiError extends Error {
 
 export const API_BASE = '/api'
 
+/** Lets an editor keep its unsaved changes before the page leaves to sign in again. */
+const keepUnsaved = async () => (await import('./freshSignIn')).runBeforeRenew(false)
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   let res: Response
   try {
@@ -64,11 +67,13 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, retried 
     // Not logged in (or no longer): go to the login page and come back here.
     if (!window.location.pathname.startsWith('/auth/')) {
       if (res.status === 401 && body?.error === 'login_required') {
+        await keepUnsaved()
         window.location.assign(loginUrl({ error: body.reason === 'expired' ? 'expired' : undefined }))
       } else if (res.status === 403 && body?.error === 'no_role') {
         window.location.assign(loginUrl({ error: 'no_role', returnTo: '/' }))
       } else if (res.status === 403 && body?.error === 'reauth_required' && typeof body.reauth === 'string' && (body.reauth.startsWith('/auth/local/reauth') || body.reauth.startsWith('/auth/oidc/start'))) {
         // a local account must confirm its password and second factor again, a person from single sign-on signs in at the provider again; the page comes back to this one
+        await keepUnsaved()
         window.location.assign(body.reauth)
       }
     }

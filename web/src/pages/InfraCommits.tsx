@@ -1,9 +1,9 @@
-import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
 import { InfraFrame, LoadError, RepoLine } from '@/components/infra/InfraFrame'
-import { EditResult } from '@/components/infra/EditReview'
+import { ReviewDialog, SavedNotice } from '@/components/infra/EditReview'
+import { UnsavedGuard } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { shortHash, useInfraCommits } from '@/lib/infra'
@@ -14,17 +14,17 @@ export default function InfraCommits() {
   const { meta } = useMeta()
   const q = useInfraCommits(!!meta.user?.canInfra)
   const flow = useEditFlow()
-  const [target, setTarget] = useState<string | null>(null)
+  const target = flow.state.key?.slice('revert:'.length)
   const canRevert = !!q.data?.canRevert && !!meta.user?.canInfraWrite
-  const busy = flow.state.phase === 'checking' || flow.state.phase === 'committing'
   const headers = [t.infra.commits.columns.commit, t.infra.commits.columns.subject, t.infra.commits.columns.author, t.infra.commits.columns.time, ...(canRevert ? [t.infra.commits.columns.actions] : [])]
   return (
     <InfraFrame>
       <RepoLine repo={q.data?.repo} />
       <p className="mb-4 text-xs text-muted-foreground">{t.infra.commits.hint}</p>
+      {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />
-      ) : q.isError ? (
+      ) : !q.data ? (
         <LoadError error={q.error} />
       ) : q.data.commits.length === 0 ? (
         <EmptyState title={t.infra.commits.empty} />
@@ -58,12 +58,8 @@ export default function InfraCommits() {
                         <Button
                           size="xs"
                           variant="outline"
-                          disabled={busy}
                           title={t.infra.commits.revertHint}
-                          onClick={() => {
-                            setTarget(c.hash)
-                            void flow.review(`revert:${c.hash}`, `/infra/commits/${c.hash}/revert`, {})
-                          }}
+                          onClick={() => void flow.review(`revert:${c.hash}`, `/infra/commits/${c.hash}/revert`, {}, { hosts: null })}
                         >
                           {t.infra.commits.revert}
                         </Button>
@@ -78,22 +74,14 @@ export default function InfraCommits() {
           </table>
         </div>
       )}
-      {target && (
-        <div className="mt-4">
-          <h2 className="text-sm font-semibold">{t.infra.edit.revert.title(shortHash(target))}</h2>
-          <p className="text-xs text-muted-foreground">{t.infra.edit.revert.body}</p>
-          <EditResult
-            flow={flow.state}
-            mine={flow.state.key === `revert:${target}`}
-            onCommit={flow.commit}
-            onCancel={() => {
-              flow.reset()
-              setTarget(null)
-            }}
-            commitLabel={t.infra.commits.revert}
-          />
-        </div>
-      )}
+      <ReviewDialog
+        flow={flow}
+        title={t.infra.edit.revert.title(shortHash(target))}
+        description={t.infra.edit.revert.body}
+        commitLabel={t.infra.commits.revert}
+        closeLabel={t.infra.edit.close}
+      />
+      <UnsavedGuard dirty={false} committing={flow.state.phase === 'committing'} />
     </InfraFrame>
   )
 }

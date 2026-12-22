@@ -18,6 +18,8 @@ import {
 import { customFormats } from '../src/lib/formats.ts'
 import { getAtPath, isLongValue, pointerSegments, restoreStep, setAtPath, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
 import { isSecretName } from '../src/lib/secretName.ts'
+import { applyState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
+import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
   backrefTitle,
@@ -715,6 +717,93 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('fresh return of another site', safeReturnPath('//evil.example'), '/')
   eq('fresh return of the auth pages', safeReturnPath('/auth/login'), '/')
   eq('fresh return of a page', safeReturnPath('/infra/hosts/a'), '/infra/hosts/a')
+}
+
+// where a saved infra change stands on a host
+{
+  const savedAt = Date.parse('2026-01-01T12:00:00Z')
+  const commit = 'b'.repeat(40)
+  const old = 'a'.repeat(40)
+  const save: SaveMark = { commit, savedAt, headBefore: old, receivedBefore: '2026-01-01T11:59:00Z' }
+  const ok: StatusView = { hub: 'ok', head: commit }
+  const host = (appliedCommit: string | undefined, result: string, receivedAt: string, behind: boolean): HostSnapshot => ({ behind, report: { appliedCommit, result, receivedAt } })
+  const later = '2026-01-01T12:01:00Z'
+  const earlier = '2026-01-01T11:59:00Z'
+  eq('apply: the saved commit', applyState(save, ok, host(commit, 'ok', later, false)), 'applied')
+  eq('apply: a short saved commit', applyState(save, ok, host(commit.slice(0, 7), 'ok', later, false)), 'applied')
+  eq('apply: still behind', applyState(save, ok, host(old, 'ok', later, true)), 'waiting')
+  eq('apply: not behind a head that is still old', applyState(save, { hub: 'ok', head: old }, host(old, 'ok', later, false)), 'waiting')
+  eq('apply: not behind, head past the save, report after it', applyState(save, { hub: 'ok', head: 'c'.repeat(40) }, host('c'.repeat(40), 'ok', later, false)), 'applied')
+  eq('apply: not behind, but the report is from before', applyState(save, ok, host(old, 'ok', earlier, false)), 'waiting')
+  eq('apply: not behind after a failed sync', applyState(save, { ...ok, repoError: 'x' }, host(old, 'ok', later, false)), 'waiting')
+  eq('apply: head unknown before the save', applyState({ commit, savedAt }, { hub: 'ok', head: 'c'.repeat(40) }, host(old, 'ok', later, false)), 'waiting')
+  for (const bad of ['failed', 'rejected', 'unreachable']) {
+    eq(`apply: ${bad} after the save`, applyState(save, ok, host(old, bad, later, true)), 'failed')
+    eq(`apply: an old ${bad}`, applyState(save, ok, host(old, bad, earlier, true)), 'waiting')
+  }
+  eq('apply: failed for the saved commit', applyState(save, ok, host(commit, 'failed', earlier, false)), 'failed')
+  eq('apply: the report seen before the save, with a slow browser clock', applyState({ ...save, savedAt: savedAt - 3600_000 }, ok, host(old, 'failed', earlier, true)), 'waiting')
+  eq('apply: no report', applyState(save, ok, { behind: false }), 'no_report')
+  eq('apply: host not listed', applyState(save, ok, undefined), 'no_report')
+  eq('apply: hub stale', applyState(save, { hub: 'stale' }, host(commit, 'ok', later, false)), 'unavailable')
+  eq('apply: status failed to load', applyState(save, 'error', undefined), 'unavailable')
+  eq('apply: status loading', applyState(save, 'loading', undefined), 'waiting')
+}
+
+// the drafts kept over a renewal of the sign-in
+{
+  const now = 1_000_000_000
+  const raw = encodeDraft('me', '/infra/groups', 'base1', { changes: [] }, now)
+  eq('draft back', decodeDraft(raw, 'me', '/infra/groups', now + 1000), { base: 'base1', data: { changes: [] } })
+  eq('draft of another user', decodeDraft(raw, 'you', '/infra/groups', now), null)
+  eq('draft of another page', decodeDraft(raw, 'me', '/infra/ssh-keys', now), null)
+  eq('draft too old', decodeDraft(raw, 'me', '/infra/groups', now + DRAFT_TTL_MS + 1), null)
+  eq('draft from the future', decodeDraft(raw, 'me', '/infra/groups', now - 1), null)
+  eq('draft not JSON', decodeDraft('{', 'me', '/infra/groups', now), null)
+  eq('draft not an object', decodeDraft('[1]', 'me', '/infra/groups', now), null)
+  eq('draft base not text', decodeDraft(JSON.stringify({ user: 'me', path: '/p', at: now, base: 1 }), 'me', '/p', now), null)
+
+  const changes = [{ host: 'a', group: 'g', member: true }]
+  eq('groups draft', parseGroups({ base: 'b', data: { changes } }, ['g'], ['a']), changes)
+  eq('groups draft, group gone', parseGroups({ base: 'b', data: { changes } }, ['h'], ['a']), null)
+  eq('groups draft, host gone', parseGroups({ base: 'b', data: { changes } }, ['g'], []), null)
+  eq('groups draft, wrong type', parseGroups({ base: 'b', data: { changes: [{ host: 'a', group: 'g', member: 'yes' }] } }, ['g'], ['a']), null)
+
+  const list: SSHList = { base: 'b', rows: [{ name: 'k', key: 'ssh-ed25519 AAAA', type: 'ssh-ed25519', fingerprint: 'SHA256:x', fresh: true, removed: false }], hosts: ['a'], was: [] }
+  eq('ssh changes', sshChanges(list), 2)
+  const add = { ...emptyAdd, line: 'ssh-ed25519 AA', name: 'n' }
+  const kept = keepSSH(list, add)
+  eq('ssh draft', parseSSH({ base: 'b', data: kept.data }, ['a']), { list, add })
+  eq('ssh draft, host gone', parseSSH({ base: 'b', data: kept.data }, []), null)
+  eq('ssh draft, bad row', parseSSH({ base: 'b', data: { add: emptyAdd, list: { rows: [{ name: 1 }], hosts: [], was: [] } } }, []), null)
+  const priv = keepSSH(null, { ...emptyAdd, line: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc' })
+  eq('ssh draft never keeps a private key', [priv.lost, JSON.stringify(priv.data).includes('PRIVATE')], [true, false])
+
+  eq('text with a secret key', textLooksSecret('a: 1\nwifi_password: hunter2\n'), true)
+  eq('text with a flow secret', textLooksSecret('x: {token: abc}'), true)
+  eq('text with a spaced key', textLooksSecret('api key: abc'), true)
+  eq('text with a quoted key', textLooksSecret('"private key": abc'), true)
+  eq('text with a commented secret', textLooksSecret('# password: old'), true)
+  for (const v of ['note: ghp_' + 'a'.repeat(36), 'db: postgres://u:hunter2@h/db', 'aws_access_key_id: AKIA' + 'A'.repeat(16), 'password_hash: x', 'token_file: x', 'credentials: x', 'k: sk-ant-' + 'a'.repeat(30)]) eq('text with a secret: ' + v.slice(0, 20), textLooksSecret(v), true)
+  eq('a refused secret counts', findsSecret([{ code: 'secret.found', severity: 'error' }]), true)
+  eq('a confirmation counts', findsSecret([{ code: 'secret.found', severity: 'confirm' }]), true)
+  eq('a secret the repository already had does not', findsSecret([{ code: 'secret.found', severity: 'warning' }]), false)
+  eq('options alone are not a pending key', addPending({ ...emptyAdd, options: ['verify-required'] }), false)
+  eq('an API key in the key box is not kept', keepSSH(null, { ...emptyAdd, line: 'sk-ant-' + 'a'.repeat(30) }).lost, true)
+  eq('plain text', textLooksSecret('tailscale_ip: 100.64.0.1\nfeatures: {}\n'), false)
+
+  const specs: FeatureShape[] = [{ name: 'f', settings: [{ name: 'url' }, { name: 'key', secret: true }, { name: 'admin_password' }] }]
+  const feature = { target: 'feature' as const, name: 'f', base: 'b', enabled: true, vals: { url: 'u', key: 's3cret', admin_password: 'p' } }
+  const k = keepHost(feature, specs, false)
+  eq('host draft leaves secrets out', [k.lost, JSON.stringify(k.data).includes('s3cret'), JSON.stringify(k.data).includes('"p"')], [true, false, false])
+  eq('host feature draft back', parseHost({ base: 'b', data: k.data }, specs, true), { ...feature, vals: { url: 'u' } })
+  eq('host draft with a secret setting put back in', parseHost({ base: 'b', data: feature }, specs, true), null)
+  eq('host draft of a feature gone', parseHost({ base: 'b', data: k.data }, [], true), null)
+  eq('a partly kept draft says so', [partlyLost({ base: 'b', data: k.data }), partlyLost({ base: 'b', data: keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false).data })], [k.lost, false])
+  eq('host draft after a secret-scan confirmation', keepHost(feature, specs, true), { data: null, lost: true })
+  eq('host vars draft', keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false), { data: { target: 'vars', text: 'a: 1' }, lost: false })
+  eq('host vars draft with a secret', keepHost({ target: 'vars', base: 'b', text: 'token: x' }, specs, false), { data: null, lost: true })
+  eq('host vars draft where the file is hidden', parseHost({ base: 'b', data: { target: 'vars', text: 'a: 1' } }, specs, false), null)
 }
 
 if (failed) process.exit(1)
