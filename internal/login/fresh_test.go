@@ -63,7 +63,7 @@ func TestFreshStartAsksTheProviderToPrompt(t *testing.T) {
 	}
 	b.loginFresh("admin", "")
 	q = e.idp.LastAuthorize()
-	if q.Get("prompt") != "login" || q.Get("max_age") != "0" || q.Get("code_challenge") == "" || q.Get("state") == "" {
+	if q.Get("prompt") != "login" || q.Get("max_age") != "600" || q.Get("code_challenge") == "" || q.Get("state") == "" {
 		t.Fatalf("authorization request of a fresh sign-in: %v", q)
 	}
 	// any other value of the flag is an ordinary sign-in
@@ -81,14 +81,15 @@ func TestFreshSignInNeedsTheProvidersAuthTime(t *testing.T) {
 		name string
 		edit func(c map[string]any)
 		ok   bool
+		why  string // the word the refusal log line carries
 	}{
-		{"missing", func(c map[string]any) {}, false},
-		{"old", func(c map[string]any) { c["auth_time"] = now() - 3600 }, false},
-		{"just before the attempt, within the skew", func(c map[string]any) { c["auth_time"] = now() - 30 }, true},
-		{"too far ahead", func(c map[string]any) { c["auth_time"] = now() + 600 }, false},
-		{"not a number", func(c map[string]any) { c["auth_time"] = "yesterday" }, false},
-		{"zero", func(c map[string]any) { c["auth_time"] = 0 }, false},
-		{"good", func(c map[string]any) { c["auth_time"] = now() }, true},
+		{"missing", func(c map[string]any) {}, false, "missing"},
+		{"old", func(c map[string]any) { c["auth_time"] = now() - 3600 }, false, "before_attempt"},
+		{"just before the attempt, within the skew", func(c map[string]any) { c["auth_time"] = now() - 30 }, true, ""},
+		{"too far ahead", func(c map[string]any) { c["auth_time"] = now() + 600 }, false, "future"},
+		{"not a number", func(c map[string]any) { c["auth_time"] = "yesterday" }, false, "missing"},
+		{"zero", func(c map[string]any) { c["auth_time"] = 0 }, false, "missing"},
+		{"good", func(c map[string]any) { c["auth_time"] = now() }, true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,7 +100,8 @@ func TestFreshSignInNeedsTheProvidersAuthTime(t *testing.T) {
 				t.Fatalf("first login %d", r.StatusCode)
 			}
 			before := b.cookie(SessionCookie).Value
-			e.idp.Mutate = tc.edit
+			var sent any // the auth_time the provider put in the token
+			e.idp.Mutate = func(c map[string]any) { tc.edit(c); sent = c["auth_time"] }
 			r := b.loginFresh("admin", "/c/devices")
 			if tc.ok {
 				if r.StatusCode != 303 || r.Loc() != "/c/devices" {
@@ -123,6 +125,18 @@ func TestFreshSignInNeedsTheProvidersAuthTime(t *testing.T) {
 			}
 			if e.sessionOf(b).Fresh != 0 {
 				t.Fatal("no fresh sign-in was made")
+			}
+			refusal := ""
+			for _, line := range strings.Split(e.logs.String(), "\n") {
+				if strings.Contains(line, "did not sign the person in again") {
+					refusal = line
+				}
+			}
+			if !strings.Contains(refusal, "auth_time="+tc.why) {
+				t.Fatalf("the refusal line must say %s:\n%s", tc.why, e.logs)
+			}
+			if v, isTime := sent.(int64); isTime && v > 0 && strings.Contains(refusal, strconv.FormatInt(v, 10)) {
+				t.Fatalf("the refusal line must not carry the value: %s", refusal)
 			}
 			evs := e.events()
 			ev := evs[len(evs)-1]
@@ -186,17 +200,20 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 		name string
 		edit func(c map[string]any, now int64) // nil: no auth_time
 		want bool
+		note string // the auth_time word the login log line carries
 	}{
-		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true},
-		{"just inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 60 }, true},
-		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false},
-		{"no auth_time", nil, false},
-		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true},
-		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false},
-		{"later than iat plus the skew", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now-100, now-39 }, false},
-		{"zero", func(c map[string]any, now int64) { c["auth_time"] = 0 }, false},
-		{"negative", func(c map[string]any, now int64) { c["auth_time"] = -5 }, false},
-		{"a string", func(c map[string]any, now int64) { c["auth_time"] = strconv.FormatInt(now, 10) }, false},
+		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true, "used"},
+		{"one second inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 1 }, true, "used"},
+		{"exactly the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) }, false, "stale"},
+		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false, "stale"},
+		{"no auth_time", nil, false, "absent"},
+		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true, "used"},
+		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false, "ignored"},
+		{"later than a backdated iat", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now-100, now-39 }, true, "used"},
+		{"Entra shape", func(c map[string]any, now int64) { entraShape(c, now, now-3) }, true, "used"},
+		{"zero", func(c map[string]any, now int64) { c["auth_time"] = 0 }, false, "absent"},
+		{"negative", func(c map[string]any, now int64) { c["auth_time"] = -5 }, false, "absent"},
+		{"a string", func(c map[string]any, now int64) { c["auth_time"] = strconv.FormatInt(now, 10) }, false, "absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,9 +228,15 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 			if got := auth.FreshSignIn(identityOf(e.sessionOf(b)), e.clk.Now()); got != tc.want {
 				t.Fatalf("fresh = %v, want %v (fsh %d)", got, tc.want, e.sessionOf(b).Fresh)
 			}
+			if want := "auth_time=" + tc.note; !strings.Contains(e.logs.String(), want) || strings.Contains(e.logs.String(), "auth_time=1") {
+				t.Fatalf("the login line must carry %s and never the value:\n%s", want, e.logs)
+			}
 			// the audit says when the sign-in used the provider's auth_time (and it is not a forced one)
 			ev := e.last()
 			used := len(ev.Detail) == 1 && strings.HasPrefix(ev.Detail[0], "auth_time:")
+			if used != (tc.note == "used" || tc.note == "stale") {
+				t.Fatalf("audit of auth_time=%s: %+v", tc.note, ev)
+			}
 			if ev.Event != "login" || (e.sessionOf(b).Fresh != 0) != used {
 				t.Fatalf("%+v", ev)
 			}
@@ -233,7 +256,7 @@ func TestFreshAtIsCappedAtNow(t *testing.T) {
 	}
 }
 
-// The edges of what auth_time may be, against the clock of this server (the attempt began at base) and the token's own issue time.
+// The edges of what auth_time may be, against the clock of this server (the attempt began at base); the token's iat plays no part.
 func TestFreshSignInAuthTimeBoundaries(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -246,7 +269,10 @@ func TestFreshSignInAuthTimeBoundaries(t *testing.T) {
 		{"now+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+60 }, true},
 		{"now+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, base+61 }, false},
 		{"issued-at+60s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-40 }, true},
-		{"issued-at+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-39 }, false},
+		{"issued-at+61s", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base-100, base-39 }, true},
+		{"Entra shape", func(c map[string]any, base int64) { entraShape(c, base, base-3) }, true},
+		{"Entra shape, signed in before the attempt", func(c map[string]any, base int64) { entraShape(c, base, base-200) }, false},
+		{"Entra shape, signed in an hour ago", func(c map[string]any, base int64) { entraShape(c, base, base-3600) }, false},
 		{"float seconds", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)+0.5 }, true},
 		{"old float", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, float64(base)-3600.5 }, false},
 		{"numeric string", func(c map[string]any, base int64) { c["iat"], c["auth_time"] = base, strconv.FormatInt(base, 10) }, false},
@@ -272,6 +298,30 @@ func TestFreshSignInAuthTimeBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// entraShape gives the claims the times of a Microsoft Entra ID token: iat and nbf five minutes before now, exp still ahead.
+func entraShape(c map[string]any, now, authTime int64) {
+	c["iat"], c["nbf"], c["exp"], c["auth_time"] = now-300, now-300, now+3600, authTime
+}
+
+// An ID token that is already expired is refused by its check, and the log names it.
+func TestExpiredIDTokenIsNamedInTheLog(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	e.idp.Mutate = func(c map[string]any) {
+		now := e.clk.Now().Unix()
+		entraShape(c, now, now-3)
+		c["exp"] = now - 3
+	}
+	b := e.browser()
+	r := b.loginFresh("admin", "")
+	if !strings.Contains(r.Loc(), "error=idp_error") || b.cookie(SessionCookie) != nil {
+		t.Fatalf("%d %q", r.StatusCode, r.Loc())
+	}
+	if !strings.Contains(e.logs.String(), "detail=expired") {
+		t.Fatalf("%s", e.logs)
 	}
 }
 
@@ -314,7 +364,7 @@ func TestFreshAuthURLNeedsAParsableQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := url.Parse(got)
-	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "0" || q.Get("state") != "s" {
+	if q := u.Query(); q.Get("prompt") != "login" || q.Get("max_age") != "600" || q.Get("state") != "s" {
 		t.Fatalf("%s", got)
 	}
 }

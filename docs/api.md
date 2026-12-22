@@ -642,10 +642,10 @@ Public endpoints (no session):
   `/branding/logo` answers `404` (the console then shows its default mark).
 - `GET /auth/oidc/start[?return=<path>]` — redirects to the IdP and sets the
   `__Host-rackbook_login` binding cookie. `return` must be a same-origin path.
-  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=0`); the callback then needs the ID
-  token's `auth_time` to be recent, else it redirects to `/auth/login?error=not_fresh` (and writes `login_refused` with reason
+  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=600`); the callback then needs the ID
+  token's `auth_time` to be no earlier than a minute before the attempt began and no more than a minute in the future, else it redirects to `/auth/login?error=not_fresh` (and writes `login_refused` with reason
   `not_fresh`) and leaves the session the person had as it is. A fresh sign-in puts `auth_time` in the session (`fsh`) and its `login`
-  event carries the detail `fresh`; an ordinary sign-in carries the ID token's `auth_time` the same way when it is sane (not in the future, not after the token's own `iat`), and none without it. Its `login` event then carries the detail `auth_time:<unix seconds>` instead of `fresh`, so the audit trail shows the provider's own authentication time; it gives a fresh sign-in only while that time is within the window (12 hours). A gate that needs one answers `403 fresh_signin_required`
+  event carries the detail `fresh`; an ordinary sign-in carries the ID token's `auth_time` the same way when it is not more than a minute in the future (the token's `iat` is not compared with it), and none without it. Its `login` event then carries the detail `auth_time:<unix seconds>` instead of `fresh`, so the audit trail shows the provider's own authentication time; it gives a fresh sign-in only while that time is less than the window (12 hours) old. A gate that needs one answers `403 fresh_signin_required`
   `{"message", "signin": "/auth/oidc/start?fresh=1&return=/", "maxAgeSeconds": 43200, "signedInAt"?}` (not `reauth_required`: the console
   does not redirect by itself); for an identity that is not a single sign-on session (a local account, a token) it answers
   `403 fresh_signin_unavailable` `{"message"}` with no `signin` link, because no sign-in at the provider can make it fresh.

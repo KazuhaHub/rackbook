@@ -53,7 +53,7 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 	fresh := r.URL.Query().Get("fresh") == "1"
 	authURL := az.URL
 	if fresh {
-		// The provider is asked to sign the person in again (prompt=login) and to say when it did (max_age=0 makes auth_time
+		// The provider is asked to sign the person in again (prompt=login) and to say when it did (max_age makes auth_time
 		// part of the ID token, OIDC Core 3.1.2.1); the callback checks that it did.
 		authURL, err = freshAuthURL(az.URL)
 		if err != nil {
@@ -73,7 +73,13 @@ func (s *Service) oidcStart(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
-// freshAuthURL adds prompt=login and max_age=0 to an authorization URL, replacing any value already there.
+// freshMaxAge is the max_age, in seconds, of a forced sign-in. It is not 0 because Microsoft Entra likely (not confirmed on a
+// tenant) sets the ID token's exp to about auth_time + max_age, so that a token asked for with max_age=0 is already expired when
+// it arrives. It does not decide what counts as fresh: prompt=login asks for the new sign-in, and the callback holds auth_time to
+// the start of the attempt.
+const freshMaxAge = 600
+
+// freshAuthURL adds prompt=login and max_age=freshMaxAge to an authorization URL, replacing any value already there.
 func freshAuthURL(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -84,7 +90,7 @@ func freshAuthURL(raw string) (string, error) {
 		return "", err
 	}
 	q.Set("prompt", "login")
-	q.Set("max_age", "0")
+	q.Set("max_age", strconv.Itoa(freshMaxAge))
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -216,7 +222,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	assertion, err := p.Complete(r.Context(), state, code, entry.state)
 	if err != nil {
-		s.log.Warn("login failed: ID token or code exchange rejected", "reason", completeReason(err), "remote", r.RemoteAddr)
+		s.log.Warn("login failed: ID token or code exchange rejected", "reason", completeReason(err), "detail", completeDetail(err), "remote", r.RemoteAddr)
 		s.loginFail(w, r, "idp_error", entry.ret)
 		return
 	}
@@ -248,30 +254,48 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authTimeUsed := false // an ordinary sign-in whose auth_time was taken as its fresh time
+	// authTimeNote is the fixed word the login line carries about auth_time, never its value: fresh (a forced re-sign-in), used,
+	// stale (used, but at least as old as auth.FreshSignInWindow), ignored (in the future), absent (missing or not a number)
+	authTimeNote := "absent"
 	if entry.fresh {
 		// The person was sent to sign in again: the provider's own auth_time must say it happened since this attempt began.
 		// A token without it, or with an old one, is a silent re-sign-in and is refused; the session they have stays as it is.
 		now := s.now().Unix()
 		at, ok := authTime(assertion)
 		skew := int64(freshSkew.Seconds())
-		// it also cannot be later than the token's own issue time (a token vouches for a sign-in that already happened)
-		late := !assertion.IssuedAt.IsZero() && at > assertion.IssuedAt.Unix()+skew
-		if !ok || at < entry.began.Unix()-skew || at > now+skew || late {
-			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "authTime", at, "found", ok)
+		// The token's iat is not compared: a provider may backdate it (Entra does, by about five minutes).
+		why := "" // a fixed word for the log, never the value
+		switch {
+		case !ok:
+			why = "missing"
+		case at < entry.began.Unix()-skew:
+			why = "before_attempt"
+		case at > now+skew:
+			why = "future"
+		}
+		if why != "" {
+			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "auth_time", why)
 			s.record(r, audit.Event{Event: "login_refused", Reason: "not_fresh", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
 			s.loginFail(w, r, "not_fresh", entry.ret)
 			return
 		}
 		id.FreshAt = time.Unix(min(at, now), 0)
+		authTimeNote = "fresh"
 	} else if at, ok := authTime(assertion); ok {
 		// An ordinary sign-in counts too, when the provider says when the person really signed in: signing in once in the
 		// morning is then enough. Without a sane auth_time it stays zero, and the person uses "sign in again" (which forces it).
 		now := s.now().Unix()
 		skew := int64(freshSkew.Seconds())
-		late := !assertion.IssuedAt.IsZero() && at > assertion.IssuedAt.Unix()+skew
-		if at <= now+skew && !late {
+		if at <= now+skew {
 			id.FreshAt = time.Unix(min(at, now), 0)
 			authTimeUsed = true
+			authTimeNote = "used"
+			if now-at >= int64(auth.FreshSignInWindow.Seconds()) {
+				// taken, but at least as old as the window: the session is not fresh and editing asks to sign in again
+				authTimeNote = "stale"
+			}
+		} else {
+			authTimeNote = "ignored"
 		}
 	}
 	sess, cut, err := s.issueUnder(w, id, auth.MethodOIDC, "", &st.OIDC)
@@ -284,12 +308,13 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// values dropped to fit the cookie count as an overage, like a list cut at the cap
 	ov.groups, ov.appRoles = ov.groups || cut.groups, ov.appRoles || cut.appRoles
-	s.log.Info("login", "identity", id.ID, "method", auth.MethodOIDC, "remote", r.RemoteAddr)
+	s.log.Info("login", "identity", id.ID, "method", auth.MethodOIDC, "auth_time", authTimeNote, "remote", r.RemoteAddr)
 	e := audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC, Role: role.String(), Groups: overageNote(ov.groups), AppRoles: overageNote(ov.appRoles)}
 	if entry.fresh {
 		e.Detail = []string{"fresh"}
 	} else if authTimeUsed {
-		// the provider's auth_time made this ordinary sign-in count as a fresh one (for as long as the window lasts)
+		// this ordinary sign-in took the provider's auth_time as its fresh time; it counts as fresh only while that time is less
+		// than auth.FreshSignInWindow old, so one that was already stale is recorded here and is not fresh
 		e.Detail = []string{"auth_time:" + strconv.FormatInt(id.FreshAt.Unix(), 10)}
 	}
 	if s.o.Infra != nil {
@@ -520,4 +545,11 @@ func completeReason(err error) string {
 		return "state"
 	}
 	return "other"
+}
+
+// completeDetail names the check inside the library that rejected the ID
+// token. It is a fixed phrase chosen by the library, never token or claim
+// content, so it is safe to log. It is empty when the library gave none.
+func completeDetail(err error) string {
+	return authoidc.TokenReason(err)
 }

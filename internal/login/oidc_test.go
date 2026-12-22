@@ -857,3 +857,19 @@ func TestAuditorByGroupSignsInWithTheViewerFloor(t *testing.T) {
 		t.Fatalf("after removal from the list: %d %s", r.StatusCode, r.Body)
 	}
 }
+
+func TestRejectedIDTokenLogNamesTheCheckWithoutClaimValues(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{})
+	e.idp.Mutate = func(c map[string]any) { c["azp"] = "some-other-client-id-424242" }
+	if r := e.browser().login("admin", ""); !strings.Contains(r.Loc(), "error=idp_error") {
+		t.Fatalf("%d %q\n%s", r.StatusCode, r.Loc(), e.logs.String())
+	}
+	logs := e.logs.String()
+	if !strings.Contains(logs, `reason="id token"`) || !strings.Contains(logs, `detail="azp mismatch"`) {
+		t.Fatalf("the warning must name the failing check:\n%s", logs)
+	}
+	if strings.Contains(logs, "some-other-client-id-424242") {
+		t.Fatalf("a claim value reached the log:\n%s", logs)
+	}
+}
