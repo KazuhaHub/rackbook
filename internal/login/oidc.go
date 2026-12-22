@@ -248,7 +248,8 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authTimeUsed := false // an ordinary sign-in whose auth_time was taken as its fresh time
-	// authTimeNote is the fixed word the login line carries about auth_time, never its value
+	// authTimeNote is the fixed word the login line carries about auth_time, never its value: fresh (a forced re-sign-in), used,
+	// stale (used, but already older than auth.FreshSignInWindow), ignored (later than iat or now), absent (missing or not a number)
 	authTimeNote := "absent"
 	if entry.fresh {
 		// The person was sent to sign in again: the provider's own auth_time must say it happened since this attempt began.
@@ -259,7 +260,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		// it also cannot be later than the token's own issue time (a token vouches for a sign-in that already happened)
 		late := !assertion.IssuedAt.IsZero() && at > assertion.IssuedAt.Unix()+skew
 		if !ok || at < entry.began.Unix()-skew || at > now+skew || late {
-			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "authTime", at, "found", ok)
+			s.log.Warn("login refused: the provider did not sign the person in again", "identity", id.ID, "authTimeFound", ok)
 			s.record(r, audit.Event{Event: "login_refused", Reason: "not_fresh", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC})
 			s.loginFail(w, r, "not_fresh", entry.ret)
 			return
@@ -276,6 +277,10 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			id.FreshAt = time.Unix(min(at, now), 0)
 			authTimeUsed = true
 			authTimeNote = "used"
+			if now-at > int64(auth.FreshSignInWindow.Seconds()) {
+				// taken, but already older than the window: the session is not fresh and editing asks to sign in again
+				authTimeNote = "stale"
+			}
 		} else {
 			authTimeNote = "ignored"
 		}

@@ -190,7 +190,7 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 	}{
 		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true, "used"},
 		{"just inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 60 }, true, "used"},
-		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false, "used"},
+		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false, "stale"},
 		{"no auth_time", nil, false, "absent"},
 		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true, "used"},
 		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false, "ignored"},
