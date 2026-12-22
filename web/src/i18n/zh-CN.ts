@@ -1600,6 +1600,18 @@ const messages = {
       },
     },
     seconds: (n: number) => `${n} 秒前`,
+    /** The toolbar of a long host list. */
+    hostFilter: {
+      search: '搜索主机',
+      placeholder: '主机名或分组名…',
+      clearSearch: '清空搜索',
+      groups: '分组',
+      byStatus: '按状态筛选',
+      status: { all: '全部', ticked: '已勾选', unticked: '未勾选', failed: '失败', waiting: '等待中', unsaved: '未保存', behind: '落后', noReport: '没有上报' },
+      shown: (n: number, total: number) => `显示 ${total} 台中的 ${n} 台`,
+      clear: '清除筛选',
+      empty: '没有符合条件的主机',
+    },
     hub: {
       updated: (age: string) => `中心状态更新于 ${age}`,
       unavailable: '状态不可用',
@@ -1876,6 +1888,7 @@ const messages = {
         hint: '主机通常在几分钟内应用改动。',
         hostsPage: '到主机页面查看',
         none: '没有主机受影响。',
+        all: (n: number) => `全部 ${n} 台主机`,
         state: {
           waiting: '等待中',
           applied: '已应用',
@@ -1991,6 +2004,9 @@ const messages = {
         nameBad: '只能用小写字母、数字和短横线，以字母或数字开头，最长 64 个字符。',
         hostsTitle: '使用这些公钥的主机',
         lastFailed: '上次运行失败',
+        tickedCount: (n: number, total: number) => `已勾选 ${n} / ${total}`,
+        tickShown: (n: number) => `勾选显示中的 ${n} 台`,
+        untickShown: (n: number) => `取消勾选显示中的 ${n} 台`,
         hostsNone: '清单里没有受管主机。',
         hostsLoseAccess: '取消勾选的主机会在 agent 的下一个周期失去这一段公钥。请先确认你还能用别的方式登录那台机器。',
       },

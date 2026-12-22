@@ -11,11 +11,14 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
+import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
 import { IssueList, ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
+import { useHostFilter, useScrollTop } from '@/hooks/use-host-filter'
 import { t } from '@/i18n'
 import { ApiError, apiFetch } from '@/lib/api'
 import { hostState } from '@/lib/applyState'
+import { bulkTargets, setTicked } from '@/lib/hostFilter'
 import { useInfraHosts } from '@/lib/infra'
 import { addPending, emptyAdd, keepSSH, keyKind, parseSSH, partlyLost, sshChanges, type SSHAdd, type SSHList, type SSHRow as Row } from '@/lib/draftStore'
 import { useEditFlow, writeNeed, useInfraSSHKeys, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo, type Saved } from '@/lib/infraEdit'
@@ -243,6 +246,9 @@ function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => 
   )
 }
 
+/** A button that stays focusable while off has aria-disabled, not disabled. */
+const OFF = 'aria-disabled:pointer-events-none aria-disabled:opacity-50'
+
 /** The hosts the list is written to: each with whether its tick is saved, else how far the saved list has got there. */
 function Hosts({
   all,
@@ -263,33 +269,87 @@ function Hosts({
   /** the save whose notice is on the page */
   lastSave: Saved | null
   readOnly: boolean
-  onTick: (host: string, on: boolean) => void
+  onTick: (hosts: string[], on: boolean) => void
 }) {
   const q = useInfraHosts(true)
   const status = q.data && !q.isError ? { hub: q.data.hub.state, head: q.data.repo.head, repoError: q.data.repo.error } : null
+  const reported = new Map(q.data?.hosts.map((h) => [h.name, h]))
+  const on = new Set(ticked)
+  const was = new Set(saved)
+  const known = new Set(managed)
+  const rows = new Map(
+    all.map((h) => {
+      const changed = on.has(h) !== was.has(h)
+      const mark = lastSave ? { ...lastSave, receivedBefore: lastSave.receivedBefore[h] } : undefined
+      const state = !changed && on.has(h) && status ? hostState(status, reported.get(h), { head, managed: known.has(h) }, mark) : null
+      return [h, { name: h, groups: reported.get(h)?.groups ?? [], changed, state }]
+    }),
+  )
+  const filter = useHostFilter(
+    [...rows.values()],
+    [
+      { key: 'ticked', label: t.infra.hostFilter.status.ticked, is: (h) => on.has(h) },
+      { key: 'unticked', label: t.infra.hostFilter.status.unticked, is: (h) => !on.has(h) },
+      { key: 'failed', label: t.infra.hostFilter.status.failed, optional: true, bad: true, is: (h) => rows.get(h)?.state === 'failed' || rows.get(h)?.state === 'last_failed' },
+      { key: 'waiting', label: t.infra.hostFilter.status.waiting, optional: true, is: (h) => rows.get(h)?.state === 'waiting' },
+      { key: 'unsaved', label: t.infra.hostFilter.status.unsaved, optional: true, is: (h) => !!rows.get(h)?.changed },
+    ],
+  )
+  const box = useScrollTop(filter.choiceKey)
+  const tick = (hosts: string[], value: boolean) => {
+    filter.keep(hosts)
+    onTick(hosts, value)
+  }
+  const names = filter.shown.map((h) => h.name)
+  const toTick = bulkTargets(names, ticked, true)
+  const toUntick = bulkTargets(names, ticked, false)
   return (
-    <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-      {all.map((h) => {
-        const changed = ticked.includes(h) !== saved.includes(h)
-        const mark = lastSave ? { ...lastSave, receivedBefore: lastSave.receivedBefore[h] } : undefined
-        const state = !changed && ticked.includes(h) && status ? hostState(status, q.data?.hosts.find((x) => x.name === h), { head, managed: managed.includes(h) }, mark) : null
-        const label = state === 'last_failed' ? t.infra.edit.ssh.lastFailed : state && t.infra.edit.apply.state[state]
-        return (
-          <li key={h} className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-            <Checkbox id={`ssh-host-${h}`} checked={ticked.includes(h)} disabled={readOnly} onCheckedChange={(v) => onTick(h, !!v)} />
-            <Label htmlFor={`ssh-host-${h}`} className="min-w-0 flex-1 font-mono text-xs break-all">
-              {h}
-            </Label>
-            {changed && <NotSaved />}
-            {state && (
-              <Link to={`/infra/hosts/${encodeURIComponent(h)}`} aria-label={`${h}${t.common.colon}${label}`}>
-                <Badge variant={state === 'failed' || state === 'last_failed' ? 'destructive' : state === 'applied' ? 'secondary' : 'outline'}>{label}</Badge>
-              </Link>
-            )}
-          </li>
-        )
-      })}
-    </ul>
+    <>
+      <HostToolbar filter={filter} />
+      {!readOnly && filter.toolbar && (
+        <div className="mb-2 flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" className={OFF} focusableWhenDisabled disabled={toTick.length === 0} onClick={() => tick(toTick, true)}>
+            {t.infra.edit.ssh.tickShown(toTick.length)}
+          </Button>
+          <Button size="sm" variant="outline" className={OFF} focusableWhenDisabled disabled={toUntick.length === 0} onClick={() => tick(toUntick, false)}>
+            {t.infra.edit.ssh.untickShown(toUntick.length)}
+          </Button>
+        </div>
+      )}
+      {filter.shown.length === 0 ? (
+        <NoHostMatch filter={filter} />
+      ) : (
+        <div
+          ref={box}
+          role="group"
+          aria-label={t.infra.edit.ssh.hostsTitle}
+          // a long list scrolls in its box, which the keyboard must reach also when no tick can be changed
+          tabIndex={filter.toolbar ? 0 : undefined}
+          className={`overflow-y-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${filter.toolbar ? 'max-h-[min(26rem,65dvh)]' : ''}`}
+        >
+          <ul className="divide-y">
+            {filter.shown.map(({ name: h, groups, changed, state }) => {
+              const label = state === 'last_failed' ? t.infra.edit.ssh.lastFailed : state && t.infra.edit.apply.state[state]
+              return (
+                <li key={h} className="flex min-h-9 items-center gap-3 px-3 py-1.5">
+                  <Checkbox id={`ssh-host-${h}`} checked={on.has(h)} disabled={readOnly} onCheckedChange={(v) => tick([h], !!v)} />
+                  <Label htmlFor={`ssh-host-${h}`} className="min-w-0 flex-1 font-mono text-xs leading-snug break-all sm:w-56 sm:flex-none">
+                    {h}
+                  </Label>
+                  <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">{groups.join(', ')}</span>
+                  {changed && <NotSaved />}
+                  {state && (
+                    <Link to={`/infra/hosts/${encodeURIComponent(h)}`} aria-label={`${h}${t.common.colon}${label}`}>
+                      <Badge variant={state === 'failed' || state === 'last_failed' ? 'destructive' : state === 'applied' ? 'secondary' : 'outline'}>{label}</Badge>
+                    </Link>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -378,7 +438,10 @@ function SSHEditor({
       {rows.some((r) => r.removed) && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.removedNote}</p>}
 
       <section className="mt-6">
-        <h2 className="mb-2 text-base font-semibold">{t.infra.edit.ssh.hostsTitle}</h2>
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3">
+          <h2 className="text-base font-semibold">{t.infra.edit.ssh.hostsTitle}</h2>
+          {allHosts.length > 0 && <span className="text-xs text-muted-foreground">{t.infra.edit.ssh.tickedCount(allHosts.filter((h) => list.hosts.includes(h)).length, allHosts.length)}</span>}
+        </div>
         {allHosts.length === 0 ? (
           <EmptyState title={t.infra.edit.ssh.hostsNone} />
         ) : (
@@ -391,7 +454,7 @@ function SSHEditor({
             saved={data.hosts}
             ticked={list.hosts}
             readOnly={readOnly}
-            onTick={(h, on) => onList((l) => ({ ...l, hosts: on ? [...l.hosts, h] : l.hosts.filter((x) => x !== h) }))}
+            onTick={(hosts, on) => onList((l) => ({ ...l, hosts: setTicked(l.hosts, hosts, on) }))}
           />
         )}
         {!readOnly && unticked && <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.hostsLoseAccess}</p>}

@@ -2,9 +2,11 @@ import { useMemo, useState } from 'react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
+import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
 import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
+import { useHostFilter, useScrollTop } from '@/hooks/use-host-filter'
 import { t } from '@/i18n'
 import { parseGroups, type GroupChange } from '@/lib/draftStore'
 import { useEditFlow, writeNeed, useInfraGroups, useWriteState, type InventoryFile } from '@/lib/infraEdit'
@@ -12,37 +14,58 @@ import { useMeta } from '@/providers/meta'
 
 const k = (host: string, group: string) => `${host}\u0000${group}`
 
-function GroupsTable({ data, now, onToggle }: { data: InventoryFile; now: Set<string>; onToggle: (host: string, group: string, member: boolean) => void }) {
+function GroupsTable({ data, now, changes, onToggle }: { data: InventoryFile; now: Set<string>; changes: GroupChange[]; onToggle: (host: string, group: string, member: boolean) => void }) {
   const m = data.membership
+  const changed = new Set(changes.map((c) => c.host))
+  const filter = useHostFilter(
+    m.hosts.map((h) => ({ name: h, groups: m.groups.filter((g) => now.has(k(h, g))) })),
+    [{ key: 'unsaved', label: t.infra.hostFilter.status.unsaved, optional: true, is: (h) => changed.has(h) }],
+  )
+  const box = useScrollTop(filter.choiceKey)
+  if (m.groups.length === 0) return <EmptyState title={t.infra.edit.groups.none} />
   return (
     <>
-      {m.groups.length === 0 ? (
-        <EmptyState title={t.infra.edit.groups.none} />
+      <HostToolbar filter={filter} />
+      {filter.shown.length === 0 && filter.active ? (
+        <NoHostMatch filter={filter} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                <th className="h-10 px-4 font-semibold">{t.infra.edit.groups.host}</th>
+        <div
+          ref={box}
+          role="group"
+          aria-label={t.infra.edit.groups.title}
+          tabIndex={filter.toolbar ? 0 : undefined}
+          // the padding keeps a focused box clear of the heading row and the host column, which stay put
+          className={`scroll-pt-10 scroll-pl-48 overflow-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${filter.toolbar ? 'max-h-[min(32rem,65dvh)]' : ''}`}
+        >
+          {/* separate borders: collapsed ones do not stay with a sticky cell */}
+          <table className="w-full border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="sticky top-0 left-0 z-20 h-10 border-r border-b bg-muted px-4 font-semibold">{t.infra.edit.groups.host}</th>
                 {m.groups.map((g) => (
-                  <th key={g} className="h-10 px-3 text-center font-mono font-semibold whitespace-nowrap">
+                  <th key={g} className="sticky top-0 z-10 h-10 border-b bg-muted px-3 text-center font-mono font-semibold whitespace-nowrap">
                     {g}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {m.hosts.map((h) => (
-                <tr key={h} className="border-b last:border-0">
-                  <td className="px-4 py-2 font-mono text-xs break-all">{h}</td>
+              {filter.shown.map(({ name: h }) => (
+                <tr key={h} className="[&:last-child>td]:border-b-0">
+                  <td className="sticky left-0 z-[1] border-r border-b bg-card px-4 py-2 font-mono text-xs">
+                    <div className="w-max max-w-40 break-all">{h}</div>
+                  </td>
                   {m.groups.map((g) => (
-                    <td key={g} className="px-3 py-2 text-center">
+                    <td key={g} className="border-b px-3 py-2 text-center">
                       {/* the box is not inline: text-align does not move it under its heading */}
                       <div className="flex justify-center">
                         <Checkbox
                           aria-label={`${h} / ${g}`}
                           checked={now.has(k(h, g))}
-                          onCheckedChange={(v) => onToggle(h, g, !!v)}
+                          onCheckedChange={(v) => {
+                            filter.keep([h])
+                            onToggle(h, g, !!v)
+                          }}
                         />
                       </div>
                     </td>
@@ -119,7 +142,7 @@ export default function InfraGroups() {
           {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
           {restored && dirty && !noteClosed && <RestoredNote onDismiss={() => setNoteClosed(true)} />}
           {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
-          <GroupsTable data={data} now={now} onToggle={toggle} />
+          <GroupsTable data={data} now={now} changes={changes} onToggle={toggle} />
           {dirty && <SaveBar text={t.infra.edit.bar.unsaved(changes.length)} onDiscard={discard} onSave={save} canSave />}
           <ReviewDialog flow={flow} title={t.infra.edit.reviewTitle} keep={keep} onReload={reload} />
         </>

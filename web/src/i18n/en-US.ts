@@ -1604,6 +1604,18 @@ const messages = {
       },
     },
     seconds: (n: number) => `${n} ${pick(n, 'second', 'seconds')} ago`,
+    /** The toolbar of a long host list. */
+    hostFilter: {
+      search: 'Search hosts',
+      placeholder: 'Host or group name…',
+      clearSearch: 'Clear search',
+      groups: 'Groups',
+      byStatus: 'Filter by status',
+      status: { all: 'All', ticked: 'Ticked', unticked: 'Not ticked', failed: 'Failed', waiting: 'Waiting', unsaved: 'Not saved', behind: 'Behind', noReport: 'No report' },
+      shown: (n: number, total: number) => `${n} of ${total} shown`,
+      clear: 'Clear filters',
+      empty: 'No host matches',
+    },
     hub: {
       updated: (age: string) => `Hub status updated ${age}`,
       unavailable: 'Status unavailable',
@@ -1880,6 +1892,7 @@ const messages = {
         hint: 'Hosts usually apply a change within a few minutes.',
         hostsPage: 'Check the hosts page',
         none: 'No host is affected.',
+        all: (n: number) => `All ${n} ${pick(n, 'host', 'hosts')}`,
         state: {
           waiting: 'Waiting',
           applied: 'Applied',
@@ -1995,6 +2008,9 @@ const messages = {
         nameBad: 'Use lowercase letters, digits and dashes, starting with a letter or digit, at most 64 characters.',
         hostsTitle: 'Hosts that get these keys',
         lastFailed: 'Last run failed',
+        tickedCount: (n: number, total: number) => `${n} of ${total} ticked`,
+        tickShown: (n: number) => `Tick the ${n} shown`,
+        untickShown: (n: number) => `Untick the ${n} shown`,
         hostsNone: 'The inventory has no managed hosts.',
         hostsLoseAccess: 'A host you untick loses the managed block at the agent’s next run. Make sure you can still log in there another way.',
       },

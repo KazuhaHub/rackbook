@@ -34,6 +34,7 @@
 // ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
 // MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
+// MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
 // Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
@@ -217,7 +218,7 @@ export function mockApi(root: string): Plugin {
   const expiryFields: Record<string, { expiryField: string; revokedField: string }> = {
     credentials: { expiryField: 'expires', revokedField: 'revoked' },
   }
-  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '')
+  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0)
   const modules = [
     { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]

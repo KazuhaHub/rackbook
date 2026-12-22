@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from '@/components/ui/label'
 import { t } from '@/i18n'
 import { applyState, type ApplyState } from '@/lib/applyState'
+import { manyHosts, tally } from '@/lib/hostFilter'
 import { issueText, type EditProblem, type FileDiff, type Issue, type Saved, type useEditFlow } from '@/lib/infraEdit'
 import { shortHash, useInfraHosts } from '@/lib/infra'
 import { confirmWithPasskey, freshWindow, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
@@ -329,31 +330,57 @@ export function RestoredNote({ partly, onDismiss }: { partly?: boolean; onDismis
   )
 }
 
+/** The states in the order a long list is counted in. */
+const STATE_ORDER: ApplyState[] = ['applied', 'waiting', 'failed', 'no_report', 'unavailable']
+
 function HostStates({ saved, hosts }: { saved: Saved; hosts: string[] }) {
   // polled only while a notice is on screen
   const q = useInfraHosts(true)
   const status = q.data ? { hub: q.data.hub.state, head: q.data.repo.head, repoError: q.data.repo.error } : q.isError ? ('error' as const) : ('loading' as const)
   const variant = (s: ApplyState) => (s === 'failed' ? 'destructive' : s === 'applied' ? 'secondary' : 'outline')
+  const reported = new Map(q.data?.hosts.map((h) => [h.name, h]))
+  const states = new Map(
+    hosts.map((name) => [name, applyState({ commit: saved.commit, savedAt: saved.savedAt, headBefore: saved.headBefore, receivedBefore: saved.receivedBefore[name] }, status, reported.get(name))]),
+  )
+  const list = (names: string[]) => (
+    <ul className="space-y-1">
+      {names.map((name) => {
+        const s = states.get(name)!
+        return (
+          <li key={name} className="flex flex-wrap items-center gap-2">
+            <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="font-mono text-xs break-all underline-offset-4 hover:underline">
+              {name}
+            </Link>
+            <Badge variant={variant(s)}>{t.infra.edit.apply.state[s]}</Badge>
+          </li>
+        )
+      })}
+    </ul>
+  )
+  const hint = <p className="text-xs text-muted-foreground">{t.infra.edit.apply.hint}</p>
+  if (!manyHosts(hosts.length)) {
+    return (
+      <div className="mt-2">
+        {hint}
+        <div className="mt-1">{list(hosts)}</div>
+      </div>
+    )
+  }
+  const failed = hosts.filter((name) => states.get(name) === 'failed')
   return (
-    <div className="mt-2">
-      <p className="text-xs text-muted-foreground">{t.infra.edit.apply.hint}</p>
-      <ul className="mt-1 space-y-1">
-        {hosts.map((name) => {
-          const s = applyState(
-            { commit: saved.commit, savedAt: saved.savedAt, headBefore: saved.headBefore, receivedBefore: saved.receivedBefore[name] },
-            status,
-            q.data?.hosts.find((h) => h.name === name),
-          )
-          return (
-            <li key={name} className="flex flex-wrap items-center gap-2">
-              <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="font-mono text-xs break-all underline-offset-4 hover:underline">
-                {name}
-              </Link>
-              <Badge variant={variant(s)}>{t.infra.edit.apply.state[s]}</Badge>
-            </li>
-          )
-        })}
-      </ul>
+    <div className="mt-2 space-y-2">
+      {hint}
+      {/* only the counts are read out again as the hosts report */}
+      <div role="status">
+        {tally([...states.values()], STATE_ORDER)
+          .map(([s, n]) => `${t.infra.edit.apply.state[s]} ${n}`)
+          .join(' · ')}
+      </div>
+      {failed.length > 0 && <div className="max-h-40 overflow-y-auto">{list(failed)}</div>}
+      <details>
+        <summary className="cursor-pointer text-muted-foreground">{t.infra.edit.apply.all(hosts.length)}</summary>
+        <div className="mt-1 max-h-64 overflow-y-auto">{list(hosts)}</div>
+      </details>
     </div>
   )
 }
@@ -367,9 +394,11 @@ export function SavedNotice({ saved, onDismiss, className = 'mb-4' }: { saved: S
     if (document.activeElement === document.body) document.getElementById(SAVED_ID)?.focus({ preventScroll: true })
     showSaved()
   }, [saved])
+  // with many hosts the notice is not one live region, which every poll would read out whole
+  const many = manyHosts(saved.hosts?.length ?? 0)
   return (
-    <div role="status" data-saved className={`${className} scroll-mt-20 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm`}>
-      <div className="flex items-start gap-3">
+    <div role={many ? undefined : 'status'} data-saved className={`${className} scroll-mt-20 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm`}>
+      <div role={many ? 'status' : undefined} className="flex items-start gap-3">
         <p id={SAVED_ID} tabIndex={-1} className="min-w-0 flex-1 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">{saved.hosts === null ? t.infra.edit.revert.done(shortHash(saved.commit)) : t.infra.edit.saved(shortHash(saved.commit))}</p>
         <Button size="icon-sm" variant="ghost" aria-label={t.infra.edit.dismiss} onClick={onDismiss}>
           <X />

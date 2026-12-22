@@ -1598,6 +1598,18 @@ const messages = {
       },
     },
     seconds: (n: number) => `${n} 秒前`,
+    /** The toolbar of a long host list. */
+    hostFilter: {
+      search: '搜尋主機',
+      placeholder: '主機名稱或群組名稱…',
+      clearSearch: '清除搜尋',
+      groups: '群組',
+      byStatus: '依狀態篩選',
+      status: { all: '全部', ticked: '已勾選', unticked: '未勾選', failed: '失敗', waiting: '等待中', unsaved: '未儲存', behind: '落後', noReport: '沒有回報' },
+      shown: (n: number, total: number) => `顯示 ${total} 台中的 ${n} 台`,
+      clear: '清除篩選',
+      empty: '沒有符合條件的主機',
+    },
     hub: {
       updated: (age: string) => `中心狀態更新於 ${age}`,
       unavailable: '狀態無法使用',
@@ -1874,6 +1886,7 @@ const messages = {
         hint: '主機通常在幾分鐘內套用變更。',
         hostsPage: '到主機頁面查看',
         none: '沒有主機受影響。',
+        all: (n: number) => `全部 ${n} 台主機`,
         state: {
           waiting: '等待中',
           applied: '已套用',
@@ -1989,6 +2002,9 @@ const messages = {
         nameBad: '只能用小寫字母、數字和連字號，以字母或數字開頭，最長 64 個字元。',
         hostsTitle: '使用這些公鑰的主機',
         lastFailed: '上次執行失敗',
+        tickedCount: (n: number, total: number) => `已勾選 ${n} / ${total}`,
+        tickShown: (n: number) => `勾選顯示中的 ${n} 台`,
+        untickShown: (n: number) => `取消勾選顯示中的 ${n} 台`,
         hostsNone: '清單裡沒有受管主機。',
         hostsLoseAccess: '取消勾選的主機會在 agent 的下一個週期失去這一段公鑰。請先確認你還能用別的方式登入那台機器。',
       },
