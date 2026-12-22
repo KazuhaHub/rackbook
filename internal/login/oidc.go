@@ -248,6 +248,8 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	authTimeUsed := false // an ordinary sign-in whose auth_time was taken as its fresh time
+	// authTimeNote is the fixed word the login line carries about auth_time, never its value
+	authTimeNote := "absent"
 	if entry.fresh {
 		// The person was sent to sign in again: the provider's own auth_time must say it happened since this attempt began.
 		// A token without it, or with an old one, is a silent re-sign-in and is refused; the session they have stays as it is.
@@ -263,6 +265,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id.FreshAt = time.Unix(min(at, now), 0)
+		authTimeNote = "fresh"
 	} else if at, ok := authTime(assertion); ok {
 		// An ordinary sign-in counts too, when the provider says when the person really signed in: signing in once in the
 		// morning is then enough. Without a sane auth_time it stays zero, and the person uses "sign in again" (which forces it).
@@ -272,6 +275,9 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		if at <= now+skew && !late {
 			id.FreshAt = time.Unix(min(at, now), 0)
 			authTimeUsed = true
+			authTimeNote = "used"
+		} else {
+			authTimeNote = "ignored"
 		}
 	}
 	sess, cut, err := s.issueUnder(w, id, auth.MethodOIDC, "", &st.OIDC)
@@ -284,7 +290,7 @@ func (s *Service) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// values dropped to fit the cookie count as an overage, like a list cut at the cap
 	ov.groups, ov.appRoles = ov.groups || cut.groups, ov.appRoles || cut.appRoles
-	s.log.Info("login", "identity", id.ID, "method", auth.MethodOIDC, "remote", r.RemoteAddr)
+	s.log.Info("login", "identity", id.ID, "method", auth.MethodOIDC, "auth_time", authTimeNote, "remote", r.RemoteAddr)
 	e := audit.Event{Event: "login", Identity: id.ID, Name: id.Name, Method: auth.MethodOIDC, Role: role.String(), Groups: overageNote(ov.groups), AppRoles: overageNote(ov.appRoles)}
 	if entry.fresh {
 		e.Detail = []string{"fresh"}

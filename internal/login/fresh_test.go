@@ -186,17 +186,18 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 		name string
 		edit func(c map[string]any, now int64) // nil: no auth_time
 		want bool
+		note string // the auth_time word the login log line carries
 	}{
-		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true},
-		{"just inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 60 }, true},
-		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false},
-		{"no auth_time", nil, false},
-		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true},
-		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false},
-		{"later than iat plus the skew", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now-100, now-39 }, false},
-		{"zero", func(c map[string]any, now int64) { c["auth_time"] = 0 }, false},
-		{"negative", func(c map[string]any, now int64) { c["auth_time"] = -5 }, false},
-		{"a string", func(c map[string]any, now int64) { c["auth_time"] = strconv.FormatInt(now, 10) }, false},
+		{"an hour ago", func(c map[string]any, now int64) { c["auth_time"] = now - 3600 }, true, "used"},
+		{"just inside the window", func(c map[string]any, now int64) { c["auth_time"] = now - int64(auth.FreshSignInWindow.Seconds()) + 60 }, true, "used"},
+		{"13 hours ago", func(c map[string]any, now int64) { c["auth_time"] = now - 13*3600 }, false, "used"},
+		{"no auth_time", nil, false, "absent"},
+		{"within the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now, now+60 }, true, "used"},
+		{"more than the skew ahead", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now+600, now+61 }, false, "ignored"},
+		{"later than iat plus the skew", func(c map[string]any, now int64) { c["iat"], c["auth_time"] = now-100, now-39 }, false, "ignored"},
+		{"zero", func(c map[string]any, now int64) { c["auth_time"] = 0 }, false, "absent"},
+		{"negative", func(c map[string]any, now int64) { c["auth_time"] = -5 }, false, "absent"},
+		{"a string", func(c map[string]any, now int64) { c["auth_time"] = strconv.FormatInt(now, 10) }, false, "absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,6 +211,9 @@ func TestOrdinarySignInCountsByAuthTime(t *testing.T) {
 			}
 			if got := auth.FreshSignIn(identityOf(e.sessionOf(b)), e.clk.Now()); got != tc.want {
 				t.Fatalf("fresh = %v, want %v (fsh %d)", got, tc.want, e.sessionOf(b).Fresh)
+			}
+			if want := "auth_time=" + tc.note; !strings.Contains(e.logs.String(), want) || strings.Contains(e.logs.String(), "auth_time=1") {
+				t.Fatalf("the login line must carry %s and never the value:\n%s", want, e.logs)
 			}
 			// the audit says when the sign-in used the provider's auth_time (and it is not a forced one)
 			ev := e.last()
