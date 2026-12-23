@@ -40,7 +40,10 @@ export function useRowNav() {
       else if (e.key === 'End') next = row.parentElement?.lastElementChild
       else return
       e.preventDefault()
-      if (next instanceof HTMLElement && next.hasAttribute('data-row')) next.focus()
+      // rows that open nothing are passed over
+      const back = e.key === 'ArrowUp' || e.key === 'End'
+      while (next && !next.hasAttribute('data-row')) next = back ? next.previousElementSibling : next.nextElementSibling
+      if (next instanceof HTMLElement) next.focus()
     },
   })
 }

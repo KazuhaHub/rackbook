@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useCreate, useOne, useUpdate } from '@refinedev/core'
 import { toast } from 'sonner'
@@ -9,17 +9,22 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { CappedList } from '@/components/CappedList'
 import { NotFound, PageHeader } from '@/components/common'
 import { RecordForm } from '@/components/RecordForm'
+import { RecordIssues } from '@/components/RecordIssues'
+import { UnsavedGuard } from '@/components/UnsavedGuard'
 import type { RestoreDraft } from '@/components/RestoreDialog'
 import { t } from '@/i18n'
 import { ApiError, errorMessage } from '@/lib/api'
 import { canEdit, fieldTitle, idFromPath, moduleFor, pointerToPath, recordHref, recordLabel, schemaProps, str } from '@/lib/ledger'
 import type { CheckError, Collection, LedgerRecord } from '@/lib/types'
-import { useAfterWrite, useCollection, useMeta } from '@/providers/meta'
-import { issueText } from '@/lib/issues'
+import { useAfterWrite, useCollection, useMeta, useRecordIssues } from '@/providers/meta'
+import { issueTarget, issueText } from '@/lib/issues'
+import { afterSaveHref, RETURN_PARAM, recordReturn } from '@/lib/recordUrl'
 import { displayId } from '@/lib/recordId'
-import { getAtPath, pointerSegments, setAtPath, shortHash, unresolvedHidden, type HiddenChoice } from '@/lib/versionValue'
+import { holdConfirmed, type SecretHold } from '@/lib/secretHold'
+import { getAtPath, pointerSegments, sameData, setAtPath, shortHash, unresolvedHidden, type HiddenChoice } from '@/lib/versionValue'
 import { collectionDescription, collectionTitle, collectionTitleOf } from '@/lib/labels'
 
 export default function RecordFormPage({ mode }: { mode: 'create' | 'edit' }) {
@@ -136,14 +141,25 @@ function Editor({
   const [sp] = useSearchParams()
   // a version that could not be restored as it is arrives here to be fixed and saved as an ordinary edit
   const restore = (useLocation().state as { restore?: RestoreDraft } | null)?.restore
+  // where the person came from, for a record added from another record's page
+  const returnTo = mode === 'create' ? recordReturn(sp.get(RETURN_PARAM), byName) : undefined
   const [data, setData] = useState<Record<string, unknown>>(() => {
     if (restore) return structuredClone(restore.data)
     if (initial) return structuredClone(initial.data)
     // ?field=value pre-fills a new record (used by "add related" on a detail page)
     const pre: Record<string, unknown> = {}
-    for (const [k, v] of sp) if (col.schema.properties?.[k]) pre[k] = v
+    for (const [k, v] of sp) {
+      const prop = k === RETURN_PARAM ? undefined : col.schema.properties?.[k]
+      if (prop) pre[k] = prop.type === 'array' ? [v] : v
+    }
     return pre
   })
+  // what counts as unchanged: the form as it was opened, with the defaults it fills in by itself
+  const [baseline, setBaseline] = useState(data)
+  const edited = useRef(false)
+  const [pendingText, setPendingText] = useState(false)
+  // where to go after a save
+  const [leaveTo, setLeaveTo] = useState<string | null>(null)
   const [hash, setHash] = useState(initial?.hash ?? '')
   // what was decided about each value the old version hid
   const [choices, setChoices] = useState<Record<string, HiddenChoice>>({})
@@ -155,8 +171,7 @@ function Editor({
   const [conflict, setConflict] = useState<ApiError | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   // the server held the write: it looks like a secret (heuristic); the editor may confirm it is not
-  const [suspected, setSuspected] = useState(false)
-  const [notSecret, setNotSecret] = useState(false)
+  const [hold, setHold] = useState<SecretHold | null>(null)
   const [clientInvalid, setClientInvalid] = useState<string[] | null>(null)
   const alertsRef = useRef<HTMLDivElement>(null)
   const showAlerts = () => requestAnimationFrame(() => alertsRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
@@ -164,22 +179,43 @@ function Editor({
   const update = useUpdate()
   const pending = create.mutation.isPending || update.mutation.isPending
   const base = `/c/${encodeURIComponent(col.name)}`
-  const cancelTo = mode === 'edit' && id !== undefined ? `${base}/${encodeURIComponent(id)}` : base
+  const cancelTo = returnTo ?? (mode === 'edit' && id !== undefined ? `${base}/${encodeURIComponent(id)}` : base)
+  const dirty = !leaveTo && (!sameData(data, baseline) || pendingText || Object.keys(choices).length > 0)
+  // after the guard has seen that nothing is left to lose
+  useEffect(() => {
+    if (leaveTo) void navigate(leaveTo, { replace: true })
+  }, [leaveTo, navigate])
+
+  // the record's validation problems, until the field they are about is changed
+  const check = useRecordIssues(col.name, mode === 'edit' && !restore ? id : undefined)
+  const checkIssues = useMemo(
+    () =>
+      check.issues.filter((e) => {
+        const top = issueTarget(e)[0]
+        return top === undefined || sameData(data[top], baseline[top])
+      }),
+    [check.issues, data, baseline],
+  )
+  const [attempted, setAttempted] = useState(false)
+  const wanted = mode === 'edit' ? (sp.get('field') ?? '') : ''
+  const focusPath = useMemo(() => (check.issues.length ? pointerSegments(wanted) : undefined), [check.issues, wanted])
+  const problemsRef = useRef<HTMLDivElement>(null)
+  const focusProblems = useCallback(() => problemsRef.current?.focus(), [])
 
   const onDone = (res: any) => {
-    const r = res.data as { id: string; commit?: string }
-    toast.success(mode === 'create' ? t.form.created(r.commit ?? '') : t.form.saved(r.commit ?? ''))
+    const r = res.data as { id: string; commit?: string; pullRequest?: boolean }
+    if (r.pullRequest) toast.info(t.inline.pr)
+    else toast.success(mode === 'create' ? t.form.created(r.commit ?? '') : t.form.saved(r.commit ?? ''))
     void afterWrite()
-    navigate(recordHref(col.name, r.id))
+    setLeaveTo(afterSaveHref({ collection: col.name, id: mode === 'edit' ? id : undefined, savedId: r.id, pr: r.pullRequest, returnTo }))
   }
-  const onError = (e: unknown) => {
+  const onError = (e: unknown, sent: unknown) => {
     setServerErrors([])
     setConflict(null)
     setBanner(null)
-    setSuspected(false)
+    setHold(e instanceof ApiError && e.code === 'secret_suspected' ? { sent, ticked: false } : null)
     showAlerts()
     if (e instanceof ApiError) {
-      if (e.code === 'secret_suspected') setSuspected(true)
       if (e.statusCode === 422) return setServerErrors(e.errors.length ? e.errors : [{ message: e.message }])
       if (e.statusCode === 409) return setConflict(e)
     }
@@ -192,16 +228,19 @@ function Editor({
       showAlerts()
       return
     }
+    setAttempted(true)
     setFromRestore(false)
     setClientInvalid(null)
     setServerErrors([])
     setConflict(null)
     setBanner(null)
     const opts = { successNotification: false as const, errorNotification: false as const }
+    const confirm = holdConfirmed(hold, d) ? { confirm_not_secret: true } : {}
+    const done = { onSuccess: onDone, onError: (e: unknown) => onError(e, d) }
     if (mode === 'create') {
-      create.mutate({ resource: col.name, values: { data: d, ...(notSecret ? { confirm_not_secret: true } : {}) }, ...opts }, { onSuccess: onDone, onError })
+      create.mutate({ resource: col.name, values: { data: d, ...confirm }, ...opts }, done)
     } else {
-      update.mutate({ resource: col.name, id: id!, values: { data: d, hash, ...(notSecret ? { confirm_not_secret: true } : {}) }, ...opts }, { onSuccess: onDone, onError })
+      update.mutate({ resource: col.name, id: id!, values: { data: d, hash, ...confirm }, ...opts }, done)
     }
   }
 
@@ -262,6 +301,7 @@ function Editor({
                         size="sm"
                         variant="outline"
                         onClick={() => {
+                          edited.current = true
                           setData((d) => setAtPath(d, segs, getAtPath(initial?.data, segs)))
                           setChoices((c) => ({ ...c, [p]: 'keep' }))
                         }}
@@ -274,6 +314,7 @@ function Editor({
                       size="sm"
                       variant="outline"
                       onClick={() => {
+                        edited.current = true
                         setData((d) => setAtPath(d, segs, getAtPath(restore.data, segs)))
                         setChoices((c) => ({ ...c, [p]: 'empty' }))
                       }}
@@ -287,6 +328,12 @@ function Editor({
           </AlertDescription>
         </Alert>
       )}
+      {!attempted && <RecordIssues col={col} issues={checkIssues} alertRef={problemsRef} />}
+      {wanted && check.settled && check.issues.length === 0 && (
+        <p role="status" className="mb-4 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+          {t.problems.gone}
+        </p>
+      )}
       <div ref={alertsRef} className="scroll-mt-20" />
       {conflict && (
         <ConflictPanel
@@ -295,13 +342,21 @@ function Editor({
           mode={mode}
           onReload={() => {
             if (conflict.current) {
-              setData(structuredClone(conflict.current.data))
+              const current = structuredClone(conflict.current.data)
+              edited.current = false
+              setData(current)
+              setBaseline(current)
+              setChoices({})
               setHash(conflict.current.hash)
             }
             setConflict(null)
           }}
           onKeepMine={() => {
-            if (conflict.current) setHash(conflict.current.hash)
+            if (conflict.current) {
+              edited.current = true
+              setBaseline(structuredClone(conflict.current.data))
+              setHash(conflict.current.hash)
+            }
             setConflict(null)
           }}
         />
@@ -316,22 +371,24 @@ function Editor({
       {serverErrors.length > 0 && (
         <Alert variant="destructive" className="mb-4">
           <AlertTriangle />
-          <AlertTitle>{suspected ? t.errors.suspectedTitle : fromRestore ? t.history.issuesTitle : t.errors.summaryTitle}</AlertTitle>
+          <AlertTitle>{hold ? t.errors.suspectedTitle : fromRestore ? t.history.issuesTitle : t.errors.summaryTitle}</AlertTitle>
           <AlertDescription>
-            <p>{suspected ? t.errors.suspectedBody : fromRestore ? t.history.issuesBody : t.errors.summaryBody}</p>
-            {suspected && (
+            <p>{hold ? t.errors.suspectedBody : fromRestore ? t.history.issuesBody : t.errors.summaryBody}</p>
+            {/* a changed record is a new question: it has to be sent once more first */}
+            {hold && sameData(hold.sent, data) && (
               <div className="mt-2 flex items-center gap-2">
-                <Checkbox id="not-a-secret" checked={notSecret} onCheckedChange={(v) => setNotSecret(v === true)} />
+                <Checkbox id="not-a-secret" checked={hold.ticked} onCheckedChange={(v) => setHold({ ...hold, ticked: v === true })} />
                 <Label htmlFor="not-a-secret">{t.errors.notASecret}</Label>
               </div>
             )}
-            <ul className="mt-2 list-disc space-y-0.5 pl-5">
-              {serverErrors.map((e, i) => {
+            <CappedList
+              className="mt-2 list-disc space-y-0.5 pl-5"
+              items={serverErrors.map((e) => {
                 const own = !e.collection || e.collection === col.name
                 const other = e.collection ? byName.get(e.collection) : undefined
                 const f = own ? pointerToPath(e.path)[0] : undefined
                 return (
-                  <li key={i}>
+                  <>
                     {!own && (
                       <span className="font-medium">
                         {collectionTitleOf(other, e.collection ?? '')}
@@ -340,10 +397,10 @@ function Editor({
                     )}
                     {f && <span className="font-medium">{fieldTitle(col, f)}{t.common.colon}</span>}
                     {issueText(e, meta.collections)}
-                  </li>
+                  </>
                 )
               })}
-            </ul>
+            />
           </AlertDescription>
         </Alert>
       )}
@@ -353,11 +410,7 @@ function Editor({
           <AlertDescription>
             <p>{t.form.clientInvalid}</p>
             {clientInvalid.length > 0 && (
-              <ul className="mt-2 list-disc space-y-0.5 pl-5">
-                {clientInvalid.map((m, i) => (
-                  <li key={i}>{m}</li>
-                ))}
-              </ul>
+              <CappedList className="mt-2 list-disc space-y-0.5 pl-5" items={clientInvalid} />
             )}
           </AlertDescription>
         </Alert>
@@ -369,9 +422,18 @@ function Editor({
             col={col}
             formId="rb-record-form"
             formData={data}
-            onChange={setData}
+            onChange={(d, byUser) => {
+              if (byUser) edited.current = true
+              else if (!edited.current) setBaseline(d)
+              setData(d)
+            }}
             onSubmit={submit}
+            checkIssues={checkIssues}
+            focusPath={focusPath}
+            onFocusMissing={focusProblems}
+            onPending={setPendingText}
             onInvalid={(messages) => {
+              setAttempted(true)
               setClientInvalid(messages)
               showAlerts()
             }}
@@ -389,6 +451,8 @@ function Editor({
           <Save /> {pending ? t.form.saving : t.form.save}
         </Button>
       </div>
+      {/* no onRenew: record values can hold secrets and are not kept in the browser's storage */}
+      <UnsavedGuard dirty={dirty} committing={pending && !leaveTo} />
     </div>
   )
 }

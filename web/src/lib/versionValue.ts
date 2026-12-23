@@ -58,6 +58,21 @@ export function pointerSegments(p: string): string[] {
     .map((x) => x.replace(/~1/g, '/').replace(/~0/g, '~'))
 }
 
+/** The JSON pointer of some segments; the inverse of pointerSegments. */
+export function toPointer(segs: string[]): string {
+  return segs.map((x) => '/' + x.replace(/~/g, '~0').replace(/\//g, '~1')).join('')
+}
+
+/** Whether two record values are the same: the order of keys and keys holding undefined do not count. */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameData(x, b[i]))
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameData(Object.hasOwn(x, k) ? x[k] : undefined, Object.hasOwn(y, k) ? y[k] : undefined))
+}
+
 /** The value at a path of a record, undefined when there is none. */
 export function getAtPath(data: unknown, segs: string[]): unknown {
   let cur: unknown = data

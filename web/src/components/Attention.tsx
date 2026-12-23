@@ -5,9 +5,9 @@ import { t } from '@/i18n'
 import { attention, sourceOf, type AttentionItem, type SourceKey } from '@/lib/attention'
 import { useExpiring } from '@/lib/hooks'
 import { agoText, useInfraCerts, useInfraHosts } from '@/lib/infra'
-import { issueText } from '@/lib/issues'
+import { issueText, problemHref } from '@/lib/issues'
 import { collectionTitleOf } from '@/lib/labels'
-import { hasExpiry, recordHref } from '@/lib/ledger'
+import { canEdit, hasExpiry } from '@/lib/ledger'
 import { useModules } from '@/lib/modulesApi'
 import { displayId } from '@/lib/recordId'
 import type { CheckError, Watch } from '@/lib/types'
@@ -56,7 +56,8 @@ function Problems({ errors }: { errors: CheckError[] }) {
     <ul className="pb-2 pl-11">
       {errors.slice(0, PROBLEMS_SHOWN).map((e, n) => {
         const col = byName.get(e.collection ?? '')
-        const href = col ? (e.id ? recordHref(col.name, e.id) : `/c/${encodeURIComponent(col.name)}`) : '/check'
+        // a record that cannot be opened is left to the problems page
+        const href = problemHref(e, canEdit(meta), byName) ?? (col && !e.id ? `/c/${encodeURIComponent(col.name)}` : '/check')
         return (
           <li key={n}>
             <Link to={href} className="block rounded-lg px-2 py-1.5 outline-none hover:bg-destructive/5 focus-visible:ring-2 focus-visible:ring-ring/60">

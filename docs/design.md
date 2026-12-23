@@ -423,13 +423,39 @@ needed at build time.
 Everything below is driven by the collection model (schema, `refs`, `facets`,
 `list`, `backref_columns`); nothing is written for a particular ledger.
 
-**Record page.** The fields card comes first. Below it, each collection that
+**Record page.** The fields card comes first, then the related records, then the
+record's history, folded until asked for (folded, it shows how many versions were
+found and when the latest was made). Each collection that
 references the record is a tab, with its record count in the tab title. The
 selected tab is kept in the URL hash (`#<collection>`, `#<collection>+generic`),
 so a link or a reload opens the same tab. Each tab has a quick search (matches
 across the columns it shows), a rows-per-page choice (10 / 25 / 50 / all, kept in
 `localStorage` per collection) and simple paging. On a narrow screen the tab bar
 and the tables scroll sideways inside their cards, never the page.
+
+**Adding a related record.** *Add* on a tab opens the form with the reference
+filled in. After saving or cancelling, the person is back on the record and tab
+they came from. The form reads that target from `_return` and accepts only
+`/c/<known collection>/<id>` with an optional `#tab`.
+
+**Validation problems.** A problem leads to the field it is about
+(`?field=<JSON pointer>`): for someone who may edit, to the edit form, scrolled to
+and focused on the field with the message beside it; for others, to the record
+page with the field marked. A record page and its edit form list the record's
+problems either way. A missing or undeclared field is named by the issue's
+`params`. A record that cannot be opened (no id, an item that is not a mapping, an
+id redacted because it holds a secret, a file that is not a collection) is shown
+without a link.
+
+**Unsaved changes.** Leaving the record form with changes asks first; a form that
+was only opened, with the defaults it fills in, has none. Nothing of it is stored
+in the browser, since record values can hold secrets.
+
+**Deleting.** The notice after a delete offers *Restore*, which opens *Deleted
+records* with that record's restore dialog. It is not offered for a collection
+without a key, or when nothing was committed. With `write.mode: pr` nothing
+changes until the pull request is merged, and the console says so after adding,
+editing or deleting.
 
 **General records.** A referencing record whose field holds a literal that the
 ref rule allows (`allow: [all]`; for an array field such as `used_by: [all]`, an

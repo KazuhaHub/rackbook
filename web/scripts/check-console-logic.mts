@@ -18,7 +18,8 @@ import {
   PORT_PATTERN,
 } from '../src/lib/fieldKind.ts'
 import { customFormats } from '../src/lib/formats.ts'
-import { getAtPath, isLongValue, pointerSegments, restoreStep, setAtPath, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
+import { holdConfirmed } from '../src/lib/secretHold.ts'
+import { getAtPath, isLongValue, pointerSegments, restoreStep, sameData, setAtPath, toPointer, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
 import { isSecretName } from '../src/lib/secretName.ts'
 import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
 import { MANY_HOSTS, askedChoice, takeAsked, takeFirst, bulkTargets, choose, filterHosts, groupCounts, keepHosts, manyHosts, matchesHost, setTicked, shownHosts, tally, unfiltered } from '../src/lib/hostFilter.ts'
@@ -46,7 +47,12 @@ import {
   refBackrefTitle,
 } from '../src/lib/labels.ts'
 import { displayText } from '../src/lib/display.ts'
-import { issueText } from '../src/lib/issues.ts'
+import { SHOWN_ISSUES, canOpen, formIssues, ofSibling, issuePlace, issueTarget, issueText, issuesOf, problemHref, toErrorSchema, type Issue } from '../src/lib/issues.ts'
+import Form from '@rjsf/core'
+import validator from '@rjsf/validator-ajv8'
+import type { ErrorSchema } from '@rjsf/utils'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { eventSentence } from '../src/lib/eventSentence.ts'
 import { activateLocale } from '../src/i18n/index.ts'
 import { countryName, flagEmoji, subdivisionCountry } from '../src/lib/countryDisplay.ts'
@@ -1120,6 +1126,93 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('and closed otherwise', mustOpen(FOLDS.throttle, ['nist_cap'], {}, ['oidc.scopes']), false)
   const missing = Object.values(FOLDS).flat().filter((k) => k.split('.').reduce<any>((o, p) => o?.[p], s) === undefined)
   eq('every folded key is a setting', missing, [])
+}
+
+// From a validation problem to its field
+{
+  const at = (path: string, keyword?: string, params?: Record<string, unknown>): Issue => ({ collection: 'firewall', id: 'edge', path, rule: 'schema', message: 'm', keyword, params })
+  eq('target: the pointer', issueTarget(at('/ports/1/port', 'maximum', { limit: 1 })), ['ports', '1', 'port'])
+  eq('target: a missing field', issueTarget(at('', 'required', { missing: ['name', 'x'] })), ['name'])
+  eq('target: missing inside a row', issueTarget(at('/ports/0', 'required', { missing: ['port'] })), ['ports', '0', 'port'])
+  eq('target: dependentRequired and dependencies', [issueTarget(at('', 'dependentRequired', { property: 'a', missing: ['b'] })), issueTarget(at('', 'dependencies', { missing: ['b'] }))], [['b'], ['b']])
+  eq('target: an undeclared field', issueTarget(at('', 'additionalProperties', { properties: ['colour'] })), ['colour'])
+  eq('target: none', [issueTarget(at('')), issueTarget({ message: 'm' }), issueTarget(at('', 'required'))], [[], [], []])
+
+  const schema = { type: 'object', properties: { ports: { type: 'array', title: 'Ports', items: { type: 'object', properties: { protocol: { type: 'string', title: 'Protocol' } } } } } }
+  for (const [loc, item] of [['zh-CN', '第 2 项'], ['zh-TW', '第 2 項'], ['en-US', 'Item 2']] as const) {
+    await activateLocale(loc)
+    eq(`place in ${loc}`, issuePlace(at('/ports/1/protocol'), schema), `Ports · ${item} · Protocol`)
+  }
+  eq('place: none and undeclared', [issuePlace(at(''), schema), issuePlace(at('/other'), undefined)], ['', 'other'])
+
+  const known = new Set(['firewall'])
+  eq('can open', canOpen(at('/name'), known), true)
+  eq('cannot open', [
+    canOpen({ message: 'm' }, known),
+    canOpen({ ...at(''), id: '' }, known),
+    canOpen({ ...at(''), collection: '.rackbook/tokens.yml' }, known),
+    canOpen({ ...at(''), id: '#3', rule: 'yaml' }, known),
+    canOpen({ ...at(''), id: 'pass…~1a2b3c4d' }, known),
+  ], [false, false, false, false, false])
+  eq('a position id of another rule opens', canOpen({ ...at(''), id: '#3' }, known), true)
+  eq('href for an editor', problemHref(at('/ports/1/port'), true, known), '/c/firewall/edge/edit?field=%2Fports%2F1%2Fport')
+  eq('href for a viewer', problemHref(at('', 'required', { missing: ['name'] }), false, known), '/c/firewall/edge?field=%2Fname')
+  eq('href without a field', problemHref(at(''), true, known), '/c/firewall/edge/edit')
+  eq('href of a record that cannot be opened', problemHref({ ...at(''), id: '' }, true, known), null)
+  eq('the problems of one record', issuesOf([at('/a'), { ...at('/b'), id: 'x' }, { ...at('/c'), collection: 'y' }], 'firewall', 'edge').map((e) => e.path), ['/a'])
+
+  for (const segs of [[], ['a'], ['a/b', 'm~n', '0'], ['~1']]) eq(`toPointer round trip ${segs.join(',')}`, pointerSegments(toPointer(segs)), segs)
+
+  eq('sameData: key order and undefined keys', [sameData({ a: 1, b: [{ c: 2, d: undefined }] }, { b: [{ c: 2 }], a: 1 }), sameData(undefined, undefined)], [true, true])
+  eq('"not a secret" counts only when ticked, and only for what was held', [
+    holdConfirmed(null, { a: 1 }),
+    holdConfirmed({ sent: { a: 1 }, ticked: false }, { a: 1 }),
+    holdConfirmed({ sent: { a: 1, b: undefined }, ticked: true }, { a: 1 }),
+    holdConfirmed({ sent: { a: 1 }, ticked: true }, { a: 2 }),
+  ], [false, false, true, false])
+  eq('sameData: differences', [sameData({ a: 1 }, { a: '1' }), sameData([1, 2], [2, 1]), sameData({ a: [] }, {}), sameData([], {}), sameData(null, {}), sameData({ a: false }, {})], [false, false, false, false, false, false])
+
+  await activateLocale('en-US')
+  const tree = toErrorSchema(
+    [at('', 'required', { missing: ['name'] }), at('/ports/1/protocol', 'maxLength', { limit: 3 }), at('', 'additionalProperties', { properties: ['colour'] }), { ...at('/name'), collection: 'other' }],
+    { properties: { name: {}, ...schema.properties } },
+    'firewall',
+    new Set(['ports']),
+  )
+  eq('errors at their fields', Object.keys(tree).sort(), ['name', 'ports'])
+  eq('a whole-field widget gets the place', [Object.keys(tree.ports), tree.ports.__errors?.[0].startsWith('Item 2 · Protocol: ')], [['__errors'], true])
+  const nested = toErrorSchema([at('/ports/1/protocol')], schema, 'firewall')
+  eq('else the error stays nested', nested.ports['1'].protocol.__errors, ['m'])
+  const twice = toErrorSchema([at('/name'), at('/name')], { properties: { name: {} } }, 'firewall')
+  eq('the same message once', twice.name.__errors, ['m'])
+  const rows = Array.from({ length: 100 }, (_, i) => at(`/ports/${i}/protocol`))
+  const capped = toErrorSchema(rows, schema, 'firewall', new Set(['ports']))
+  eq('many messages under one field are cut', capped.ports.__errors?.length, SHOWN_ISSUES + 1)
+
+  eq('a sibling with a longer name', [
+    ofSibling('root_router_ip', ['router'], { properties: { router: {}, router_ip: {} } }),
+    ofSibling('root_router_ip', ['router'], { properties: { router: { properties: { ip: {} } } } }),
+    ofSibling('root_a_0_port_range', ['a', '0', 'port'], { properties: { a: { type: 'array', items: { properties: { port: {}, port_range: {} } } } } }),
+  ], [true, false, true])
+
+  // the form library does not validate what it opens with: the check's messages must be at their fields before any change
+  const record = { type: 'object', required: ['name'], properties: { name: { type: 'string' }, kind: { type: 'string', enum: ['a'] } } }
+  const problems = [at('/kind', 'enum', { allowed: ['a'] }), at('', 'required', { missing: ['name'] })]
+  const render = (validated: boolean) =>
+    renderToStaticMarkup(
+      createElement(Form, {
+        schema: record,
+        formData: { kind: 'b' },
+        validator,
+        liveValidate: true,
+        extraErrors: toErrorSchema(formIssues(problems, validated, new Set()), record, 'firewall') as ErrorSchema,
+        showErrorList: false,
+      }),
+    )
+  const opened = render(false)
+  eq('an opened form has the messages', problems.map((p) => opened.includes(issueText(p, [{ name: 'firewall', schema: record }]))), [true, true])
+  eq('the form itself reports none on opening', render(true).includes('error-detail'), false)
+  await activateLocale('zh-CN')
 }
 
 if (failed) process.exit(1)
