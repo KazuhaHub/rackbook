@@ -356,6 +356,9 @@ func TestSizeOfMaskedFiles(t *testing.T) {
 	if large > 12*small {
 		t.Errorf("%d lines: %v, %d lines: %v", many/4, small, many, large)
 	}
+	if v := viewFile([]byte(flat(maxMasked/line+1000)), true); v.hidden != 0 || v.withheld {
+		t.Errorf("over the limit, nothing to hide: %v %v", v.withheld, v.hidden)
+	}
 	if v := viewFile([]byte("token: zq1\n"+flat(maxMasked/line)), true); !v.withheld || v.hidden != 1 {
 		t.Errorf("over the limit: %v %v", v.withheld, v.hidden)
 	}
