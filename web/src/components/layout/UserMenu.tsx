@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import { ChevronsUpDown, Lock, LogOut, UserRound, Users } from 'lucide-react'
+import { ChevronsUpDown, Lock, LogOut, UserRound } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu,
@@ -77,11 +77,6 @@ export function UserMenu() {
         <DropdownMenuItem render={<Link to="/account" />}>
           <UserRound /> {t.auth.menu.account}
         </DropdownMenuItem>
-        {u?.canAdmin && (
-          <DropdownMenuItem render={<Link to="/admin/users" />}>
-            <Users /> {t.auth.menu.users}
-          </DropdownMenuItem>
-        )}
         <LanguageSubmenu user={u} />
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={() => void logout()}>

@@ -1,18 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from './api'
 import type { Impact, ModuleList, ModuleSettings } from './modules'
+import type { Watch } from './types'
 
 const seg = (s: string) => encodeURIComponent(s)
 
 export const modulesKey = ['rb', 'modules'] as const
 
-export function useModules(enabled = true, refetchMs?: number) {
+export function useModules(enabled = true, refetchMs?: number, watch?: Watch) {
   return useQuery({
     queryKey: modulesKey,
     queryFn: () => apiFetch<ModuleList>('/modules'),
     enabled,
     staleTime: 10_000,
     refetchInterval: refetchMs,
+    ...watch,
   })
 }
 

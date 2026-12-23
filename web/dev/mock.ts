@@ -928,6 +928,15 @@ export function mockApi(root: string): Plugin {
       if (cname === 'groups') return send(res, 200, infraMock.groups()), true
       if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: infraMock.commits() }), true
     }
+    // the module list, its one module's last run failed (the demo runs no module)
+    if (head === 'modules' && !cname && method === 'GET' && user.canAdmin) {
+      const at = (minsAgo: number) => new Date(Date.now() - minsAgo * 60_000).toISOString()
+      const run = { started: at(61), finished: at(60), status: 'failed', counts: { created: 0, updated: 0, revoked: 0, sent: 0 }, error: 'the identity provider refused the request' }
+      return send(res, 200, { now: at(0), historyKept: true, modules: [{
+        ...modules[0], type: 'entra', token: 'entra', tokenStatus: 'active', readOnly: false, settings: {}, version: '1', paused: false, status: 'failed',
+        lastRun: run, lastOk: at(24 * 60), runs: [run], runRequest: null, schedule: { times: ['06:00'], timezone: 'UTC', default: true }, nextRun: null, due: false, keys: [],
+      }] }), true
+    }
     if (head === 'expiring' && method === 'GET') {
       const days = Number(url.searchParams.get('days') ?? 30)
       const only = url.searchParams.getAll('collection')

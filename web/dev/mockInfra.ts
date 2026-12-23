@@ -51,7 +51,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
     const role = roles[i % roles.length]
     const name = `${role}-${String(Math.floor(i / roles.length) + 1).padStart(2, '0')}`
     hosts.push({ name, groups: ['managed', role], content: `tailscale_ip: 100.64.${1 + Math.floor(i / 250)}.${1 + (i % 250)}\nfeatures: {}\n`, saved: false, secrets: [], secretsBase: sha(name) })
-    if (i % 23 !== 11) reports[name] = { applied: i % 19 === 7 ? oldHead : head, result: i % 29 === 3 ? 'failed' : 'ok', at: start - 299_000 }
+    if (i % 23 !== 11) reports[name] = { applied: i % 19 === 7 ? oldHead : head, result: i % 29 === 3 ? 'failed' : 'ok', at: start - (i % 37 === 9 ? 2 * 86400_000 : 299_000) }
     if (i % 31 !== 5) extra.push(name)
   }
   const fp = (s: string) => 'SHA256:' + s.padEnd(43, 'x').slice(0, 43)
@@ -101,7 +101,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
   }
   const row = (h: Host) => {
     const rep = report(h.name)
-    return { name: h.name, groups: h.groups, hasVars: h.content !== null, features: features(h).map(([n]) => n), ...(rep ? { report: rep } : {}), behind: !!rep && rep.appliedCommit !== head }
+    return { name: h.name, groups: h.groups, hasVars: h.content !== null, features: features(h).map(([n]) => n), ...(rep ? { report: rep } : {}), behind: !!rep && rep.appliedCommit !== head, managed: h.groups.includes('managed') }
   }
 
   const conflict = (path: string, before: string, after: string): Reply => ({ status: 409, body: { error: 'conflict', message: 'the file changed', reason: 'changed', later: [], files: [path], diffs: [diffOf(path, before, after)] } })

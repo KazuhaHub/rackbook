@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -365,6 +366,12 @@ func (r *Repo) Host(name string) (*HostDetail, error) {
 		}
 	}
 	return nil, ErrNoHost
+}
+
+// Managed reports whether the host is in the managed group; without such a group (Rules.ManagedGroup "") every host counts.
+func (r *Repo) Managed(h Host) bool {
+	g := r.o.Rules.ManagedGroup
+	return g == "" || slices.Contains(h.Groups, g)
 }
 
 // HostDetails returns every host with its variables, reading the inventory

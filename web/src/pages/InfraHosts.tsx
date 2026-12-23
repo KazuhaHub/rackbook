@@ -1,4 +1,4 @@
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
@@ -7,13 +7,14 @@ import { HubBanner, InfraFrame, LoadError, RepoLine } from '@/components/infra/I
 import { useHostFilter } from '@/hooks/use-host-filter'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
+import { isBadResult } from '@/lib/applyState'
+import { hostCondition } from '@/lib/attention'
+import { askedChoice } from '@/lib/hostFilter'
 import { shortHash, useInfraHosts } from '@/lib/infra'
 import { useMeta } from '@/providers/meta'
 
-const isBad = (result: string) => result === 'failed' || result === 'rejected' || result === 'unreachable'
-
 export function ResultBadge({ result }: { result: string }) {
-  const bad = isBad(result)
+  const bad = isBadResult(result)
   return <Badge variant={bad ? 'destructive' : 'secondary'}>{t.infra.result[result] ?? result}</Badge>
 }
 
@@ -21,11 +22,16 @@ export default function InfraHosts() {
   const { meta } = useMeta()
   const q = useInfraHosts(!!meta.user?.canInfra)
   const byName = new Map(q.data?.hosts.map((h) => [h.name, h]))
+  const condition = (name: string) => {
+    const h = byName.get(name)
+    return h && hostCondition(h, q.data?.hub.time)
+  }
+  const { search, key } = useLocation()
   const filter = useHostFilter(q.data?.hosts ?? [], [
-    { key: 'failed', label: t.infra.hostFilter.status.failed, optional: true, bad: true, is: (h) => isBad(byName.get(h)?.report?.result ?? '') },
-    { key: 'behind', label: t.infra.hostFilter.status.behind, optional: true, is: (h) => !!byName.get(h)?.report && !!byName.get(h)?.behind },
-    { key: 'noReport', label: t.infra.hostFilter.status.noReport, optional: true, is: (h) => !byName.get(h)?.report },
-  ])
+    { key: 'failed', label: t.infra.hostFilter.status.failed, optional: true, bad: true, is: (h) => isBadResult(byName.get(h)?.report?.result ?? '') },
+    { key: 'behind', label: t.infra.hostFilter.status.behind, optional: true, is: (h) => condition(h) === 'behind' },
+    { key: 'noReport', label: t.infra.hostFilter.status.noReport, optional: true, is: (h) => condition(h) === 'noReport' },
+  ], { at: search ? key : '', choice: askedChoice(search) })
   return (
     <InfraFrame page="hosts">
       <HubBanner hub={q.data?.hub} />
@@ -79,7 +85,7 @@ export default function InfraHosts() {
                             {h.report.message && <div className="mt-1 max-w-64 text-xs break-words text-muted-foreground">{h.report.message}</div>}
                           </>
                         ) : (
-                          <span className="text-muted-foreground">{t.infra.hosts.noReport}</span>
+                          <span className="text-muted-foreground">{h.managed ? t.infra.hosts.noReport : t.infra.hosts.unmanaged}</span>
                         )}
                       </td>
                       <td className="px-4 py-2.5">

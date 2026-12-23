@@ -2,7 +2,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { dataProvider } from './dataProvider'
 import { ApiError } from '@/lib/api'
-import type { CheckResult, Collection, Meta } from '@/lib/types'
+import type { CheckResult, Collection, Meta, Watch } from '@/lib/types'
 
 type MetaCtx = {
   meta: Meta
@@ -52,11 +52,12 @@ export function useCollection(name: string | undefined): Collection | undefined 
   return useMeta().byName.get(name ?? '')
 }
 
-export function useCheck() {
+export function useCheck(watch?: Watch) {
   return useQuery({
     queryKey: ['rb', 'check'],
     queryFn: async () => (await dataProvider.custom!({ url: '/check', method: 'get' })).data as CheckResult,
     staleTime: 30_000,
+    ...watch,
   })
 }
 

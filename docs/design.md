@@ -409,8 +409,8 @@ Forms: `@rjsf/core` with its shadcn theme, driven by the collection's JSON
 Schema (the same schema the server validates with; server-side errors are
 mapped back onto fields). UI copy in Chinese, kept in one strings file.
 
-Pages: dashboard (counts, check status, recent commits) · one list page per
-collection (global search, per-column filter, facet chips, sorting, column
+Pages: home (what needs attention, collections, recent commits) · one list page per
+collection (header search over pages, hosts and records, per-column filter, facet chips, sorting, column
 visibility) · record detail with reverse references (device → its addresses
 and services) · create / edit / delete with "who changed it last" from
 `git log`. Dark mode follows the system.
