@@ -424,11 +424,3 @@ export function SavedNotice({ saved, onDismiss, className = 'mb-4' }: { saved: S
     </div>
   )
 }
-
-export function EditLink({ to, children }: { to: string; children: React.ReactNode }) {
-  return (
-    <Link to={to} className="text-sm text-primary underline-offset-4 hover:underline">
-      {children}
-    </Link>
-  )
-}

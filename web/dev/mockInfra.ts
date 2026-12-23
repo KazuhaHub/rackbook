@@ -63,7 +63,7 @@ function unmaskVars(current: string, edited: string) {
   return after.shown === edited ? text : null
 }
 
-export function createInfraMock(sshMode: string, hostCount = 0) {
+export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false) {
   const start = Date.now()
   let head = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
   const oldHead = '0123456789abcdef0123456789abcdef01234567'
@@ -269,7 +269,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
         ...(r.report ? { report: r.report } : {}),
         host: {
           name: h.name, groups: h.groups, hasVars: r.hasVars,
-          vars: h.content === null ? undefined : demo ? h.content + '    token: (hidden)\n' : masked.page,
+          vars: h.content === null || (unmasked && masked.lines.length) ? undefined : demo ? h.content + '    token: (hidden)\n' : masked.page,
           hidden: demo ? 1 : masked.lines.length,
           features: features(h).map(([n, settings]) => ({ name: n, enabled: true, settings })).concat([{ name: 'old-feature', enabled: false, settings: {} }]),
         },
@@ -279,6 +279,8 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
       const h = hosts.find((x) => x.name === name)
       if (!h) return null
       const masked = maskVars(h.content ?? '')
+      // as the server answers when it cannot give each hidden value a line of its own: no text at all
+      if (unmasked && masked.lines.length) return { path: varsPath(h), exists: true, base: varsBase(h), hidden: masked.lines.length, content: '' }
       return { path: varsPath(h), exists: h.content !== null, base: varsBase(h), hidden: masked.lines.length, content: masked.shown, ...(masked.lines.length ? { masked: true } : {}) }
     },
     secrets(name: string) {
