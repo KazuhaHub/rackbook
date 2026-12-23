@@ -1,6 +1,7 @@
 // The fresh sign-in of the demo (MOCK_FRESH, see the header of dev/mock.ts): what the server answers for a change that needs one, in the
 // shape of internal/auth/reauth.go. The sign-in is stale from the start; renewing it (the sso link, the local password page) makes it
-// fresh for 12 hours. For a passkey the in-place prompt is answered with an error, so that its failure line shows without an
+// fresh for 12 hours. Creating a token and the test sign-in ask sso and local for the short window of a recent sign-in instead
+// (reauth_required, internal/auth/reauth.go), stale from the start too. For a passkey the in-place prompt is answered with an error, so that its failure line shows without an
 // authenticator.
 export type FreshKind = 'sso' | 'passkey' | 'local' | 'unavailable' | 'nofactor'
 
@@ -21,6 +22,7 @@ const MESSAGE: Record<string, string> = {
 export function createFreshMock(flag: string | undefined) {
   const kind = KINDS.includes(flag ?? '') ? (flag as FreshKind) : undefined
   let freshAt = 0
+  let recentAt = 0
   const renewable = kind === 'sso' || kind === 'passkey' || kind === 'local'
   const isFresh = () => !kind || (renewable && Date.now() - freshAt < FRESH_SECONDS * 1000)
 
@@ -35,6 +37,14 @@ export function createFreshMock(flag: string | undefined) {
       }
     }
     return { error: 'fresh_signin_required', message: MESSAGE[kind], method: kind, signin: SIGNIN[kind], maxAgeSeconds: FRESH_SECONDS, ...(freshAt ? { signedInAt: new Date(freshAt).toISOString() } : {}) }
+  }
+
+  /** The 403 body of an action that needs a recent sign-in (parts: the path after /api, split), or null. A passkey session is never asked. */
+  function recentRefusal(method: string, parts: string[]): Record<string, unknown> | null {
+    const [head, a, b, c] = parts
+    const needs = method === 'POST' && head === 'admin' && ((a === 'tokens' && !b) || (a === 'signin' && b === 'sso' && c === 'test'))
+    if (!needs || (kind !== 'sso' && kind !== 'local') || Date.now() - recentAt < 600_000) return null
+    return { error: 'reauth_required', message: MESSAGE[kind], reauth: kind === 'sso' ? '/auth/oidc/start?return=/' : SIGNIN.local }
   }
 
   /** What GET /api/infra/write and the console's state say about it. */
@@ -70,9 +80,15 @@ export function createFreshMock(flag: string | undefined) {
     refusal,
     state,
     gated,
+    recentRefusal,
     isFresh,
-    /** The person signed in again (the sso link, the local password page). */
+    /** Any sign-in at the provider or on the local page makes it recent. */
+    signedIn() {
+      recentAt = Date.now()
+    },
+    /** The person signed in again for the fresh sign-in (the sso link with fresh=1, the local password page). */
     renew() {
+      recentAt = Date.now()
       if (renewable && kind !== 'passkey') freshAt = Date.now()
     },
   }

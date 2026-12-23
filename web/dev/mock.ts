@@ -15,6 +15,8 @@
 // save a version conflict (so does a commit message with the word "conflict"). Removing the last admin or the
 // caller's own admin entry is refused as the server refuses it. MOCK_AUTH_MODE=none shows the no-sign-in banner and
 // MOCK_LEGACY_EDITORS=a@x,b@x the read-only note about the legacy auth.editors list.
+// The people of Users (MOCK_LOGIN=1) get their role from those lists: by their own entry, *@example.com, a group, an app role, as auditor
+// only, a local account and one with no role; MOCK_PEOPLE=<n> adds people up to n in all, to see the list when it is long.
 // MOCK_SIGNIN=<scenarios> picks what the Sign-in & security page (/admin/signin, with MOCK_LOGIN=1) shows: the secrets set or not, the
 // deployment's environment override, the pins, the banners, a conflict, a pull request, a refused change, ... (list in dev/mockSignIn.ts).
 // MOCK_ACCOUNTS=<scenarios> picks what My account of a local account (/account, with MOCK_ACCOUNT_KIND=local, or any page with ?as=local) and
@@ -41,7 +43,8 @@
 // with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
 // nofactor (a local account with no second factor, reason no_second_factor). Renewing makes it fresh for 12 hours: the sso link
 // (/auth/oidc/start?fresh=1) and the local page (/auth/local/reauth, demo / demo-password-1 / 123456) do it; passkey cannot be renewed
-// (the demo has no authenticator: the prompt ends in its failure line). Add MOCK_LOGIN=1 for the account page and the roles and sign-in
+// (the demo has no authenticator: the prompt ends in its failure line). Creating a token and the test sign-in answer reauth_required for
+// sso and local until any sign-in at the provider or on that page (then for 10 minutes); passkey is never asked. Add MOCK_LOGIN=1 for the account page and the roles and sign-in
 // editors (/admin/users, /admin/signin), and ?as=local (MOCK_ACCOUNTS) for the local account and the accounts editor.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -511,7 +514,7 @@ export function mockApi(root: string): Plugin {
     admin: [...(roleFrom.includes('identity') ? [user.id] : []), 'owner@example.com', `group:${mockGroup}`],
     editor: ['*@example.com', 'app-role:Rackbook.Editor', 'local:bob'],
     viewer: ['guest@example.com', 'oauth:partner:*', 'oidc:00000000-1111-2222-3333-444444444444', 'local:ghost'],
-    auditors: ['audie@example.com', 'app-role:Rackbook.Auditor', 'local:erin'],
+    auditors: ['audie@example.org', 'app-role:Rackbook.Auditor', 'local:erin'],
   }
   // the local accounts of the mock: bob can sign in, erin is disabled, and nobody is called ghost
   const localAccounts = [
@@ -520,10 +523,14 @@ export function mockApi(root: string): Plugin {
   ]
   const rolesVersion = (l: RoleLists) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16)
   const fold = (x: string) => x.replace(/[A-Z]/g, (c) => c.toLowerCase())
-  const rolesMatch = (e: string, identityOnly: boolean) => {
+  type Subject = { id: string; groups: string[]; appRoles: string[] }
+  const caller = (): Subject => ({ id: user.id, groups: callerGroups, appRoles: callerAppRoles })
+  const rolesMatch = (who: Subject, e: string, identityOnly: boolean) => {
     const k = kindOf(e)
-    const me = fold(user.id)
+    const me = fold(who.id)
     const s = fold(e.trim())
+    // a local account is matched by local: entries alone
+    if (me.startsWith('local:')) return k === 'local' && (s === 'local:*' || s === me)
     switch (k) {
       case 'any':
         return true
@@ -532,30 +539,30 @@ export function mockApi(root: string): Plugin {
       case 'domain':
         return me.endsWith(s.slice(1))
       case 'group':
-        return !identityOnly && callerGroups.includes(s.slice(6).trim())
+        return !identityOnly && who.groups.includes(s.slice(6).trim())
       case 'app-role':
-        return !identityOnly && callerAppRoles.includes(e.trim().slice(9).trim())
+        return !identityOnly && who.appRoles.includes(e.trim().slice(9).trim())
       default:
         return false
     }
   }
-  /** The caller's role and auditor flag under some lists, as the server's evaluator gives them. */
-  const rolesCap = (l: RoleLists) => {
-    const roleIn = (identityOnly: boolean) => (['admin', 'editor', 'viewer'] as const).find((n) => l[n].some((e) => rolesMatch(e, identityOnly)))
+  /** A person's role and auditor flag (the caller's, if none is named) under some lists, as the server's evaluator gives them. */
+  const rolesCap = (l: RoleLists, who: Subject = caller()) => {
+    const roleIn = (identityOnly: boolean) => (['admin', 'editor', 'viewer'] as const).find((n) => l[n].some((e) => rolesMatch(who, e, identityOnly)))
     const full = roleIn(false)
-    const auditor = l.auditors.some((e) => rolesMatch(e, false))
+    const auditor = l.auditors.some((e) => rolesMatch(who, e, false))
     const from = new Set<string>()
-    for (const e of full ? l[full].filter((x) => rolesMatch(x, false)) : []) from.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
+    for (const e of full ? l[full].filter((x) => rolesMatch(who, x, false)) : []) from.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
     const aud = new Set<string>()
-    for (const e of l.auditors.filter((x) => rolesMatch(x, false))) aud.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
+    for (const e of l.auditors.filter((x) => rolesMatch(who, x, false))) aud.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
     const byId = roleIn(true)
     return {
       role: full ?? (auditor ? 'viewer' : 'none'),
       auditor,
       roleFrom: [...from].sort(),
       auditorFrom: [...aud].sort(),
-      byIdentity: byId ?? (l.auditors.some((e) => rolesMatch(e, true)) ? 'viewer' : 'none'),
-      auditorByIdentity: l.auditors.some((e) => rolesMatch(e, true)),
+      byIdentity: byId ?? (l.auditors.some((e) => rolesMatch(who, e, true)) ? 'viewer' : 'none'),
+      auditorByIdentity: l.auditors.some((e) => rolesMatch(who, e, true)),
     }
   }
   const rolesNotes = (e: string, list: string, l: RoleLists) => {
@@ -717,6 +724,7 @@ export function mockApi(root: string): Plugin {
     }
     if (p.startsWith('/auth/local/') && method === 'POST') return localAuthDemo(p, await readBody(req), res), true
     if (p === '/auth/oidc/start' && method === 'GET') {
+      freshMock.signedIn()
       // the console's fresh sign-in (MOCK_CONSOLE=stale): the provider is not there, the person is simply back at the page they came from
       if (url.searchParams.get('fresh') === '1') {
         consoleMock.signedInAgain()
@@ -739,6 +747,8 @@ export function mockApi(root: string): Plugin {
       const refused = freshMock.refusal()
       if (refused) return send(res, 403, refused), true
     }
+    const stale = freshMock.recentRefusal(method, parts)
+    if (stale) return send(res, 403, stale), true
     if (head === 'meta' && method === 'GET') return send(res, 200, meta(req)), true
     if (head === 'account' && cname === 'preferences' && method === 'PUT') {
       const body = await readBody(req)
@@ -766,15 +776,29 @@ export function mockApi(root: string): Plugin {
       return send(res, 200, { ok: true }), true
     }
     if (login && head === 'admin' && cname === 'users' && method === 'GET') {
-      return send(res, 200, {
-        passkeysEnabled: false,
-        users: [
-          { id: user.id, name: user.name, method: 'oidc', role: user.role, ...('auditor' in user ? { auditor: true } : {}), seen: true, lastSeen: new Date().toISOString(), passkeys: [] },
-          { id: 'audie@example.com', name: 'Audie', method: 'oidc', role: 'viewer', auditor: true, seen: true, lastSeen: new Date(Date.now() - 7200000).toISOString(), passkeys: [] },
-          { id: 'ed@kazuha.org', name: 'Ed', method: 'oidc', role: 'editor', seen: true, lastSeen: new Date(Date.now() - 3600000).toISOString(), passkeys: [] },
-          { id: 'former@example.com', role: 'none', seen: false, passkeys: [] },
-        ],
-      }), true
+      // roles and the auditor flag follow the lists, so a change on the page shows
+      const person = (id: string, name: string | undefined, hours: number | undefined, more: { method?: string; groups?: string[]; appRoles?: string[] } = {}) => {
+        const cap = rolesCap(roleLists, { id, groups: more.groups ?? [], appRoles: more.appRoles ?? [] })
+        return {
+          id, ...(name ? { name } : {}), ...(hours === undefined ? { seen: false } : { method: more.method ?? 'oidc', seen: true, lastSeen: new Date(Date.now() - hours * 3600000).toISOString() }),
+          role: cap.role, ...(cap.auditor ? { auditor: true } : {}), passkeys: [],
+        }
+      }
+      const users = [
+        person(user.id, user.name, 0, { groups: callerGroups, appRoles: callerAppRoles }),
+        person('owner@example.com', 'Olive', 5),
+        person('sam@example.com', 'Sam', 1),
+        person('gail@example.org', 'Gail', 3, { groups: [mockGroup] }),
+        person('ann@example.org', 'Ann', 4, { appRoles: ['Rackbook.Editor'] }),
+        person('audie@example.org', 'Audie', 2),
+        person('local:bob', 'Bob', 6, { method: 'local' }),
+        person('former@example.org', undefined, undefined),
+      ]
+      for (let i = users.length; i < (Number(process.env.MOCK_PEOPLE) || 0); i++) {
+        const domain = i % 3 === 0 ? 'example.com' : 'example.org'
+        users.push(person(`person-${i}@${domain}`, `Person ${i}`, i, i % 7 === 0 ? { groups: [mockGroup] } : {}))
+      }
+      return send(res, 200, { passkeysEnabled: false, users }), true
     }
     if (head === 'admin' && cname === 'tokens') {
       // API tokens: kept in memory. A creator whose role comes only from groups or app roles is refused, as the server does.
@@ -986,8 +1010,8 @@ export function mockApi(root: string): Plugin {
         enabled: true, max: 5000,
         identities: [
           { identity: user.id, name: user.name, role: user.role, ...('auditor' in user ? { auditor: true } : {}), lastSignIn: ago(2), method: 'oidc' },
-          { identity: 'ed@kazuha.org', name: 'Ed', role: 'viewer', lastSignIn: ago(60), method: 'oidc' },
-          { identity: 'audie@example.com', name: 'Audie', role: 'viewer', auditor: true, lastSignIn: ago(120), method: 'oidc' },
+          { identity: 'ann@example.org', name: 'Ann', role: 'editor', lastSignIn: ago(60), method: 'oidc' },
+          { identity: 'audie@example.org', name: 'Audie', role: 'viewer', auditor: true, lastSignIn: ago(120), method: 'oidc' },
         ],
       }), true
     }
@@ -1024,8 +1048,8 @@ export function mockApi(root: string): Plugin {
         { time: ago(2), area: 'audit', kind: 'login', seq: 51, identity: user.id, name: user.name, method: 'oidc', role: roleOf, addr: '203.0.113.0' },
         { time: ago(40), area: 'audit', kind: 'login_refused', seq: 50, identity: 'guest@example.com', reason: 'no_role', method: 'oidc' },
         // a role that changed after rackbook.yml did (seen lazily), one seen at sign-in, an auditor flag, and a sign-in whose groups were cut off
-        { time: ago(8), area: 'audit', kind: 'role_changed', seq: 53, identity: 'ed@kazuha.org', name: 'Ed', method: 'oidc', from: 'editor', to: 'viewer', auditor_from: false, auditor_to: false, cause: 'config' },
-        { time: ago(12), area: 'audit', kind: 'role_changed', seq: 52, identity: 'audie@example.com', name: 'Audie', method: 'oidc', from: 'viewer', to: 'viewer', auditor_from: false, auditor_to: true, cause: 'sign_in', addr: '203.0.113.0' },
+        { time: ago(8), area: 'audit', kind: 'role_changed', seq: 53, identity: 'ann@example.org', name: 'Ann', method: 'oidc', from: 'viewer', to: 'editor', auditor_from: false, auditor_to: false, cause: 'config' },
+        { time: ago(12), area: 'audit', kind: 'role_changed', seq: 52, identity: 'audie@example.org', name: 'Audie', method: 'oidc', from: 'viewer', to: 'viewer', auditor_from: false, auditor_to: true, cause: 'sign_in', addr: '203.0.113.0' },
         { time: ago(20), area: 'audit', kind: 'login', seq: 49, identity: 'big@example.com', name: 'Big Groups', method: 'oidc', role: 'viewer', groups: 'overage', addr: '203.0.113.0' },
         { time: ago(25), area: 'audit', kind: 'account_disabled', seq: 48, identity: 'cli', method: 'cli', target: 'local:erin' },
         { time: ago(26 * 60), area: 'audit', kind: 'chain_problem', seq: 44, code: 'cut_from_end', detail: ['seq=41'] },

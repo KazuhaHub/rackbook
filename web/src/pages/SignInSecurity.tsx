@@ -5,12 +5,15 @@ import { CircleAlert, ExternalLink, GitPullRequest, Info, LockKeyhole, RotateCcw
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DiffView } from '@/components/types/DiffView'
+import { ActionError } from '@/components/ActionError'
 import { EmptyState, PageHeader } from '@/components/common'
+import { focusPage, SaveBar } from '@/components/infra/EditReview'
 import { BannerAlert } from '@/components/signin/fields'
 import { SecurityTab } from '@/components/signin/SecurityTab'
 import { SSOTab } from '@/components/signin/SSOTab'
@@ -30,7 +33,7 @@ import {
   type SignInView,
   type Trial,
 } from '@/lib/signinApi'
-import { dropDraft, keepDraft, noSecrets, sameSettings, secretsEmpty, takeDraft, validate } from '@/lib/signinDraft'
+import { changedKeys, dropDraft, isSSOKey, keepDraft, noSecrets, sameSettings, secretsEmpty, takeDraft, validate } from '@/lib/signinDraft'
 import { useMeta } from '@/providers/meta'
 
 /** The words for a failed request, by the code the server answered. */
@@ -98,10 +101,13 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
   const [preview, setPreview] = useState<{ draft: SignInSettings; secrets: string; data: SignInPreview } | null>(null)
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
-  const [failure, setFailure] = useState('')
+  const [failure, setFailure] = useState<unknown>(null)
+  const [reviewing, setReviewing] = useState(false)
   const [opened, setOpened] = useState<{ url: string } | null>(null)
   const [testing, setTesting] = useState(false)
-  const [testFail, setTestFail] = useState('')
+  // the save bar that opened the review is going away: focus goes to the page
+  const barGone = useRef(false)
+  const [testFail, setTestFail] = useState<unknown>(null)
   const [trialShown, setTrialShown] = useState(true)
 
   const locked = view.readOnly || !view.loads || !view.auditAvailable
@@ -113,7 +119,13 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
   const dirty = settingsDirty || !secretsEmpty(out)
   const fresh = preview !== null && sameSettings(preview.draft, draft) && preview.secrets === secretsKey
   const p = fresh ? preview.data : null
-  const changeCount = (p?.changes.length ?? 0) + out.clear.length + Object.keys(out.set).length
+  const secretCount = out.clear.length + Object.keys(out.set).length
+  const changeCount = (p?.changes.length ?? 0) + secretCount
+  const changed = changedKeys(view.settings, draft)
+  const refused = [p?.refusal?.field, ...(p?.refusal?.fields?.map((f) => f.field) ?? [])].filter((f): f is string => !!f)
+  const wrong = [...Object.keys(problems), ...refused]
+  const tabProblem = (sso: boolean) =>
+    wrong.some((k) => isSSOKey(k) === sso) && <TriangleAlert role="img" aria-label={L.tabProblem} className="size-3.5 text-destructive" />
 
   const onError = (e: unknown) => {
     if (e instanceof ApiError && e.code === 'conflict') {
@@ -121,31 +133,38 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
       setPreview(null)
       return
     }
-    setFailure(failureText(e))
+    setFailure(e)
   }
   const edit = (next: SignInSettings) => {
     setDraft(next)
-    setFailure('')
+    setFailure(null)
     setOpened(null)
   }
   const editSecrets = (next: SecretIntent) => {
     setSecrets(next)
-    setFailure('')
+    setFailure(null)
     setOpened(null)
   }
 
   const previewM = useMutation({
     mutationFn: () => previewSignIn(view.version, draft, out),
+    // a check that fails must not leave the last one to be saved
+    onMutate: () => {
+      setFailure(null)
+      setPreview(null)
+    },
     onSuccess: (data) => setPreview({ draft, secrets: secretsKey, data }),
     onError,
   })
   const saveM = useMutation({
     mutationFn: () => saveSignIn(view.version, draft, out, message),
+    onMutate: () => setFailure(null),
     onSuccess: async (r) => {
       setPreview(null)
       setMessage('')
       setSecrets(noSecrets()) // the values typed are gone from the page the moment they are saved
       await qc.invalidateQueries({ queryKey: bannersKey })
+      barGone.current = true
       if (r.pullRequest) {
         // nothing changes until the pull request is merged: the draft goes back to what is in force
         setOpened({ url: r.pullRequestUrl ?? '' })
@@ -154,6 +173,7 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
         return
       }
       toast.success(r.changed ? S.saved : S.savedSecretsOnly)
+      setReviewing(false)
       await qc.invalidateQueries({ queryKey: signinKey })
     },
     onError,
@@ -183,7 +203,7 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
   const tested = fresh ? preview.data.tested : false
 
   const test = async () => {
-    setTestFail('')
+    setTestFail(null)
     setTesting(true)
     try {
       keepDraft(view.version, draft) // settings only; a secret typed is never kept
@@ -191,13 +211,35 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
       window.location.assign(r.url)
     } catch (e) {
       setTesting(false)
-      if (e instanceof ApiError && e.code === 'oidc_secret_required') setTestFail(L.test.secretNeeded)
-      else setTestFail(failureText(e))
+      setTestFail(e)
     }
   }
 
+  const testText = (e: unknown) => (e instanceof ApiError && e.code === 'oidc_secret_required' ? L.test.secretNeeded : failureText(e))
+
+  const review = () => {
+    barGone.current = false
+    setOpened(null)
+    setReviewing(true)
+    previewM.mutate()
+  }
+  const closeReview = () => {
+    if (saveM.isPending) return
+    setReviewing(false)
+    setFailure(null)
+    setOpened(null)
+  }
+  const discard = () => {
+    setDraft(view.settings)
+    setSecrets(noSecrets())
+    setPreview(null)
+    setFailure(null)
+  }
+
   const reload = async () => {
+    barGone.current = true
     setConflict(false)
+    setReviewing(false)
     setPreview(null)
     await qc.invalidateQueries({ queryKey: signinKey })
     await refetch()
@@ -213,8 +255,23 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
     }
   }
 
+  const conflictAlert = conflict && (
+    <Alert variant="destructive">
+      <CircleAlert />
+      <AlertTitle>{L.conflictTitle}</AlertTitle>
+      <AlertDescription>
+        {L.conflictBody}
+        <div className="mt-2">
+          <Button size="sm" variant="outline" onClick={() => void reload()}>
+            <RotateCcw /> {L.reload}
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  )
+
   const bannerCodes = view.banners.map((b) => b.code)
-  const tabProps = { view, draft, problems, secrets, locked, onChange: edit, onSecrets: editSecrets }
+  const tabProps = { view, draft, problems, secrets, locked, changed, refused, onChange: edit, onSecrets: editSecrets }
   return (
     <div className="space-y-5">
       <p className="max-w-3xl text-sm text-muted-foreground">{view.writeMode === 'pr' ? L.introPR : L.intro}</p>
@@ -238,174 +295,164 @@ function Editor({ view, refetch }: { view: SignInView; refetch: () => Promise<un
           <AlertDescription>{L.readOnly}</AlertDescription>
         </Alert>
       )}
-      {conflict && (
-        <Alert variant="destructive">
-          <CircleAlert />
-          <AlertTitle>{L.conflictTitle}</AlertTitle>
-          <AlertDescription>
-            {L.conflictBody}
-            <div className="mt-2">
-              <Button size="sm" variant="outline" onClick={() => void reload()}>
-                <RotateCcw /> {L.reload}
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      )}
+      {!reviewing && conflictAlert}
 
       <Tabs value={tab} onValueChange={(v) => navigate(v === 'sso' ? '/admin/signin/sso' : '/admin/signin')}>
         <TabsList>
           <TabsIndicator />
-          <TabsTrigger value="security">{L.tabs.security}</TabsTrigger>
-          <TabsTrigger value="sso">{L.tabs.sso}</TabsTrigger>
+          <TabsTrigger value="security">
+            {L.tabs.security}
+            {tabProblem(false)}
+          </TabsTrigger>
+          <TabsTrigger value="sso">
+            {L.tabs.sso}
+            {tabProblem(true)}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="security">
           <SecurityTab {...tabProps} />
         </TabsContent>
         <TabsContent value="sso">
-          <SSOTab {...tabProps} onTest={() => void test()} testing={testing} testError={testFail} trial={trial} fingerprint={fingerprint} tested={tested} onDismissTrial={dismissTrial} />
+          <SSOTab {...tabProps} onTest={() => void test()} testing={testing} testError={testFail} testText={testText} trial={trial} fingerprint={fingerprint} tested={tested} onDismissTrial={dismissTrial} />
         </TabsContent>
       </Tabs>
 
-      <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-        <Button onClick={() => previewM.mutate()} disabled={!dirty || locked || busy || hasProblems}>
-          {previewM.isPending ? S.previewing : S.preview}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={!dirty || busy}
-          onClick={() => {
-            setDraft(view.settings)
-            setSecrets(noSecrets())
-            setPreview(null)
-            setFailure('')
-          }}
-        >
-          <RotateCcw /> {S.discard}
-        </Button>
-        <span className="text-xs text-muted-foreground">{dirty ? S.unsaved(Math.max(1, changeCount)) : S.noChanges}</span>
-        {hasProblems && (
-          <span className="flex items-center gap-1 text-xs text-destructive">
-            <TriangleAlert className="size-3.5" /> {L.refusals.invalid_settings}
-          </span>
-        )}
-      </div>
+      {!reviewing && <ActionError error={failure} again={t.infra.edit.bar.save} text={failureText} />}
 
-      {failure && (
-        <Alert variant="destructive" role="alert">
-          <CircleAlert />
-          <AlertDescription>{failure}</AlertDescription>
-        </Alert>
+      {dirty && (
+        <SaveBar
+          text={S.unsaved(Math.max(1, changed.length + secretCount))}
+          note={hasProblems ? L.refusals.invalid_settings : undefined}
+          canSave={!locked && !busy && !hasProblems}
+          onSave={review}
+          onDiscard={discard}
+        />
       )}
 
-      {opened && (
-        <Alert>
-          <GitPullRequest />
-          <AlertTitle>{S.savedPR}</AlertTitle>
-          <AlertDescription>
-            {S.prNote}
-            {opened.url && (
-              <div className="mt-2">
-                <Button size="sm" variant="outline" render={<a href={opened.url} target="_blank" rel="noreferrer noopener" />}>
-                  <ExternalLink /> {S.openPR}
-                </Button>
-              </div>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {p && (
-        <section className="min-w-0 space-y-4 rounded-xl border bg-card p-4 shadow-xs" aria-labelledby="si-preview">
-          <h3 id="si-preview" className="text-sm font-semibold">
-            {S.previewTitle}
-          </h3>
-          {p.refusal && (
-            <Alert variant="destructive">
-              <CircleAlert />
-              <AlertTitle>{S.refusedTitle}</AlertTitle>
-              <AlertDescription>
-                {L.refusals[p.refusal.code] ?? p.refusal.message}
-                {p.refusal.code === 'invalid_settings' && p.refusal.fields && (
-                  <ul className="mt-1 space-y-0.5">
-                    {p.refusal.fields.map((f) => (
-                      <li key={f.field + f.message} className="text-xs break-words">
-                        <code className="font-mono">{f.field}</code>
+      <Dialog open={reviewing} onOpenChange={(o) => !o && closeReview()}>
+        <DialogContent showCloseButton={false} finalFocus={() => (barGone.current ? focusPage() : true)} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{S.previewTitle}</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+            {opened ? (
+              <Alert>
+                <GitPullRequest />
+                <AlertTitle>{S.savedPR}</AlertTitle>
+                <AlertDescription>
+                  {S.prNote}
+                  {opened.url && (
+                    <div className="mt-2">
+                      <Button size="sm" variant="outline" render={<a href={opened.url} target="_blank" rel="noreferrer noopener" />}>
+                        <ExternalLink /> {S.openPR}
+                      </Button>
+                    </div>
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : conflict ? (
+              conflictAlert
+            ) : previewM.isPending ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {S.previewing}
+              </p>
+            ) : (
+              p && (
+                <>
+                  {p.refusal && (
+                    <Alert variant="destructive">
+                      <CircleAlert />
+                      <AlertTitle>{S.refusedTitle}</AlertTitle>
+                      <AlertDescription>
+                        {L.refusals[p.refusal.code] ?? p.refusal.message}
+                        {p.refusal.code === 'invalid_settings' && p.refusal.fields && (
+                          <ul className="mt-1 space-y-0.5">
+                            {p.refusal.fields.map((f) => (
+                              <li key={f.field + f.message} className="text-xs break-words">
+                                <code className="font-mono">{f.field}</code>
+                                {t.common.colon}
+                                {L.fieldErrors[f.code ?? '']?.(f.params ?? {}) ?? f.message}
+                                {f.code === 'loader' && typeof f.params?.detail === 'string' && <code className="mt-0.5 block font-mono break-all" data-server-detail>{f.params.detail}</code>}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {p.notes.length > 0 && (
+                    <div className="space-y-1">
+                      <h4 className="text-xs font-semibold text-muted-foreground">{S.notes}</h4>
+                      <ul className="space-y-1">
+                        {p.notes.map((n) => (
+                          <li key={n.code} className="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400">
+                            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+                            <span className="min-w-0 break-words">{S.noteCodes[n.code] ?? n.message}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {p.changes.length > 0 && (
+                    <div className="space-y-1">
+                      <h4 className="text-xs font-semibold text-muted-foreground">{S.changes}</h4>
+                      <ul className="space-y-0.5">
+                        {p.changes.map((c) => (
+                          <li key={c.path} className="font-mono text-xs break-all">
+                            {S.changeLine(`auth.${c.path}`, c.from, c.to)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {p.secrets.length > 0 && (
+                    <div className="space-y-1">
+                      <h4 className="text-xs font-semibold text-muted-foreground">{S.secrets}</h4>
+                      <ul className="space-y-0.5">
+                        {p.secrets.map((s) => (
+                          <li key={s.name + s.action} className="font-mono text-xs break-all">
+                            {s.action === 'set' ? S.secretSet(s.name) : S.secretClear(s.name)}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-xs text-muted-foreground">{S.secretNote}</p>
+                    </div>
+                  )}
+                  {p.changed && (
+                    <div className="space-y-1.5">
+                      <h4 className="text-xs font-semibold text-muted-foreground">
+                        {S.diffTitle}
                         {t.common.colon}
-                        {L.fieldErrors[f.code ?? '']?.(f.params ?? {}) ?? f.message}
-                        {f.code === 'loader' && typeof f.params?.detail === 'string' && <code className="mt-0.5 block font-mono break-all" data-server-detail>{f.params.detail}</code>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </AlertDescription>
-            </Alert>
-          )}
-          {p.notes.length > 0 && (
-            <div className="space-y-1">
-              <h4 className="text-xs font-semibold text-muted-foreground">{S.notes}</h4>
-              <ul className="space-y-1">
-                {p.notes.map((n) => (
-                  <li key={n.code} className="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400">
-                    <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-                    <span className="min-w-0 break-words">{S.noteCodes[n.code] ?? n.message}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {p.changes.length > 0 && (
-            <div className="space-y-1">
-              <h4 className="text-xs font-semibold text-muted-foreground">{S.changes}</h4>
-              <ul className="space-y-0.5">
-                {p.changes.map((c) => (
-                  <li key={c.path} className="font-mono text-xs break-all">
-                    {S.changeLine(`auth.${c.path}`, c.from, c.to)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {p.secrets.length > 0 && (
-            <div className="space-y-1">
-              <h4 className="text-xs font-semibold text-muted-foreground">{S.secrets}</h4>
-              <ul className="space-y-0.5">
-                {p.secrets.map((s) => (
-                  <li key={s.name + s.action} className="font-mono text-xs break-all">
-                    {s.action === 'set' ? S.secretSet(s.name) : S.secretClear(s.name)}
-                  </li>
-                ))}
-              </ul>
-              <p className="text-xs text-muted-foreground">{S.secretNote}</p>
-            </div>
-          )}
-          {p.changed && (
-            <div className="space-y-1.5">
-              <h4 className="text-xs font-semibold text-muted-foreground">
-                {S.diffTitle}
-                {t.common.colon}
-                <code className="font-mono">{p.file}</code>
-              </h4>
-              <DiffView diff={p.diff} className="max-h-[24rem]" />
-            </div>
-          )}
-          {!p.changed && p.secrets.length === 0 && <p className="text-sm text-muted-foreground">{S.noChanges}</p>}
-          {!p.refusal && (p.changed || p.secrets.length > 0) && (
-            <div className="space-y-3">
-              {p.changed && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="si-msg">{S.message}</Label>
-                  <Input id="si-msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder={p.subject} maxLength={200} autoComplete="off" />
-                  <p className="text-xs text-muted-foreground">{p.pullRequest ? S.prMode : S.pushMode}</p>
-                </div>
-              )}
+                        <code className="font-mono">{p.file}</code>
+                      </h4>
+                      <DiffView diff={p.diff} className="max-h-[24rem]" />
+                    </div>
+                  )}
+                  {!p.changed && p.secrets.length === 0 && <p className="text-sm text-muted-foreground">{S.noChanges}</p>}
+                  {p.changed && !p.refusal && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="si-msg">{S.message}</Label>
+                      <Input id="si-msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder={p.subject} maxLength={200} autoComplete="off" />
+                      <p className="text-xs text-muted-foreground">{p.pullRequest ? S.prMode : S.pushMode}</p>
+                    </div>
+                  )}
+                </>
+              )
+            )}
+          </div>
+          {!opened && !conflict && <ActionError error={failure} again={p?.pullRequest && p.changed ? S.saveAsPR : S.save} text={failureText} />}
+          <DialogFooter className="shrink-0">
+            <Button variant="outline" disabled={saveM.isPending} onClick={closeReview}>
+              {opened ? t.errors.freshBanner.close : t.infra.edit.back2}
+            </Button>
+            {!opened && !conflict && p && !p.refusal && (p.changed || p.secrets.length > 0) && (
               <Button onClick={() => saveM.mutate()} disabled={!canSave}>
                 {saveM.isPending ? S.saving : p.pullRequest && p.changed ? S.saveAsPR : S.save}
               </Button>
-            </div>
-          )}
-        </section>
-      )}
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

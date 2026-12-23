@@ -1,4 +1,6 @@
-import { freshNeed, freshWindow, freshUrl, renewsInPlace, safeReturnPath } from '../src/lib/freshSignInLogic.ts'
+import { freshNeed, freshWindow, freshUrl, renewNeed, renewsInPlace, safeReturnPath, showsOwnRenewal } from '../src/lib/freshSignInLogic.ts'
+import { FOLDS, changedKeys, isSSOKey, mustOpen } from '../src/lib/signinDraft.ts'
+import type { SignInSettings } from '../src/lib/signinApi.ts'
 import { displayId, idParts } from '../src/lib/recordId.ts'
 import { isGeneric, parseTabHash, pickTab, splitGeneric, tabHash, type GenericRule } from '../src/lib/backrefs.ts'
 import { filterRows, paginate, parsePageSize } from '../src/lib/tableView.ts'
@@ -49,7 +51,7 @@ import { eventSentence } from '../src/lib/eventSentence.ts'
 import { activateLocale } from '../src/i18n/index.ts'
 import { countryName, flagEmoji, subdivisionCountry } from '../src/lib/countryDisplay.ts'
 import { COUNTRY_CODES } from '../src/lib/countries.ts'
-import { ADD_KINDS, addEntry, buildEntry, draftChanges, entryKey, hasEntry, kindOf, moveEntry, removeEntry, rolesBody, sameDraft, type Draft } from '../src/lib/rolesDraft.ts'
+import { ADD_KINDS, addEntry, buildEntry, draftChanges, entryKey, hasEntry, kindOf, moveEntry, removeEntry, rolesBody, sameDraft, canName, filterPeople, ownEntry, roleOutcome, widerEntry, withPersonRole, type Draft } from '../src/lib/rolesDraft.ts'
 import {
   SSEParser,
   appendOutput,
@@ -1028,6 +1030,96 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('hosts are current only after a good request and from a current hub', [list, { ...list, isError: true }, { ...list, fetchStatus: 'paused' }, { ...list, data: { ...list.data, hub: { ...hub, state: 'stale' as const } } }].map((x) => !!currentHosts(x)), [true, false, false, false])
 
   eq('the certificates alone report the hub', view({ check: calm.check, certs: ok({ hub: stale, certs: [{ name: 'bad', owner: 'a', failing: true }] }) }).map((i) => i[1]), ['hub'])
+}
+
+// renewing a sign-in next to the button pressed
+{
+  const sso = { error: 'reauth_required', reauth: '/auth/oidc/start?return=%2F' }
+  const local = { error: 'reauth_required', reauth: '/auth/local/reauth?return=%2F' }
+  eq('renew: the recent sign-in of single sign-on and of a local account', [renewNeed(sso)?.method, renewNeed(local)?.method], ['sso', 'local'])
+  eq('renew: the fresh sign-in', renewNeed({ error: 'fresh_signin_required', method: 'passkey', signin: '/auth/passkey/fresh' })?.method, 'passkey')
+  eq(
+    'renew: a page of another place, a look-alike, no page, another code',
+    [
+      renewNeed({ error: 'reauth_required', reauth: 'https://evil.example/auth/oidc/start' }),
+      renewNeed({ error: 'reauth_required', reauth: '/auth/oidc/started' }),
+      renewNeed({ error: 'reauth_required' }),
+      renewNeed({ error: 'read_only', reauth: '/auth/oidc/start' }),
+    ],
+    [null, null, null, null],
+  )
+  eq('renew: the page the person is on replaces the server’s', freshUrl(renewNeed(sso)!, '/admin/tokens'), '/auth/oidc/start?return=%2Fadmin%2Ftokens')
+  eq('which pages say it themselves', ['/admin/tokens', '/infra/x', '/account/local/password', '/oauth/consent', '/administrator'].map(showsOwnRenewal), [true, true, false, false, false])
+}
+
+// Change role: one person's own entry
+{
+  const d: Draft = { admin: ['Ann@x.com', 'group:g'], editor: ['*@example.com', 'local:*'], viewer: ['ann@x.com', '*', 'oidc:x'], auditors: ['bo@example.com'] }
+  eq(
+    'who can be named',
+    [
+      canName({ id: 'a@b.c', role: 'viewer' }),
+      canName({ id: 'oidc:x', method: 'oidc', role: 'viewer' }),
+      canName({ id: 'local:bob', method: 'local', role: 'viewer' }),
+      canName({ id: 'local:bob', method: 'oidc', role: 'viewer' }),
+      canName({ id: 'group:x', role: 'viewer' }),
+      canName({ id: '*', role: 'viewer' }),
+    ],
+    [true, true, true, false, false, false],
+  )
+  eq('own entry: the highest list, whatever the case', ownEntry(d, 'ann@x.com'), { role: 'admin', value: 'Ann@x.com' })
+  const before = JSON.stringify(d)
+  const moved = withPersonRole(d, 'ann@x.com', 'editor')
+  eq('move: out of both lists, the spelling kept', [moved.admin, moved.editor, moved.viewer], [['group:g'], ['*@example.com', 'local:*', 'Ann@x.com'], ['*', 'oidc:x']])
+  eq('add', withPersonRole(d, 'new@x.com', 'viewer').viewer.at(-1), 'new@x.com')
+  eq('remove, auditors untouched', [withPersonRole(d, 'bo@example.com', null).auditors, withPersonRole(d, 'ann@x.com', null).viewer], [['bo@example.com'], ['*', 'oidc:x']])
+  eq('the input is not changed', JSON.stringify(d), before)
+  eq('wider: domain, then *', [widerEntry(d, [], 'bo@example.com')?.value, widerEntry(d, [], 'zed@y.com')?.value], ['*@example.com', '*'])
+  eq('wider: a local account only by local:*, an oidc: id by nothing', [widerEntry(d, [], 'local:bob')?.value, widerEntry(d, [], 'oidc:x')], ['local:*', null])
+  eq('wider: * never reaches a local account', widerEntry({ ...d, editor: [] }, [], 'local:bob'), null)
+  eq('wider: a legacy editor', widerEntry({ ...d, viewer: [] }, ['old@y.com'], 'old@y.com'), { role: 'editor', value: 'old@y.com', legacy: true })
+  const gone = { id: 'gone@y.com', role: 'admin' }
+  eq('a role older than the lists reads as outside them: the caller refetches both', [roleOutcome(d, [], { ...gone, id: 'new@z.com' }, null).outside, roleOutcome({ ...d, viewer: [] }, [], { ...gone, role: 'none' }, null).outside], [true, false])
+
+  const lists: Draft = { admin: ['boss@example.com'], editor: ['*@example.com'], viewer: ['v@y.com'], auditors: [] }
+  const under = roleOutcome(lists, [], { id: 'boss@example.com', role: 'admin' }, 'viewer')
+  eq('lowering under a domain entry stops there', [under.role, under.wider?.value, under.outside], ['editor', '*@example.com', false])
+  const group = roleOutcome(lists, [], { id: 'g@y.com', role: 'admin' }, 'viewer')
+  eq('a role the lists do not explain stays', [group.role, group.outside, group.maybeClaims], ['admin', true, false])
+  eq('an auditor is at least a viewer', roleOutcome(lists, [], { id: 'v@y.com', role: 'viewer', auditor: true }, null).role, 'viewer')
+  const claims = { ...lists, admin: ['group:g'] }
+  eq('a higher group entry may give more', roleOutcome(claims, [], { id: 'v@y.com', method: 'oidc', role: 'viewer' }, 'editor').maybeClaims, true)
+  eq('but not to a local account', roleOutcome(claims, [], { id: 'local:bob', method: 'local', role: 'none' }, 'editor').maybeClaims, false)
+  const raise = roleOutcome(lists, [], { id: 'v@y.com', role: 'viewer' }, 'admin')
+  eq('a plain raise', raise, { role: 'admin', wider: null, outside: false, maybeClaims: false })
+
+  const people = [
+    { id: 'a@x.com', name: 'Ann', role: 'admin' },
+    { id: 'b@x.com', name: 'Anton', role: 'viewer' },
+    { id: 'c@y.com', role: 'viewer' },
+  ]
+  eq('people by text and role together', [filterPeople(people, 'an', 'viewer').map((u) => u.id), filterPeople(people, 'X.COM', '').length, filterPeople(people, '', 'viewer').length], [['b@x.com'], 2, 2])
+}
+
+// Sign-in settings: what differs, and which folds must be open
+{
+  const s: SignInSettings = {
+    login: { mode: 'dual', sso_only: false },
+    local: { passwordless: 'off', password_min_length: 12, invite_ttl: '72h', reset_ttl: '24h', reauth_window: '10m' },
+    captcha: { enabled: false, provider: 'image', site_key: '', login: true, links: true, trigger: 'always', threshold: 3 },
+    throttle: { max: 10, window: '5m' },
+    lock: { enabled: false, duration: '15m', scope: 'ip' },
+    nist_cap: 100,
+    twofa_limits: { totp_per_day: 10, passkey_path_per_hour: 20 },
+    oidc: { issuer: '', client_id: '', scopes: ['openid'], identity_claim: 'email', identity: 'claim', name_claim: 'name', label: '', allowed_tenants: [] },
+  }
+  eq('changed: nothing', changedKeys(s, structuredClone(s)), [])
+  eq('changed: a list and an emptied number', changedKeys(s, { ...s, nist_cap: NaN, oidc: { ...s.oidc, scopes: ['openid', 'email'] } }), ['nist_cap', 'oidc.scopes'])
+  eq('a fold is open for a change, a problem or a refusal', [mustOpen(FOLDS.throttle, ['throttle.max'], {}, []), mustOpen(FOLDS.throttle, [], { 'throttle.window': 'duration' }, []), mustOpen(FOLDS.throttle, [], {}, ['throttle.max'])], [true, true, true])
+  eq('the tab of a setting or secret', ['oidc.issuer', 'oidc_client_secret', 'captcha_secret', 'throttle.max'].map(isSSOKey), [true, true, false, false])
+  eq('and closed otherwise', mustOpen(FOLDS.throttle, ['nist_cap'], {}, ['oidc.scopes']), false)
+  const missing = Object.values(FOLDS).flat().filter((k) => k.split('.').reduce<any>((o, p) => o?.[p], s) === undefined)
+  eq('every folded key is a setting', missing, [])
 }
 
 if (failed) process.exit(1)

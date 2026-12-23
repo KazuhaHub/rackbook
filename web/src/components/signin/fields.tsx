@@ -1,5 +1,5 @@
-import { useId, type ReactNode } from 'react'
-import { Info, TriangleAlert } from 'lucide-react'
+import { useId, useState, type ReactNode } from 'react'
+import { ChevronRight, Info, TriangleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,15 +11,32 @@ import { formatNumber } from '@/i18n/format'
 import { bound, type Bounds, type SecretName, type SecretView, type SecretIntent } from '@/lib/signinApi'
 import { formatDuration, type Problems } from '@/lib/signinDraft'
 
-/** One titled block of the page. */
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+/**
+ * One titled block of the page. fold: closed until asked for, showing what is inside; force opens it (a setting that is changed or
+ * wrong must be seen) and it stays open afterwards, so typing an old value back does not close it under the cursor.
+ */
+export function Section({ title, fold, children }: { title: string; fold?: { summary: string; force: boolean }; children: ReactNode }) {
   const id = useId()
+  const bodyId = useId()
+  const [open, setOpen] = useState(false)
+  if (fold?.force && !open) setOpen(true)
+  const shown = !fold || open || fold.force
   return (
     <section className="min-w-0 space-y-4 rounded-xl border bg-card p-4 shadow-xs" aria-labelledby={id}>
       <h3 id={id} className="text-sm font-semibold">
-        {title}
+        {fold && !fold.force ? (
+          <button type="button" className="flex w-full items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50" aria-expanded={shown} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+            <ChevronRight className={`size-4 shrink-0 transition-transform ${shown ? 'rotate-90' : ''}`} />
+            {title}
+          </button>
+        ) : (
+          title
+        )}
       </h3>
-      {children}
+      {!shown && <p className="text-xs text-muted-foreground">{fold?.summary}</p>}
+      <div id={bodyId} hidden={!shown} className="space-y-4">
+        {children}
+      </div>
     </section>
   )
 }

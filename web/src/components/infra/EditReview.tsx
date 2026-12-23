@@ -207,7 +207,7 @@ const SAVED_ID = 'rb-saved'
 const showSaved = () => document.getElementById(SAVED_ID)?.closest('[data-saved]')?.scrollIntoView({ block: 'nearest' })
 
 /** Where the focus goes when the control that had it is gone. */
-function focusPage(): HTMLElement | true {
+export function focusPage(): HTMLElement | true {
   const main = document.querySelector('main')
   if (!main) return true
   main.tabIndex = -1
