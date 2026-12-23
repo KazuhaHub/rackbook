@@ -63,3 +63,30 @@ export function parseFolded(raw: string | null): string[] {
     return []
   }
 }
+
+// ---- the page of one host -----------------------------------------------------------------------
+
+export const HOST_TABS = ['overview', 'config', 'secrets', 'console'] as const
+export type HostTab = (typeof HOST_TABS)[number]
+
+// config and secrets keep their first addresses: stored drafts are keyed by the path, and sign-in comes back to it
+const HOST_TAB_PATHS: Record<HostTab, string> = { overview: '', config: '/edit', secrets: '/secrets', console: '/console' }
+
+export const hostTabPath = (name: string, tab: HostTab) => `/infra/hosts/${encodeURIComponent(name)}${HOST_TAB_PATHS[tab]}`
+
+export function hostTabOf(pathname: string): HostTab {
+  const rest = /^\/infra\/hosts\/[^/]+(\/[^/]+)?/.exec(pathname)?.[1] ?? ''
+  return HOST_TABS.find((t) => HOST_TAB_PATHS[t] === rest) ?? 'overview'
+}
+
+export function hostTabAllowed(meta: Meta, tab: HostTab): boolean {
+  if (tab === 'console') return !!meta.user?.canInfraConsole
+  if (tab === 'secrets') return infra(meta) && !meta.user?.infraAuditor
+  return infra(meta)
+}
+
+/** What keeps the page mounted: the tabs of one host share it, another host does not. */
+export function pageKey(pathname: string): string {
+  if (pathname.startsWith('/admin/signin')) return '/admin/signin'
+  return /^\/infra\/hosts\/[^/]+/.exec(pathname)?.[0] ?? pathname
+}

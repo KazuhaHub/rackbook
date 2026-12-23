@@ -76,7 +76,9 @@ import {
   stillFresh,
   unitError,
 } from '../src/lib/infraConsoleLogic.ts'
-import { INFRA_ENTRY, NAV_PAGES, SETTINGS_FOLD, allowedPages, groupFoldKey, parseFolded } from '../src/lib/navPages.ts'
+import { HOST_TABS, INFRA_ENTRY, NAV_PAGES, SETTINGS_FOLD, allowedPages, groupFoldKey, hostTabAllowed, hostTabOf, hostTabPath, pageKey, parseFolded } from '../src/lib/navPages.ts'
+import { createConsoleRun, type RunAction } from '../src/lib/consoleRun.ts'
+import { keepAsking, refreshProblem, refusalHolds, refusedSignInStands, revealOffered, runNews, withoutSpec } from '../src/lib/hostPage.ts'
 import { searchHosts, searchPages } from '../src/lib/search.ts'
 import { MAX_AGE_MS, attention, currentHosts, sourceOf, type Sources } from '../src/lib/attention.ts'
 
@@ -947,6 +949,35 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('no collection group folds Settings', groupFoldKey(SETTINGS_FOLD) === SETTINGS_FOLD, false)
   eq('junk folds nothing', [null, '', 'x', '{"a":1}', '7'].map(parseFolded), [[], [], [], [], []])
   eq('junk entries dropped', parseFolded('["a",1,null]'), ['a'])
+
+  // the page of one host
+  const tabPaths = HOST_TABS.map((tab) => hostTabPath('a b', tab))
+  eq('the tab addresses', tabPaths, ['/infra/hosts/a%20b', '/infra/hosts/a%20b/edit', '/infra/hosts/a%20b/secrets', '/infra/hosts/a%20b/console'])
+  eq('each address opens its tab', tabPaths.map(hostTabOf), [...HOST_TABS])
+  eq('the tabs of one host share the page', new Set(tabPaths.map(pageKey)).size, 1)
+  eq('another host is another page', pageKey('/infra/hosts/a') === pageKey('/infra/hosts/b'), false)
+  eq('sign-in keeps one page', ['/admin/signin', '/admin/signin/sso'].map(pageKey), ['/admin/signin', '/admin/signin'])
+  eq('any other page by its path', ['/infra', '/infra/certs', '/c/a/1'].map(pageKey), ['/infra', '/infra/certs', '/c/a/1'])
+  const shown = (user: object) => HOST_TABS.filter((tab) => hostTabAllowed(meta(user), tab))
+  eq('tabs of an infra admin', shown({ canInfra: true, canInfraWrite: true, canInfraConsole: true }), [...HOST_TABS])
+  eq('tabs of a read-only admin', shown({ canInfra: true }), ['overview', 'config', 'secrets'])
+  eq('tabs of an auditor', shown({ canInfra: true, infraAuditor: true }), ['overview', 'config'])
+  eq('no tabs without infra', shown({ canAdmin: true }), [])
+  eq('reveal for an admin, also without writes', revealOffered(meta({ canInfra: true })), true)
+  eq('no reveal on a read-only server', revealOffered({ ...meta({ canInfra: true }), readOnly: true }), false)
+  eq('no reveal for an auditor', revealOffered(meta({ canInfra: true, infraAuditor: true })), false)
+
+  const gone = { statusCode: 404 }
+  const down = { statusCode: 500 }
+  eq('an unknown host is not asked about again', [keepAsking(undefined, gone), keepAsking(undefined, down), keepAsking({}, gone), keepAsking(undefined, null)], [false, true, true, true])
+  eq('what a failed refresh says', [refreshProblem({}, null), refreshProblem({}, down), refreshProblem({}, gone), refreshProblem(undefined, down)], [null, 'failed', 'gone', null])
+  eq('features without a spec', withoutSpec([{ name: 'a' }, { name: 'old' }], [{ name: 'a' }]), [{ name: 'old' }])
+  const run = (phase: 'done' | 'lost' | 'ended' | 'stopped' | 'error', ok?: boolean) => runNews({ seq: 1, action: 'apt.upgrade', phase, ...(ok === undefined ? {} : { done: { type: 'done' as const, ok } }) })
+  eq('what the end of a run announces', [run('done', true), run('done', false), run('lost'), run('ended'), run('error'), run('stopped')], ['finished', 'failed', 'lost', 'failed', 'failed', null])
+  eq('a refusal holds through the read right after it, not a later one', [refusalHolds(1000, 900), refusalHolds(1000, 1500), refusalHolds(1000, 16000)], [true, true, false])
+  const refused = { at: 1000, signedInAt: 'old' }
+  eq('a refused sign-in stands', [refusedSignInStands(refused, { fresh: true, signedInAt: 'old' }, 2000), refusedSignInStands(refused, { fresh: true, signedInAt: 'new' }, 900), refusedSignInStands(refused, { fresh: false, signedInAt: 'new' }, 2000)], [true, true, true])
+  eq('a later fresh sign-in clears the refusal', [refusedSignInStands(refused, { fresh: true, signedInAt: 'new' }, 2000), refusedSignInStands(null, { fresh: false }, 0)], [false, false])
 }
 
 // header search
@@ -1237,6 +1268,58 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('an opened form has the messages', problems.map((p) => opened.includes(issueText(p, [{ name: 'firewall', schema: record }]))), [true, true])
   eq('the form itself reports none on opening', render(true).includes('error-detail'), false)
   await activateLocale('zh-CN')
+}
+
+// the console run kept above the tabs of a host
+{
+  let emit: Parameters<RunAction>[1] = () => {}
+  let answer: (finished: boolean) => void = () => {}
+  let fail: (e: unknown) => void = () => {}
+  let settled = 0
+  const store = createConsoleRun(
+    (_body, onEvent, signal) =>
+      new Promise<boolean>((resolve, reject) => {
+        emit = onEvent
+        answer = resolve
+        fail = reject
+        signal.addEventListener('abort', () => reject(new Error('aborted')))
+      }),
+    () => settled++,
+    0,
+  )
+  const state = () => [store.get().run?.phase, store.get().out.text]
+
+  const first = store.start({ action: 'apt.update' })
+  eq('a second start is refused', await store.start({ action: 'journal.tail' }), false)
+  emit({ type: 'output', data: 'one ' })
+  emit({ type: 'output', data: 'two' })
+  await new Promise((r) => setTimeout(r, 10))
+  eq('output is kept with nobody watching', state(), ['running', 'one two'])
+  emit({ type: 'done', ok: true })
+  answer(true)
+  eq('it ran', await first, true)
+  eq('done with its output', [...state(), settled], ['done', 'one two', 1])
+
+  const stopped = store.start({ action: 'journal.tail' })
+  emit({ type: 'output', data: 'x' })
+  store.stop()
+  await stopped
+  eq('stopped keeps what came', state(), ['stopped', 'x'])
+
+  const lost = store.start({ action: 'journal.tail' })
+  answer(false)
+  await lost
+  eq('a stream that just ends is lost', state(), ['lost', ''])
+
+  const refused = store.start({ action: 'apt.update' })
+  fail({ code: 'fresh_signin_required', message: 'm', unreachable: false })
+  await refused
+  eq('a refusal is an error and asks to sign in', [store.get().run?.phase, store.get().run?.error?.code, !!store.get().refusedSignIn], ['error', 'fresh_signin_required', true])
+
+  const broken = store.start({ action: 'apt.update' })
+  fail(new TypeError('network'))
+  await broken
+  eq('a broken stream is lost', state(), ['lost', ''])
 }
 
 if (failed) process.exit(1)

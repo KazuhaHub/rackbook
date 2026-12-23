@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router'
-import { ArrowLeft } from 'lucide-react'
+import { useParams } from 'react-router'
+import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -8,27 +8,18 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
-import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
+import { LoadError } from '@/components/infra/InfraFrame'
+import { Section } from '@/components/infra/Section'
 import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { ApiError } from '@/lib/api'
 import { HIDDEN, keepHost, parseHost, partlyLost, type HostDraft } from '@/lib/draftStore'
-import { useInfraHost } from '@/lib/infra'
+import { withoutSpec } from '@/lib/hostPage'
+import { useInfraHost, type FeatureConf } from '@/lib/infra'
 import { useEditFlow, writeNeed, useFeatureSpecs, useHostVars, useSecrets, useWriteState, type FeatureSpec, type SettingSpec } from '@/lib/infraEdit'
+import { hostTabAllowed } from '@/lib/navPages'
 import { useMeta } from '@/providers/meta'
-
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section className="mb-8">
-      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="text-base font-semibold">{title}</h2>
-        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-      </div>
-      {children}
-    </section>
-  )
-}
 
 const asText = (v: unknown) => (v === undefined || v === null ? '' : String(v))
 
@@ -139,8 +130,82 @@ function settingsOf(spec: FeatureSpec, vals: Values): Record<string, unknown> {
   return out
 }
 
-export default function InfraHostEdit() {
+/** The file as the host page has it: read only, values that look like secrets replaced. */
+function RedactedVars({ text, hidden }: { text: string; hidden: number }) {
+  return (
+    <>
+      {hidden > 0 && <p className="mb-2 text-xs text-muted-foreground">{t.infra.host.hidden(hidden)}</p>}
+      <pre className="overflow-x-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed">{text}</pre>
+    </>
+  )
+}
+
+/** The YAML, after the feature switches and folded away. forced: it holds an unsaved change and cannot be folded. */
+function Advanced({ forced, children }: { forced?: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  // once forced open it stays so until folded by hand: undoing the change must not hide the box being typed in
+  if (forced && !open) setOpen(true)
+  return (
+    <details open={open || forced} className="mb-8">
+      <summary
+        className="mb-3 w-fit cursor-pointer text-base font-semibold"
+        onClick={(e) => {
+          e.preventDefault()
+          if (!forced) setOpen((o) => !o)
+        }}
+      >
+        {t.infra.host.advanced}
+      </summary>
+      {children}
+    </details>
+  )
+}
+
+function FeatureStates({ features }: { features: FeatureConf[] }) {
+  return (
+    <ul className="space-y-1 text-sm">
+      {features.map((f) => (
+        <li key={f.name} className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-xs break-all">{f.name}</span>
+          <Badge variant={f.enabled ? 'secondary' : 'outline'}>{f.enabled ? t.infra.host.enabled : t.infra.host.disabled}</Badge>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** For those who cannot write: only what the host page is made of, never the file or the secrets. */
+function ConfigView({ name }: { name: string }) {
+  const { meta } = useMeta()
+  const q = useInfraHost(name, !!meta.user?.canInfra)
+  if (!q.data) return q.isPending ? <Skeleton className="h-40 w-full" /> : <LoadError error={q.error} />
+  const { host } = q.data
+  return (
+    <>
+      <Section title={t.infra.host.features} hint={t.infra.host.featuresHint}>
+        {host.features.length ? (
+          <FeatureStates features={host.features} />
+        ) : (
+          <p className="text-sm text-muted-foreground">{t.infra.host.noFeatures}</p>
+        )}
+      </Section>
+      <Advanced>
+        <Section title={t.infra.host.vars} hint={host.hasVars ? t.infra.host.varsHint : undefined}>
+          {host.vars ? <RedactedVars text={host.vars} hidden={host.hidden} /> : <p className="text-sm text-muted-foreground">{host.hidden > 0 ? t.infra.edit.vars.hidden : t.infra.host.noVars}</p>}
+        </Section>
+      </Advanced>
+    </>
+  )
+}
+
+export default function HostConfig() {
   const { name = '' } = useParams()
+  const { meta } = useMeta()
+  if (!hostTabAllowed(meta, 'config')) return <EmptyState title={t.infra.host.noAccess} />
+  return meta.user?.canInfraWrite ? <ConfigEditor name={name} /> : <ConfigView name={name} />
+}
+
+function ConfigEditor({ name }: { name: string }) {
   const { meta } = useMeta()
   const canWrite = !!meta.user?.canInfraWrite
   const user = meta.user?.id ?? ''
@@ -159,10 +224,16 @@ export default function InfraHostEdit() {
   useEffect(() => {
     if (vars.dataUpdatedAt) void refetchHost()
   }, [vars.dataUpdatedAt, refetchHost])
-  const ready = !!vars.data && !!specs.data && current
+  // a copy of the file kept from an earlier visit is read again first: a change started on it would end in a conflict
+  const [cached] = useState(vars.dataUpdatedAt)
+  const fresh = !!vars.data && vars.dataUpdatedAt !== cached
+  const ready = !!vars.data && fresh && !!specs.data && current
   const stored = useStoredDraft(user, ready)
-  // the file is offered as text when nothing is hidden, or when what is hidden has placeholders
+  // The file is offered as text when nothing is hidden, or when every hidden part has a placeholder line. Hidden values without
+  // placeholders (hidden > 0, not masked) mean the server could not put them in lines of their own with certainty; it then sends no
+  // text, and neither the file nor its features can be saved here.
   const rawEditable = !!vars.data && (vars.data.hidden === 0 || !!vars.data.masked)
+  const extra = specs.data && current ? withoutSpec(host.data?.host.features ?? [], features) : []
   const restored = useMemo(() => (stored && ready ? parseHost(stored, features, rawEditable) : null), [stored, ready, features, rawEditable])
   // The one unsaved change of the page: host_vars and every feature write the same file, so only one editor holds changes at a time,
   // and it keeps the base of the file it started from.
@@ -217,18 +288,12 @@ export default function InfraHostEdit() {
 
   const onRenew = () => writeStoredDraft(user, draft?.base ?? '', kept?.data ?? null)
   return (
-    <InfraFrame>
-      <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="size-4" /> {t.infra.edit.back}
-      </Link>
-      <h1 className="mb-2 text-xl font-semibold break-all">{t.infra.edit.editTitle(name)}</h1>
-      {!canWrite ? (
-        <EmptyState title={t.infra.edit.writeOff} />
-      ) : vars.isPending ? (
+    <>
+      {vars.isPending || (!fresh && !vars.isError) ? (
         <Skeleton className="h-40 w-full" />
-      ) : notFound ? (
+      ) : notFound && !fresh ? (
         <EmptyState title={t.infra.host.notFound} />
-      ) : !vars.data ? (
+      ) : !vars.data || !fresh ? (
         <LoadError error={vars.error} />
       ) : (
         <>
@@ -237,25 +302,7 @@ export default function InfraHostEdit() {
           {restored && dirty && !noteClosed && <RestoredNote partly={!!stored && partlyLost(stored)} onDismiss={() => setNoteClosed(true)} />}
           {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
 
-          <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
-            {!rawEditable ? (
-              <p className="text-sm text-muted-foreground">{t.infra.edit.vars.hidden}</p>
-            ) : (
-              <>
-                {vars.data.masked && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.masked(vars.data.hidden)}</p>}
-                {!vars.data.exists && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.newFile}</p>}
-                {lockedVars && <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.oneAtATime}</p>}
-                <Textarea
-                  aria-label={t.infra.edit.vars.label}
-                  value={draft?.target === 'vars' ? draft.text : vars.data.content}
-                  disabled={lockedVars}
-                  onChange={(e) => setEdited({ target: 'vars', base: draft?.target === 'vars' ? draft.base : vars.data.base, text: e.target.value })}
-                  spellCheck={false}
-                  className="min-h-64 font-mono text-xs leading-relaxed"
-                />
-              </>
-            )}
-          </Section>
+          {!rawEditable && <p className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">{t.infra.edit.vars.hidden}</p>}
 
           <Section title={t.infra.edit.features.title} hint={t.infra.edit.features.hint}>
             {specs.isPending || (!current && !host.isError) ? (
@@ -276,7 +323,7 @@ export default function InfraHostEdit() {
                       key={f.name}
                       spec={f}
                       form={mine ? { enabled: mine.enabled, vals: { ...file.vals, ...mine.vals } } : file}
-                      disabled={lockedFeature(f.name)}
+                      disabled={!rawEditable || lockedFeature(f.name)}
                       secrets={secrets}
                       onChange={(next) => setEdited({ target: 'feature', name: f.name, base: mine?.base ?? vars.data.base, ...next })}
                     />
@@ -285,11 +332,35 @@ export default function InfraHostEdit() {
               </div>
             )}
           </Section>
-          {dirty && <SaveBar text={t.infra.edit.bar.unsaved(count)} onDiscard={discard} onSave={save} canSave />}
+
+          {extra.length > 0 && (
+            <Section title={t.infra.edit.features.noSpec} hint={rawEditable ? t.infra.edit.features.noSpecHint : undefined}>
+              <FeatureStates features={extra} />
+            </Section>
+          )}
+
+          {(rawEditable || draft?.target === 'vars') && (
+            <Advanced forced={draft?.target === 'vars'}>
+              <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
+                {vars.data.masked && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.masked(vars.data.hidden)}</p>}
+                {!vars.data.exists && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.newFile}</p>}
+                {lockedVars && <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.oneAtATime}</p>}
+                <Textarea
+                  aria-label={t.infra.edit.vars.label}
+                  value={draft?.target === 'vars' ? draft.text : vars.data.content}
+                  disabled={lockedVars}
+                  onChange={(e) => setEdited({ target: 'vars', base: draft?.target === 'vars' ? draft.base : vars.data.base, text: e.target.value })}
+                  spellCheck={false}
+                  className="min-h-64 font-mono text-xs leading-relaxed"
+                />
+              </Section>
+            </Advanced>
+          )}
+          {dirty && <SaveBar text={t.infra.edit.bar.unsaved(count)} onDiscard={discard} onSave={save} canSave={rawEditable} />}
           <ReviewDialog flow={flow} title={t.infra.edit.reviewTitle} keep={keep} onReload={reload} />
         </>
       )}
       <UnsavedGuard dirty={dirty} lost={kept?.lost} committing={flow.state.phase === 'committing'} onRenew={onRenew} />
-    </InfraFrame>
+    </>
   )
 }

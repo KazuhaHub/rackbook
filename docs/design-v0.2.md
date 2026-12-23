@@ -1069,7 +1069,7 @@ shown as 4 characters plus 8 hex digits of a hash (not a secure hash; it only te
       mounted read-only (`--sops-age-key-file`, off when unset). It is added as a
       recipient of every `.sops.yaml` rule, so it is revocable like any host key and
       no administrator's key ever reaches the server. Its public key is shown on the
-      secrets page so the coordinator can add it.
+      Secrets tab so the coordinator can add it.
     - **sops and age are binaries, not a library**: the image carries pinned
       releases (sops 3.13.3, matching the infra repository; age 1.3.2) verified by
       SHA-256 at build time, so the format and crypto are the reference

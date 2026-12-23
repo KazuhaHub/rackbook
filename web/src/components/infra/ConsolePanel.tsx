@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,14 +8,13 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { t } from '@/i18n'
-import { ApiError, errorMessage } from '@/lib/api'
+import { errorMessage } from '@/lib/api'
 import { confirmWithPasskey, freshNeed, freshWindow, goRenew, renewsInPlace, type FreshNeed } from '@/lib/freshSignIn'
 import {
   ACTION_GROUPS,
   ACTION_INFO,
   DEFAULT_LINES,
   PRIORITIES,
-  appendOutput,
   errorDetail,
   errorKey,
   failureKey,
@@ -24,27 +23,16 @@ import {
   linesError,
   offeredActions,
   readPackages,
-  runAction,
   secondsText,
   stillFresh,
   unitError,
   useInfraConsole,
   type ArgError,
-  type ConsoleEvent,
-  type DoneEvent,
+  type ConsoleInfo,
 } from '@/lib/infraConsole'
-
-/** What is kept of the output in the page; the machine's own cap is larger. */
-const MAX_OUTPUT = 400_000
-
-type Run = {
-  action: string
-  phase: 'running' | 'done' | 'lost' | 'ended' | 'stopped' | 'error'
-  done?: DoneEvent
-  reason?: string
-  truncated?: boolean
-  error?: ApiError
-}
+import type { ConsoleRun, ConsoleSnapshot, Run } from '@/lib/consoleRun'
+import { refusalHolds, refusedSignInStands } from '@/lib/hostPage'
+import { hostTabPath } from '@/lib/navPages'
 
 const alertBox = 'rounded-lg border px-3 py-2 text-sm'
 const amberBox = `${alertBox} border-amber-500/40 bg-amber-500/10`
@@ -90,13 +78,15 @@ function SignInNotice({ span, alert, need, reason, onRenewed }: { span: string; 
   )
 }
 
-function Group({ id, children }: { id: string; children: React.ReactNode }) {
+/** One group of buttons; below them the run that one of them started. */
+function Group({ id, output, children }: { id: string; output?: React.ReactNode; children: React.ReactNode }) {
   const g = t.infra.console.groups[id]
   return (
-    <div className="rounded-xl border bg-card p-4 shadow-xs">
+    <div className="min-w-0 rounded-xl border bg-card p-4 shadow-xs">
       <h3 className="text-sm font-semibold">{g.title}</h3>
       <p className="mb-3 text-xs text-muted-foreground">{g.hint}</p>
       {children}
+      {output}
     </div>
   )
 }
@@ -163,168 +153,195 @@ function PackageTable({ result }: { result: Record<string, unknown> | undefined 
   )
 }
 
-/** The remote console of one machine: a few fixed actions, their output as it arrives, and what each result means. */
-export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boolean }) {
+/** A run: its output as it arrives, the stop button, and what the result means or why it was refused. */
+function RunOutput({ run, out, info, name, canWrite, onStop }: { run: Run; out: ConsoleSnapshot['out']; info: ConsoleInfo; name: string; canWrite: boolean; onStop: () => void }) {
   const c = t.infra.console
-  const q = useInfraConsole(name)
-  const [run, setRun] = useState<Run | null>(null)
-  const [out, setOut] = useState({ text: '', cut: false })
-  const [unit, setUnit] = useState('')
-  const [lines, setLines] = useState('')
-  const [logUnit, setLogUnit] = useState('')
-  const [priority, setPriority] = useState('')
-  const [errors, setErrors] = useState<{ unit?: ArgError; lines?: ArgError; logUnit?: ArgError }>({})
-  const [pending, setPending] = useState<string | null>(null)
-  const [forceStale, setForceStale] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
-  const abort = useRef<AbortController | null>(null)
-  const buf = useRef({ text: '', cut: false })
-  const dirty = useRef(false)
+  const label = (a: string) => c.actions[a] ?? a
   const logRef = useRef<HTMLPreElement>(null)
   const follow = useRef(true)
-  const priorityId = useId()
-
-  // the output arrives in many small pieces: the page is updated a few times a second
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (dirty.current) {
-        dirty.current = false
-        setOut({ ...buf.current })
-      }
-    }, 100)
-    return () => clearInterval(timer)
-  }, [])
-  // the sign-in can run out while the page is open
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 10_000)
-    return () => clearInterval(timer)
-  }, [])
-  // leaving the page lets go of the stream; an action that cannot be stopped carries on on the machine
-  useEffect(() => () => abort.current?.abort(), [])
   // the output follows the end, unless the person scrolled up to read
   useEffect(() => {
     const el = logRef.current
     if (el && follow.current) el.scrollTop = el.scrollHeight
   }, [out])
 
-  if (q.isPending) return <Skeleton className="h-24 w-full" />
-  if (q.isError) {
+  if (run.phase === 'error') {
+    const key = run.error ? errorKey(run.error) : ''
+    // what says something about the machine or the sign-in is shown above the groups
+    if (!run.error || ['busy', 'not_listening', 'hub_unavailable', 'fresh_signin_required'].includes(key)) return null
     return (
-      <p role="alert" className={redBox}>
-        {c.loadFailed}
-        {t.common.colon}
-        {errorMessage(q.error)}
-      </p>
+      <div role="alert" className={`mt-4 ${redBox}`}>
+        <p>{c.errors[key] ?? c.errors.other}</p>
+        {errorDetail(run.error) && <Detail>{errorDetail(run.error)}</Detail>}
+      </div>
     )
   }
+
+  const running = run.phase === 'running'
+  const cancellable = isCancellable(info, run.action)
+  const done = run.done
+  const failedKey = done && !done.ok ? failureKey(done.error) : ''
+  const changed = run.phase === 'done' && done?.ok && ACTION_INFO[run.action]?.changesMachine
+  return (
+    <div className="mt-4 border-t pt-4">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h4 className="text-sm font-semibold">{running ? c.running(label(run.action)) : label(run.action)}</h4>
+        {running && (
+          <Button type="button" size="sm" variant="outline" disabled={!cancellable} onClick={onStop}>
+            {c.stop}
+          </Button>
+        )}
+        {running && !cancellable && <span className="text-xs text-muted-foreground">{c.cannotStop}</span>}
+      </div>
+      {run.action === 'apt.upgradable' && done?.ok && <PackageTable result={done.result} />}
+      <pre
+        ref={logRef}
+        role="log"
+        aria-label={c.outputLabel}
+        aria-live="off"
+        tabIndex={0}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+        }}
+        className="max-h-80 min-h-12 overflow-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
+      >
+        {out.text || (running ? '' : c.outputEmpty)}
+      </pre>
+      {out.cut && <Detail>{c.outputClipped}</Detail>}
+
+      <div role="status" className="mt-3 space-y-2 text-sm">
+        {run.phase === 'done' && done && (
+          <>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Badge variant={done.ok ? 'secondary' : 'destructive'}>{done.ok ? c.result.ok : c.result.failed}</Badge>
+              {typeof done.exit === 'number' && <span className="text-xs text-muted-foreground">{c.result.exit(done.exit)}</span>}
+              {typeof done.tookMs === 'number' && <span className="text-xs text-muted-foreground">{c.result.took(secondsText(done.tookMs))}</span>}
+              {done.truncated && <span className="text-xs text-muted-foreground">{c.result.truncated}</span>}
+            </div>
+            {done.ok && run.action === 'system.reboot' && <p>{c.result.rebooting}</p>}
+            {failedKey && (
+              <div className={redBox}>
+                <p>{c.failure[failedKey] ?? c.failure.other}</p>
+                {done.error?.message && <Detail>{done.error.message}</Detail>}
+              </div>
+            )}
+          </>
+        )}
+        {run.phase === 'lost' && <p className={redBox}>{c.lost}</p>}
+        {run.phase === 'ended' && <p className={redBox}>{c.ended(run.reason ?? '')}</p>}
+        {(run.phase === 'lost' || run.phase === 'ended') && run.truncated && <span className="text-xs text-muted-foreground">{c.result.truncated}</span>}
+        {run.phase === 'stopped' && <p className="text-muted-foreground">{c.stopped}</p>}
+        {changed && (
+          <p className={`${alertBox} bg-muted/40`}>
+            {c.notInRepo.text}
+            {canWrite && (
+              <>
+                {' '}
+                <Link to={hostTabPath(name, 'config')} className="text-primary underline-offset-4 hover:underline">
+                  {c.notInRepo.edit}
+                </Link>
+              </>
+            )}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The remote console of one machine: a few fixed actions, their output as it arrives, and what each result means. The run and what was
+ * typed are in the store, which outlives the panel.
+ */
+export function ConsolePanel({ name, canWrite, store }: { name: string; canWrite: boolean; store: ConsoleRun }) {
+  const c = t.infra.console
+  const q = useInfraConsole(name)
+  const { run, out, fields, refusedSignIn } = useSyncExternalStore(store.subscribe, store.get)
+  const { unit, lines, logUnit, priority } = fields
+  const [errors, setErrors] = useState<{ unit?: ArgError; lines?: ArgError; logUnit?: ArgError }>({})
+  const [pending, setPending] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const priorityId = useId()
+
+  // the sign-in can run out while the page is open
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  if (q.isPending) return <Skeleton className="h-24 w-full" />
+  const loadError = q.isError && (
+    <p role="alert" className={`mb-4 ${redBox}`}>
+      {c.loadFailed}
+      {t.common.colon}
+      {errorMessage(q.error)}
+    </p>
+  )
+  // a poll that fails later keeps the output and the Stop button
+  if (!q.data) return loadError
 
   const info = q.data
   const running = run?.phase === 'running'
   const offered = offeredActions(info)
-  const fresh = stillFresh(info, now) && !forceStale
+  const fresh = stillFresh(info, now) && !refusedSignInStands(refusedSignIn, info, q.dataUpdatedAt)
   const runKey = run?.phase === 'error' && run.error ? errorKey(run.error) : ''
   // a refusal before the stream that says something about the machine is shown in the availability line
-  const stateKey = runKey === 'busy' || runKey === 'not_listening' || runKey === 'hub_unavailable' ? runKey : info.state
+  const stateKey = (runKey === 'busy' || runKey === 'not_listening' || runKey === 'hub_unavailable') && refusalHolds(run?.refusedAt ?? 0, q.dataUpdatedAt) ? runKey : info.state
   const listening = info.state === 'listening'
   const blocked = !listening || !fresh || running
   const can = (a: string) => !offered || offered.has(a)
   const label = (a: string) => c.actions[a] ?? a
   const span = t.infra.freshWindow(freshWindow(info))
+  // only a refusal about the sign-in says how to renew it; any other refusal leaves that to the console state
+  const signInState = (runKey === 'fresh_signin_required' && run?.error?.body) || info
   const stale = !fresh && runKey !== 'fresh_signin_unavailable'
 
-  const flush = () => {
-    dirty.current = false
-    setOut({ ...buf.current })
-  }
-
-  const start = async (action: string, args?: Record<string, unknown>, confirm?: boolean) => {
-    if (abort.current) return
-    const ctl = new AbortController()
-    abort.current = ctl
-    buf.current = { text: '', cut: false }
-    follow.current = true
-    flush()
-    setRun({ action, phase: 'running' })
-    const onEvent = (ev: ConsoleEvent) => {
-      if (ev.type === 'output') {
-        buf.current = appendOutput(buf.current, ev.data, MAX_OUTPUT)
-        dirty.current = true
-      } else if (ev.type === 'done') {
-        flush()
-        setRun({ action, phase: 'done', done: ev })
-      } else if (ev.type === 'lost') {
-        flush()
-        setRun({ action, phase: 'lost', truncated: ev.truncated })
-      } else if (ev.type === 'ended') {
-        flush()
-        setRun({ action, phase: 'ended', reason: ev.reason, truncated: ev.truncated })
-      }
-    }
-    try {
-      const finished = await runAction(name, { action, ...(args && Object.keys(args).length ? { args } : {}), ...(confirm ? { confirm: true } : {}) }, onEvent, ctl.signal)
-      if (!finished) setRun((r) => (r && r.phase === 'running' ? { action, phase: 'lost' } : r))
-    } catch (e) {
-      flush()
-      if (ctl.signal.aborted) setRun({ action, phase: 'stopped' })
-      else if (e instanceof ApiError) {
-        if (e.code === 'fresh_signin_required') setForceStale(true)
-        setRun({ action, phase: 'error', error: e })
-      } else setRun({ action, phase: 'lost' })
-    } finally {
-      abort.current = null
-      void q.refetch()
-    }
-  }
+  const start = (action: string, args?: Record<string, unknown>, confirm?: boolean) =>
+    void store.start({ action, ...(args && Object.keys(args).length ? { args } : {}), ...(confirm ? { confirm: true } : {}) })
 
   const unitOf = (u: string) => u.trim()
   const status = () => {
     const err = unitError(unit)
     setErrors({ unit: err })
-    if (!err) void start('unit.status', { unit: unitOf(unit) })
+    if (!err) start('unit.status', { unit: unitOf(unit) })
   }
   const restart = () => {
     const err = unitError(unit, { serviceOnly: true })
     setErrors({ unit: err })
-    if (!err) void start('unit.restart', { unit: unitOf(unit) })
+    if (!err) start('unit.restart', { unit: unitOf(unit) })
   }
   const showLogs = () => {
     const e = { lines: linesError(lines), logUnit: unitError(logUnit, { optional: true }) }
     setErrors(e)
-    if (!e.lines && !e.logUnit) void start('journal.tail', journalArgs({ lines, unit: logUnit, priority }))
+    if (!e.lines && !e.logUnit) start('journal.tail', journalArgs({ lines, unit: logUnit, priority }))
   }
-  const ask = (action: string) => (ACTION_INFO[action]?.confirm ? setPending(action) : void start(action))
+  const ask = (action: string) => (ACTION_INFO[action]?.confirm ? setPending(action) : start(action))
 
-  const cancellable = run ? isCancellable(info, run.action) : false
-  const done = run?.done
-  const failedKey = done && !done.ok ? failureKey(done.error) : ''
-  const changed = run?.phase === 'done' && done?.ok && ACTION_INFO[run.action]?.changesMachine
   const dotColor = stateKey === 'listening' ? 'bg-emerald-500' : 'bg-amber-500'
+  const runGroup = run ? ACTION_GROUPS.find((g) => g.actions.includes(run.action))?.id : undefined
+  const outputOf = (group: string) => run && group === runGroup && <RunOutput key={run.seq} run={run} out={out} info={info} name={name} canWrite={canWrite} onStop={store.stop} />
 
   return (
     <div>
+      {loadError}
       <p className="mb-3 text-xs text-muted-foreground">{c.hint}</p>
       <p role="status" className="mb-4 flex items-start gap-2 text-sm">
         <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${dotColor}`} />
         <span>{c.state[stateKey] ?? stateKey}</span>
       </p>
-      {stale && <div className="mb-4"><SignInNotice span={span} alert={runKey === 'fresh_signin_required'} need={freshNeed(run?.error?.body ?? info)} reason={String((run?.error?.body ?? info).reason ?? '')} onRenewed={() => { setForceStale(false); void q.refetch() }} /></div>}
-      {run?.phase === 'error' && run.error && !['busy', 'not_listening', 'hub_unavailable', 'fresh_signin_required'].includes(runKey) && (
-        <div role="alert" className={`mb-4 ${redBox}`}>
-          <p>{c.errors[runKey] ?? c.errors.other}</p>
-          {errorDetail(run.error) && <Detail>{errorDetail(run.error)}</Detail>}
-        </div>
-      )}
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <Group id="service">
+      {stale && <div className="mb-4"><SignInNotice span={span} alert={runKey === 'fresh_signin_required'} need={freshNeed(signInState)} reason={String(signInState.reason ?? '')} onRenewed={() => { store.signedInAgain(); void q.refetch() }} /></div>}
+      <div className="space-y-4">
+        <Group id="service" output={outputOf('service')}>
           <form
+            className="max-w-xl"
             onSubmit={(e) => {
               e.preventDefault()
               status()
             }}
           >
             <Field label={c.fields.unit} error={errors.unit ?? null}>
-              {(p) => <Input {...p} value={unit} onChange={(e) => setUnit(e.target.value)} placeholder={c.fields.unitPlaceholder} autoComplete="off" spellCheck={false} className="font-mono" />}
+              {(p) => <Input {...p} value={unit} onChange={(e) => store.setFields({ unit: e.target.value })} placeholder={c.fields.unitPlaceholder} autoComplete="off" spellCheck={false} className="font-mono" />}
             </Field>
             <div className="flex flex-wrap gap-2">
               <Button type="submit" size="sm" variant="outline" disabled={blocked || !can('unit.status')}>
@@ -337,8 +354,9 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
           </form>
         </Group>
 
-        <Group id="logs">
+        <Group id="logs" output={outputOf('logs')}>
           <form
+            className="max-w-xl"
             onSubmit={(e) => {
               e.preventDefault()
               showLogs()
@@ -346,13 +364,13 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
           >
             <div className="grid gap-x-3 sm:grid-cols-2">
               <Field label={c.fields.lines} error={errors.lines ?? null}>
-                {(p) => <Input {...p} inputMode="numeric" value={lines} onChange={(e) => setLines(e.target.value)} placeholder={String(DEFAULT_LINES)} autoComplete="off" />}
+                {(p) => <Input {...p} inputMode="numeric" value={lines} onChange={(e) => store.setFields({ lines: e.target.value })} placeholder={String(DEFAULT_LINES)} autoComplete="off" />}
               </Field>
               <div className="mb-3">
                 <Label htmlFor={priorityId} className="mb-1 block text-xs text-muted-foreground">
                   {c.fields.priority}
                 </Label>
-                <NativeSelect id={priorityId} value={priority} onChange={(e) => setPriority(e.target.value)}>
+                <NativeSelect id={priorityId} value={priority} onChange={(e) => store.setFields({ priority: e.target.value })}>
                   <option value="">{c.fields.anyPriority}</option>
                   {PRIORITIES.map((p) => (
                     <option key={p} value={p}>
@@ -363,7 +381,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
               </div>
             </div>
             <Field label={c.fields.logUnit} error={errors.logUnit ?? null}>
-              {(p) => <Input {...p} value={logUnit} onChange={(e) => setLogUnit(e.target.value)} placeholder={c.fields.unitPlaceholder} autoComplete="off" spellCheck={false} className="font-mono" />}
+              {(p) => <Input {...p} value={logUnit} onChange={(e) => store.setFields({ logUnit: e.target.value })} placeholder={c.fields.unitPlaceholder} autoComplete="off" spellCheck={false} className="font-mono" />}
             </Field>
             <Button type="submit" size="sm" variant="outline" disabled={blocked || !can('journal.tail')}>
               {label('journal.tail')}
@@ -371,7 +389,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
           </form>
         </Group>
 
-        <Group id="packages">
+        <Group id="packages" output={outputOf('packages')}>
           <div className="flex flex-wrap gap-2">
             {ACTION_GROUPS.find((g) => g.id === 'packages')!.actions.map((a) => (
               <Button key={a} type="button" size="sm" variant="outline" disabled={blocked || !can(a)} onClick={() => ask(a)}>
@@ -381,79 +399,12 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
           </div>
         </Group>
 
-        <Group id="power">
+        <Group id="power" output={outputOf('power')}>
           <Button type="button" size="sm" variant="destructive" disabled={blocked || !can('system.reboot')} onClick={() => ask('system.reboot')}>
             {label('system.reboot')}
           </Button>
         </Group>
       </div>
-
-      {run && run.phase !== 'error' && (
-        <div className="mt-6">
-          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h3 className="text-sm font-semibold">{running ? c.running(label(run.action)) : label(run.action)}</h3>
-            {running && (
-              <Button type="button" size="sm" variant="outline" disabled={!cancellable} onClick={() => abort.current?.abort()}>
-                {c.stop}
-              </Button>
-            )}
-            {running && !cancellable && <span className="text-xs text-muted-foreground">{c.cannotStop}</span>}
-          </div>
-          {run.action === 'apt.upgradable' && done?.ok && <PackageTable result={done.result} />}
-          <pre
-            ref={logRef}
-            role="log"
-            aria-label={c.outputLabel}
-            aria-live="off"
-            tabIndex={0}
-            onScroll={(e) => {
-              const el = e.currentTarget
-              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
-            }}
-            className="max-h-80 min-h-12 overflow-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"
-          >
-            {out.text || (running ? '' : c.outputEmpty)}
-          </pre>
-          {out.cut && <Detail>{c.outputClipped}</Detail>}
-
-          <div role="status" className="mt-3 space-y-2 text-sm">
-            {run.phase === 'done' && done && (
-              <>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <Badge variant={done.ok ? 'secondary' : 'destructive'}>{done.ok ? c.result.ok : c.result.failed}</Badge>
-                  {typeof done.exit === 'number' && <span className="text-xs text-muted-foreground">{c.result.exit(done.exit)}</span>}
-                  {typeof done.tookMs === 'number' && <span className="text-xs text-muted-foreground">{c.result.took(secondsText(done.tookMs))}</span>}
-                  {done.truncated && <span className="text-xs text-muted-foreground">{c.result.truncated}</span>}
-                </div>
-                {done.ok && run.action === 'system.reboot' && <p>{c.result.rebooting}</p>}
-                {failedKey && (
-                  <div className={redBox}>
-                    <p>{c.failure[failedKey] ?? c.failure.other}</p>
-                    {done.error?.message && <Detail>{done.error.message}</Detail>}
-                  </div>
-                )}
-              </>
-            )}
-            {run.phase === 'lost' && <p className={redBox}>{c.lost}</p>}
-            {run.phase === 'ended' && <p className={redBox}>{c.ended(run.reason ?? '')}</p>}
-            {(run.phase === 'lost' || run.phase === 'ended') && run.truncated && <span className="text-xs text-muted-foreground">{c.result.truncated}</span>}
-            {run.phase === 'stopped' && <p className="text-muted-foreground">{c.stopped}</p>}
-            {changed && (
-              <p className={`${alertBox} bg-muted/40`}>
-                {c.notInRepo.text}
-                {canWrite && (
-                  <>
-                    {' '}
-                    <Link to={`/infra/hosts/${encodeURIComponent(name)}/edit`} className="text-primary underline-offset-4 hover:underline">
-                      {c.notInRepo.edit}
-                    </Link>
-                  </>
-                )}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
 
       {pending && (
         <AlertDialog open onOpenChange={(o) => !o && setPending(null)}>
@@ -469,7 +420,7 @@ export function ConsolePanel({ name, canWrite }: { name: string; canWrite: boole
                 onClick={() => {
                   const a = pending
                   setPending(null)
-                  void start(a, undefined, true)
+                  start(a, undefined, true)
                 }}
               >
                 {c.confirm[pending].action}

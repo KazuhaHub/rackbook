@@ -53,6 +53,8 @@ export function useStoredDraft(user: string, ready: boolean): Stored | null {
  * would not be kept. committing: a commit has been sent and leaving does not stop it. One per page.
  */
 export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: boolean; lost?: boolean; committing?: boolean; onRenew?: () => void }) {
+  // the page this guard belongs to: the address may already be another when the person answers
+  const [path] = useState(() => window.location.pathname)
   const renewing = useRef(false)
   const wrote = useRef(false)
   useEffect(
@@ -131,6 +133,8 @@ export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: bool
           <AlertDialogAction
             variant="destructive"
             onClick={() => {
+              // what is discarded here must not come back from a copy kept for an interrupted sign-in
+              remove(path)
               blocker.proceed?.()
               reply(true)
             }}
