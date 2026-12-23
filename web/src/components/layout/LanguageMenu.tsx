@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { locale, LOCALE_NAMES, LOCALES, normalizeLocale, subscribeLocale, t, type Locale } from '@/i18n'
+import { mayRemount, whenRemountable } from '@/lib/remountCheck'
 import { canSavePreference, chooseLocale, LocaleLoadError, syncLocale } from '@/lib/locale'
 import { metaQuery } from '@/providers/meta'
 import type { Meta, MetaUser } from '@/lib/types'
@@ -24,21 +25,19 @@ export function useLocale(): Locale {
 /**
  * Remounts its children when the language changes, so that nothing computed
  * from the old messages (memoised values, state initialised from t) survives.
- * Unsaved input inside is reset; the switch lives in menus, away from forms.
+ * Unsaved input inside is reset: a page that would lose changes asks first (lib/remountCheck.ts).
  */
 export function LocaleBoundary({ children }: { children: ReactNode }) {
   const l = useLocale()
   return <Fragment key={l}>{children}</Fragment>
 }
 
-/** Applies the language the server knows about (saved preference, Accept-Language match). */
+/** Applies the language the server knows about (saved preference, Accept-Language match), once no unsaved changes would be lost by it. */
 export function LocaleSync({ meta }: { meta: Meta }) {
   const server = meta.user?.locale
   const detected = meta.locale
   const fallback = meta.defaultLocale
-  useEffect(() => {
-    void syncLocale({ server, detected, fallback }).catch(() => {})
-  }, [server, detected, fallback])
+  useEffect(() => whenRemountable(() => void syncLocale({ server, detected, fallback }).catch(() => {})), [server, detected, fallback])
   // scripts/check-i18n-dom.mts switches the language through the same path as the menu
   const choose = useChoose(canSavePreference(meta.user))
   useEffect(() => {
@@ -61,6 +60,8 @@ function useChoose(saveOnServer: boolean) {
   const qc = useQueryClient()
   return useCallback(
     async (l: Locale) => {
+      // the page is remounted: unsaved changes are asked about first
+      if (l !== locale && !(await mayRemount())) return
       const before = qc.getQueryData<Meta>(metaQuery.queryKey)?.user?.locale
       const setCached = (v: string | undefined) =>
         qc.setQueryData<Meta>(metaQuery.queryKey, (m) => (m?.user ? { ...m, user: { ...m.user, locale: v } } : m))

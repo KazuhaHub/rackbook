@@ -1,7 +1,12 @@
 // Dev-only mock of docs/api.md, served from the example ledger YAML.
 // Enabled by `npm run dev:mock` (vite --mode mock); never imported by a production build.
 // Writes are kept in memory and are lost on restart. MOCK_READONLY=1 simulates read-only mode,
-// MOCK_PROBLEMS=1 seeds records that fail validation. MOCK_ROLE=admin|editor|viewer|auditor|auditor-editor
+// MOCK_PROBLEMS=1 seeds records that fail validation: broken records, a firewall collection with a bad port in the second
+// row and an unknown device (rows and many-reference fields), a problem with a redacted id and a managed device the
+// inventory does not have (a problem without an id). MOCK_PROBLEMS=<n> with n above 1 adds up to n problems in all.
+// MOCK_BAD_ROWS=<n> with MOCK_PROBLEMS adds a firewall record with n bad rows. MOCK_RELATED=<n> gives the first device n more services. MOCK_WRITE_MODE=pr makes adding, editing and deleting a
+// record answer with a pull request and change nothing. A deleted record is listed first under Deleted records.
+// Records can be seen as a viewer with MOCK_ROLE=viewer. MOCK_ROLE=admin|editor|viewer|auditor|auditor-editor
 // picks whose view the demo shows (auditor = viewer plus the auditor capability, auditor-editor = editor plus it);
 // MOCK_INFRA_AUDITOR=1 makes the user an infra auditor (read-only /infra, no secrets) instead of an infra admin.
 // MOCK_LOGIN=1 with MOCK_INFRA_VIA=group|app-role makes the account page show /infra access (administrator, or auditor
@@ -226,11 +231,52 @@ export function mockApi(root: string): Plugin {
     { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]
 
-  // MOCK_PROBLEMS=1 seeds broken records so the problems page has something to show.
-  if (process.env.MOCK_PROBLEMS === '1') {
+  // MOCK_PROBLEMS seeds broken records so the problems page has something to show.
+  const problems = Number(process.env.MOCK_PROBLEMS) || 0
+  if (problems > 0) {
+    const devices = colls.get('devices')!
+    const managed = devices.rows.find((d) => d.managed === true)
     colls.get('services')!.rows.push({ device: 'ghost-host', service: 'Demo', port: 'TCP 1' })
-    colls.get('devices')!.rows.push({ name: 'broken-device' })
+    devices.rows.push({ name: 'broken-device' })
+    if (managed) devices.rows.push({ ...structuredClone(managed), name: 'spare-host' })
+    const i18n = (tw: string, en: string) => ({ 'x-rackbook-i18n': { 'zh-TW': { title: tw }, 'en-US': { title: en } } })
+    const firewallSchema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      required: ['name'],
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', title: '名称', ...i18n('名稱', 'Name') },
+        ports: {
+          type: 'array',
+          title: '端口',
+          ...i18n('連接埠', 'Ports'),
+          items: {
+            type: 'object',
+            required: ['protocol', 'port'],
+            properties: {
+              protocol: { type: 'string', title: '协议', enum: ['tcp', 'udp'], ...i18n('協定', 'Protocol') },
+              port: { type: 'integer', title: '端口号', minimum: 1, maximum: 65535, ...i18n('連接埠號', 'Port') },
+            },
+          },
+        },
+        devices: { type: 'array', title: '设备', ...i18n('裝置', 'Devices'), items: { type: 'string' } },
+      },
+    }
+    colls.set('firewall', {
+      name: 'firewall',
+      cfg: { title: '防火墙', i18n: { 'en-US': { title: 'Firewall' }, 'zh-TW': { title: '防火牆' } }, key: ['name'], label: 'name', list: ['name', 'ports', 'devices'] },
+      schema: firewallSchema,
+      rows: [{ name: 'edge', ports: [{ protocol: 'tcp', port: 443 }, { protocol: 'icmp', port: 70000 }], devices: [String(devices.rows[0].name), 'ghost-router'] }],
+      validate: ajv.compile(firewallSchema) as any,
+      validateFn: ajv.compile(firewallSchema),
+    })
   }
+  const badRows = Number(process.env.MOCK_BAD_ROWS) || 0
+  if (badRows > 0) colls.get('firewall')?.rows.push({ name: 'bulk', ports: Array.from({ length: badRows }, () => ({ protocol: 'tcp', port: 70000 })) })
+  const related = Number(process.env.MOCK_RELATED) || 0
+  const first = colls.get('devices')!.rows[0]
+  for (let i = 1; i <= related; i++) colls.get('services')!.rows.push({ device: first.name, service: `Demo ${i}`, port: `TCP ${2000 + i}` })
 
   const refRules: RefRule[] = (cfg.rules ?? [])
     .filter((r: any) => r.ref)
@@ -249,6 +295,7 @@ export function mockApi(root: string): Plugin {
         i18n: tagsOnly(r.ref.i18n),
       }
     })
+  if (colls.has('firewall')) refRules.push({ collection: 'firewall', field: 'devices', to: 'devices', toField: 'name', allow: [], many: true, title: undefined, message: undefined, i18n: undefined })
 
   const idOf = (c: Coll, d: Data, index: number) =>
     c.cfg.key?.length ? c.cfg.key.map((k: string) => escId(String(d[k] ?? ''))).join('/') : `#${index}`
@@ -267,19 +314,28 @@ export function mockApi(root: string): Plugin {
       records(c).forEach((r) => {
         if (!c.validateFn(r.data)) {
           // a oneOf enum reports one issue per const; keep a single enum-level message instead
+          // missing and undeclared fields are reported once on the object that holds them, as the server does
+          const named = new Map<string, CheckErr & { names: string[] }>()
           for (const e of (c.validateFn.errors ?? []).filter((x: any) => !/\/oneOf\/\d+\//.test(x.schemaPath))) {
-            const p =
-              e.keyword === 'additionalProperties'
-                ? `${e.instancePath}/${e.params.additionalProperty}`
-                : e.keyword === 'required'
-                  ? `${e.instancePath}/${e.params.missingProperty}`
-                  : e.instancePath
+            if (e.keyword === 'required' || e.keyword === 'additionalProperties') {
+              const name = String(e.keyword === 'required' ? e.params.missingProperty : e.params.additionalProperty)
+              const key = `${e.keyword} ${e.instancePath}`
+              const found = named.get(key) ?? { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: '', keyword: e.keyword, names: [] as string[] }
+              found.names.push(name)
+              named.set(key, found)
+              continue
+            }
             const en = enumIssue(e)
+            const params = { limit: e.params?.limit, pattern: e.params?.pattern, format: e.params?.format, ...(e.keyword === 'type' ? { want: [String(e.params.type)] } : {}) }
             errs.push(
               en
-                ? { collection: c.name, id: r.id, path: p, rule: 'schema', message: en.message, keyword: 'enum', params: en.params }
-                : { collection: c.name, id: r.id, path: p, rule: 'schema', message: e.message ?? 'invalid' },
+                ? { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: en.message, keyword: 'enum', params: en.params }
+                : { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: e.message ?? 'invalid', keyword: e.keyword, params },
             )
+          }
+          for (const { names, ...e } of named.values()) {
+            const missing = e.keyword === 'required'
+            errs.push({ ...e, message: `${missing ? 'missing' : 'unknown'} properties: ${names.join(', ')}`, params: missing ? { missing: names } : { properties: names } })
           }
         }
         if (c.cfg.key?.length) {
@@ -292,13 +348,13 @@ export function mockApi(root: string): Plugin {
       const from = colls.get(rr.collection)!
       const targets = new Set(colls.get(rr.to)!.rows.map((d) => String(d[rr.toField])))
       records(from).forEach((r) => {
-        const vals = rr.many ? [].concat(r.data[rr.field] ?? []) : r.data[rr.field] === undefined ? [] : [r.data[rr.field]]
-        for (const v of vals) {
+        const vals: unknown[] = rr.many ? ([] as unknown[]).concat(r.data[rr.field] ?? []) : r.data[rr.field] === undefined ? [] : [r.data[rr.field]]
+        for (const [n, v] of vals.entries()) {
           if (!targets.has(String(v)) && !rr.allow.includes(String(v)))
             errs.push({
               collection: rr.collection,
               id: r.id,
-              path: `/${rr.field}`,
+              path: rr.many ? `/${rr.field}/${n}` : `/${rr.field}`,
               rule: 'ref',
               message: (rr.message ? `${rr.message}: ` : '') + `unknown ${rr.to}.${rr.toField} "${v}"`,
               keyword: 'ref',
@@ -318,8 +374,11 @@ export function mockApi(root: string): Plugin {
       const diff = [...lset].filter((x) => !rset.has(x)).concat([...rset].filter((x) => !lset.has(x)))
       if (diff.length) errs.push({ collection: left.collection, id: '', path: '', rule: 'same_set', message: `${message}: ${diff.join(', ')}` })
     }
+    // an id that holds a secret is shown redacted
+    if (problems > 0) errs.push({ collection: 'todo', id: 'demo…~1a2b3c4d', path: '/notes', rule: 'secret', message: 'looks like a secret' })
     return errs
   }
+  for (let i = check().length; problems > 1 && i < problems; i++) colls.get('services')!.rows.push({ device: 'ghost-host', service: `Demo ${i}`, port: `TCP ${3000 + i}` })
   const errKey = (e: CheckErr) => `${e.collection}|${e.id}|${e.path}|${e.rule}|${e.message}`
   let baseline = new Set(check().map(errKey))
 
@@ -463,6 +522,8 @@ export function mockApi(root: string): Plugin {
     return deleted.get(c.name)!
   }
 
+  const writeModePR = process.env.MOCK_WRITE_MODE === 'pr'
+
   function meta(req: IncomingMessage) {
     return {
       locale: matchLocale(req.headers['accept-language']),
@@ -471,7 +532,7 @@ export function mockApi(root: string): Plugin {
       description: cfg.description ?? '',
       ...(tagsOnly(cfg.i18n) ? { i18n: pickKeys(tagsOnly(cfg.i18n), 'title', 'description') } : {}),
       readOnly,
-      writeMode: cfg.write?.mode ?? 'push',
+      writeMode: writeModePR ? 'pr' : (cfg.write?.mode ?? 'push'),
       user: { ...user, ...(asLocal(req.headers.referer) ? { id: 'local:alice', name: 'Alice Admin', email: '', authMethod: 'local', role: 'admin', canAdmin: true, canEdit: true } : {}), ...(userLocale ? { locale: userLocale } : {}) },
       ...(alert ? { alert } : {}),
       ...(auditProblem && seesAudit ? { auditAlert: { problems: 1, firstSeq: 41 } } : {}),
@@ -507,7 +568,6 @@ export function mockApi(root: string): Plugin {
   const mockGroup = '5a3b9c1e-2d4f-4a6b-8c7d-0e1f2a3b4c5d'
   const callerGroups = roleFrom.includes('group') ? [mockGroup] : []
   const callerAppRoles = roleFrom.includes('app-role') ? ['Rackbook.Admin'] : []
-  const writeModePR = process.env.MOCK_WRITE_MODE === 'pr'
   let rolesConflictLeft = process.env.MOCK_ROLES_CONFLICT === '1' ? 1 : 0
   const rolesDegraded = process.env.MOCK_ROLES_DEGRADED === '1'
   let roleLists: RoleLists = {
@@ -700,6 +760,15 @@ export function mockApi(root: string): Plugin {
     const introduced = check().filter((e) => !baseline.has(errKey(e)))
     if (introduced.length) c.rows = before
     return introduced
+  }
+
+  const pullRequest = { pullRequest: true, commit: 'https://example.org/pulls/1' }
+  /** In pull-request mode a write is checked and nothing changes. */
+  function writeRows(c: Coll, mutate: (rows: Data[]) => void): CheckErr[] {
+    const before = c.rows
+    const errors = tryWrite(c, mutate)
+    if (writeModePR) c.rows = before
+    return errors
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -1156,18 +1225,26 @@ export function mockApi(root: string): Plugin {
     if (readOnly || !user.canEdit) return send(res, 403, { error: 'read_only', message: 'read-only' }), true
     if (alert) return send(res, 503, { error: 'history_rewritten', message: 'writes are paused', lastGood: alert.lastGood, remote: alert.remote }), true
 
+    // a value like password=... is held until the editor says that it is not a secret
+    const looksSecret = (collection: string, data: Record<string, unknown>) => {
+      const field = Object.keys(data).find((k) => /(password|token)=\S/i.test(String(data[k])))
+      return field === undefined ? null : { error: 'secret_suspected', message: 'looks like a secret', findings: [{ collection, path: '/' + field, rule: 'secret-assignment', excerpt: 'pass…', tier: 'confirm' }] }
+    }
     if (method === 'POST' && rid === undefined) {
-      const { data } = await readBody(req)
+      const { data, confirm_not_secret } = await readBody(req)
+      const held = confirm_not_secret ? null : looksSecret(c.cfg.name, data)
+      if (held) return send(res, 422, held), true
       const id = idOf(c, data, c.rows.length)
       const dup = records(c).find((r) => r.id === id)
       if (dup && c.cfg.key?.length) return send(res, 409, { error: 'conflict', message: 'record exists', current: dup }), true
-      const errors = tryWrite(c, (rows) => rows.push(data))
+      const errors = writeRows(c, (rows) => rows.push(data))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid record', errors }), true
-      const sha = commit(c, 'add', id)
-      return send(res, 201, { id, hash: hashOf(data), data, commit: sha }), true
+      return send(res, 201, { id, hash: hashOf(data), data, ...(writeModePR ? pullRequest : { commit: commit(c, 'add', id) }) }), true
     }
     if (method === 'PUT' && rid !== undefined) {
-      const { data, hash } = await readBody(req)
+      const { data, hash, confirm_not_secret } = await readBody(req)
+      const held = confirm_not_secret ? null : looksSecret(c.cfg.name, data)
+      if (held) return send(res, 422, held), true
       const cur = records(c).find((r) => r.id === rid)
       if (!cur) return send(res, 409, { error: 'conflict', message: 'record was deleted', current: null }), true
       if (cur.hash !== hash) return send(res, 409, { error: 'conflict', message: 'record changed', current: cur }), true
@@ -1175,19 +1252,22 @@ export function mockApi(root: string): Plugin {
       const newId = idOf(c, data, idx)
       const clash = newId !== rid && records(c).find((r) => r.id === newId)
       if (clash) return send(res, 409, { error: 'conflict', message: 'record exists', current: clash }), true
-      const errors = tryWrite(c, (rows) => void (rows[idx] = data))
+      const errors = writeRows(c, (rows) => void (rows[idx] = data))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid record', errors }), true
-      const sha = commit(c, 'edit', rid)
-      return send(res, 200, { id: newId, hash: hashOf(data), data, commit: sha }), true
+      return send(res, 200, { id: newId, hash: hashOf(data), data, ...(writeModePR ? pullRequest : { commit: commit(c, 'edit', rid) }) }), true
     }
     if (method === 'DELETE' && rid !== undefined) {
       const cur = records(c).find((r) => r.id === rid)
       if (!cur) return send(res, 409, { error: 'conflict', message: 'record was deleted', current: null }), true
       if (cur.hash !== url.searchParams.get('hash')) return send(res, 409, { error: 'conflict', message: 'record changed', current: cur }), true
       const idx = c.rows.indexOf(cur.data)
-      const errors = tryWrite(c, (rows) => void rows.splice(idx, 1))
+      const gone = deletedOf(c) // read before the row goes: the made-up entries come from the rows
+      const errors = writeRows(c, (rows) => void rows.splice(idx, 1))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid after delete', errors }), true
-      return send(res, 200, { commit: commit(c, 'delete', rid) }), true
+      if (writeModePR) return send(res, 200, pullRequest), true
+      const sha = commit(c, 'delete', rid)
+      deleted.set(c.name, [{ id: rid, data: structuredClone(cur.data), last: fakeHash(`${c.name}${rid}${sha}`), hash: fakeHash(`${sha}del`), minsAgo: 0, verified: true }, ...gone.filter((x) => x.id !== rid)])
+      return send(res, 200, { commit: sha }), true
     }
     return send(res, 404, { error: 'not_found', message: 'no such endpoint' }), true
   }

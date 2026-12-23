@@ -4,6 +4,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { subscribeLocale, t } from '@/i18n'
 import { decodeDraft, draftKey, encodeDraft, type Stored } from '@/lib/draftStore'
 import { beforeRenew } from '@/lib/freshSignIn'
+import { askBeforeRemount } from '@/lib/remountCheck'
 
 // Storage can be switched off or full; a draft is then simply not kept.
 const read = (path: string) => {
@@ -48,7 +49,7 @@ export function useStoredDraft(user: string, ready: boolean): Stored | null {
 
 /**
  * Asks before unsaved changes are lost: on a move to another page of the console, and on closing or reloading the tab. Leaving to sign
- * in again is not asked about when the person chose it, or when everything can be kept; onRenew runs before it. lost: something typed
+ * in again is not asked about when onRenew keeps the changes and the person chose it or nothing is lost; without onRenew it is asked about. lost: something typed
  * would not be kept. committing: a commit has been sent and leaving does not stop it. One per page.
  */
 export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: boolean; lost?: boolean; committing?: boolean; onRenew?: () => void }) {
@@ -58,14 +59,10 @@ export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: bool
     () =>
       beforeRenew((asked) => {
         // an expired session with nothing to keep leaves any stored copy alone
-        if (!asked && !dirty) return
-        if (!onRenew) {
-          renewing.current = asked
-        } else {
-          renewing.current = asked || !lost
-          wrote.current = true
-          onRenew()
-        }
+        if (!onRenew || (!asked && !dirty)) return
+        renewing.current = asked || !lost
+        wrote.current = true
+        onRenew()
         // if the page is still here shortly after, the navigation was stopped: ask again
         setTimeout(() => (renewing.current = false), 1000)
       }),
@@ -100,6 +97,14 @@ export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: bool
     return () => window.removeEventListener('beforeunload', ask)
   }, [dirty, committing])
   const hold = dirty || !!committing
+  // with no way to keep the changes, a change of language is asked about like a move to another page
+  const [answer, setAnswer] = useState<((ok: boolean) => void) | null>(null)
+  const keeps = !!onRenew
+  useEffect(() => (hold && !keeps ? askBeforeRemount(() => new Promise<boolean>((resolve) => setAnswer(() => resolve))) : undefined), [hold, keeps])
+  const reply = (ok: boolean) => {
+    answer?.(ok)
+    setAnswer(null)
+  }
   // a change of only the search or the hash stays on the page
   const blocker = useBlocker(
     useCallback(({ currentLocation, nextLocation }: { currentLocation: { pathname: string }; nextLocation: { pathname: string } }) => hold && currentLocation.pathname !== nextLocation.pathname, [hold]),
@@ -108,7 +113,14 @@ export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: bool
     if (!hold && blocker.state === 'blocked') blocker.reset()
   }, [hold, blocker])
   return (
-    <AlertDialog open={blocker.state === 'blocked'} onOpenChange={(open) => !open && blocker.reset?.()}>
+    <AlertDialog
+      open={blocker.state === 'blocked' || !!answer}
+      onOpenChange={(open) => {
+        if (open) return
+        blocker.reset?.()
+        reply(false)
+      }}
+    >
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t.leave.title}</AlertDialogTitle>
@@ -116,7 +128,13 @@ export function UnsavedGuard({ dirty, lost, committing, onRenew }: { dirty: bool
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t.leave.stay}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => blocker.proceed?.()}>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              blocker.proceed?.()
+              reply(true)
+            }}
+          >
             {t.leave.leave}
           </AlertDialogAction>
         </AlertDialogFooter>

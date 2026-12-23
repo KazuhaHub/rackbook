@@ -20,3 +20,37 @@ export function idFromPath(pathname: string): string | undefined {
 
 export const recordHref = (collection: string, id: string) =>
   `/c/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`
+
+/** The query parameter of the new-record form that says where to go back to. */
+export const RETURN_PARAM = '_return'
+
+/**
+ * The record page a return parameter names, rebuilt from its parts: only "/c/<known collection>/<id>" with an
+ * optional "#tab" is accepted. Anything else (another host, another page, bad encoding) gives undefined.
+ */
+export function recordReturn(raw: string | null | undefined, known: { has(name: string): boolean }): string | undefined {
+  const m = /^\/c\/([^/?#\\]+)\/([^/?#\\]+)(#[A-Za-z0-9_.!~*'():%-]*)?$/.exec(raw ?? '')
+  if (!m) return undefined
+  let collection: string
+  let id: string
+  try {
+    collection = decodeURIComponent(m[1])
+    id = decodeURIComponent(m[2])
+  } catch {
+    return undefined
+  }
+  // "." and ".." would be resolved as path steps
+  if (!known.has(collection) || id === '.' || id === '..') return undefined
+  return recordHref(collection, id) + (m[3] ?? '')
+}
+
+/**
+ * Where the record form goes after a save. id is the record that was edited (undefined for a new one), savedId
+ * the id the server answered with (another one after a rename). With a pull request nothing has changed yet, so
+ * the new id may not exist.
+ */
+export function afterSaveHref({ collection, id, savedId, pr, returnTo }: { collection: string; id?: string; savedId: string; pr?: boolean; returnTo?: string }): string {
+  if (returnTo) return returnTo
+  if (pr) return id === undefined ? `/c/${encodeURIComponent(collection)}` : recordHref(collection, id)
+  return recordHref(collection, savedId)
+}

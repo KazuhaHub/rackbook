@@ -16,7 +16,8 @@ files in a Git repository. It gives you:
   detail pages with everything that references the record in tabs, rows you
   can open with the keyboard, in-place editing of enum / boolean / date cells,
   schema-driven create/edit/delete forms with searchable selects, tags and
-  suggestions; see [docs/design.md](docs/design.md) section 6). Every save is a Git commit with the editor's
+  suggestions, a question before unsaved changes are left behind, and
+  validation problems that lead to the field that is wrong; see [docs/design.md](docs/design.md) section 6). Every save is a Git commit with the editor's
   identity, pushed to your repository. Records live only in Git; what the
   server keeps for itself (local accounts, the audit log, preferences) is in
   `--state-dir`.
@@ -2021,7 +2022,7 @@ keeping its month from the retention.
 
 ## Record history, restore and deleted records
 
-On a record page, **History** is the version timeline of that record: one entry for each commit that changed
+On a record page, **History** (folded until opened) is the version timeline of that record: one entry for each commit that changed
 it, newest first, with the time, the person, the commit subject, and the change **field by field** against the
 commit's parent: fields added, removed and changed, with the old and the new value (nested fields are named by
 path, such as `ports[2].proto`; a long value is collapsed). A commit that created the record, deleted it or renamed it
@@ -2079,7 +2080,8 @@ current record's hash, so a change made in the meantime is the usual conflict.
 
 **Deleted records.** On a collection's page, *Deleted records* lists the records whose last change removed them: the
 id (redacted if needed), when, by whom (verified or not), a few fields of the last version, and *Restore*, which
-brings the record back as an add with `Restored-from`. A record that was deleted and added again is not listed; a
+brings the record back as an add with `Restored-from`. The notice shown after deleting a record offers the same
+*Restore*. A record that was deleted and added again is not listed; a
 rename is not a deletion. Finding them reads the collection file's whole history, so the result is kept, with the
 summary fields already hidden and redacted in each entry, so that serving the list reads nothing from Git except
 checking, once per commit, that the commits it names are on the tracked branch (an entry that is not drops the cache and
@@ -2677,7 +2679,8 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
 - `rackbook serve`：网页控制台（简体中文、繁体中文、英文），可搜索、筛选、排序；设备详情页用标签页列出它的内网地址和
   服务端口等相关记录（带数量、搜索、分页，适用于所有记录的“通用”条目单独一页）；列表里的枚举、
   布尔、日期、标签单元格可直接修改；新增 / 编辑 / 删除表单按 Schema 校验（可搜索下拉、标签多选、
-  已有值提示、端口列表），保存即提交到 Git（作者为编辑者）并推送。
+  已有值提示、端口列表），保存即提交到 Git（作者为编辑者）并推送；有未保存的改动时离开会先询问，
+  “校验问题”可直接定位到出错的字段。
 - `rackbook mcp`：MCP 服务，让 AI 读取台账。工具名统一为 `<族>_<动作>`（`ledger_info`、`collections_list`、
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
   `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
