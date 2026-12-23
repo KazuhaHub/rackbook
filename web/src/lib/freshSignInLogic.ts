@@ -26,6 +26,19 @@ export function freshNeed(body: unknown): FreshNeed | null {
   return { method, signin: b.signin, maxAgeSeconds: typeof b.maxAgeSeconds === 'number' && b.maxAgeSeconds > 0 ? b.maxAgeSeconds : 43200 }
 }
 
+/** The need in either refusal: fresh_signin_required, or reauth_required (its `reauth` is the page to go to). */
+export function renewNeed(body: unknown): FreshNeed | null {
+  const b = body as { error?: unknown; reauth?: unknown } | null | undefined
+  if (b?.error === 'fresh_signin_required') return freshNeed(b)
+  if (b?.error !== 'reauth_required') return null
+  return freshNeed({ method: 'sso', signin: b.reauth }) ?? freshNeed({ method: 'local', signin: b.reauth })
+}
+
+/** Requests whose page shows the renewal next to the button pressed. */
+export function showsOwnRenewal(path: string): boolean {
+  return /^\/(infra|admin)(\/|$)/.test(path)
+}
+
 /** A page of this site that is safe to come back to. */
 export function safeReturnPath(p: string): string {
   return p.startsWith('/') && !p.startsWith('//') && !p.startsWith('/\\') && !p.startsWith('/auth/') ? p : '/'

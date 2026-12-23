@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { t } from '@/i18n'
 import { bound, type SecretIntent, type SignInSettings, type SignInView } from '@/lib/signinApi'
-import { setAt, type Problems } from '@/lib/signinDraft'
+import { FOLDS, mustOpen, setAt, type Problems } from '@/lib/signinDraft'
 import { DurationField, Field, NumberField, SecretField, Section, ToggleRow, problemText } from './fields'
 
 type Props = {
@@ -17,6 +17,9 @@ type Props = {
   locked: boolean
   onChange: (next: SignInSettings) => void
   onSecrets: (next: SecretIntent) => void
+  /** the settings that differ from the saved ones, and those the last preview refused */
+  changed: string[]
+  refused: string[]
 }
 
 const MODES = ['dual', 'sso_first', 'sso_redirect', 'local_only'] as const
@@ -24,7 +27,7 @@ const PROVIDERS = ['image', 'turnstile', 'recaptcha', 'hcaptcha'] as const
 const SCOPES = ['ip', 'ip_account', 'account'] as const
 
 /** The Security tab: login mode, local accounts, CAPTCHA, throttle, lock, limits (design-local-accounts.md, 9.1). */
-export function SecurityTab({ view, draft, problems, secrets, locked, onChange, onSecrets }: Props) {
+export function SecurityTab({ view, draft, problems, secrets, locked, onChange, onSecrets, changed, refused }: Props) {
   const L = t.signin
   const set = (key: string, v: unknown) => onChange(setAt(draft, key, v))
   const bounds = view.bounds
@@ -32,6 +35,8 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
   const tokenProvider = draft.captcha.provider !== 'image'
   const localAdmin = view.local.adminExists
   const ssoOn = view.sso.active
+  const open = (keys: readonly string[]) => mustOpen(keys, changed, problems, refused)
+  const summary = (...labels: string[]) => labels.join(t.common.listSep)
 
   return (
     <div className="space-y-4">
@@ -61,7 +66,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
         )}
       </Section>
 
-      <Section title={L.local.title}>
+      <Section title={L.local.title} fold={{ summary: summary(L.local.minLength, L.local.inviteTtl, L.local.resetTtl, L.local.reauthWindow), force: !view.local.available || open(FOLDS.local) }}>
         <p className="text-sm text-muted-foreground">{view.local.available ? L.local.available : L.local.unavailable}</p>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label={L.local.passwordless} htmlFor="si-pwless" help={L.local.passwordlessNotBuilt}>
@@ -129,7 +134,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
         </fieldset>
       </Section>
 
-      <Section title={L.throttle.title}>
+      <Section title={L.throttle.title} fold={{ summary: summary(L.throttle.max, L.throttle.window), force: open(FOLDS.throttle) }}>
         <div className="grid gap-4 md:grid-cols-2">
           <NumberField id="si-thr-max" label={L.throttle.max} value={draft.throttle.max} bounds={bounds} keyName="throttle.max" problems={problems} disabled={locked} onChange={(v) => set('throttle.max', v)} />
           <DurationField id="si-thr-window" label={L.throttle.window} value={draft.throttle.window} bounds={bounds} keyName="throttle.window" problems={problems} disabled={locked} onChange={(v) => set('throttle.window', v)} />
@@ -137,7 +142,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
         <p className="text-xs text-muted-foreground">{L.throttle.help}</p>
       </Section>
 
-      <Section title={L.lock.title}>
+      <Section title={L.lock.title} fold={{ summary: summary(L.local.off, L.lock.duration, L.lock.scope), force: draft.lock.enabled || open(FOLDS.lock) }}>
         <ToggleRow id="si-lock-on" label={L.lock.enabled} help={L.lock.enabledHelp} checked={draft.lock.enabled} disabled={locked} onChange={(v) => set('lock.enabled', v)} />
         <div className="grid gap-4 md:grid-cols-2">
           <DurationField id="si-lock-dur" label={L.lock.duration} value={draft.lock.duration} bounds={bounds} keyName="lock.duration" problems={problems} disabled={locked} onChange={(v) => set('lock.duration', v)} />
@@ -157,7 +162,7 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
         </p>
       </Section>
 
-      <Section title={L.limits.title}>
+      <Section title={L.limits.title} fold={{ summary: summary(L.limits.nistCap, L.limits.totpPerDay, L.limits.passkeyPerHour), force: open(FOLDS.limits) }}>
         <div className="grid gap-4 md:grid-cols-2">
           <NumberField id="si-nist" label={L.limits.nistCap} help={cap ? L.limits.nistCapHelp : undefined} value={draft.nist_cap} bounds={bounds} keyName="nist_cap" problems={problems} disabled={locked} onChange={(v) => set('nist_cap', v)} />
           <NumberField id="si-totp" label={L.limits.totpPerDay} value={draft.twofa_limits.totp_per_day} bounds={bounds} keyName="twofa_limits.totp_per_day" problems={problems} disabled={locked} onChange={(v) => set('twofa_limits.totp_per_day', v)} />

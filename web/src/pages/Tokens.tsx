@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ActionError } from '@/components/ActionError'
 import { EmptyState, PageHeader } from '@/components/common'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
@@ -63,7 +64,6 @@ function CreateDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
   const [acts, setActs] = useState<string[]>([])
   const [mode, setMode] = useState<'pr' | 'push'>('pr')
   const [days, setDays] = useState(90)
-  const [error, setError] = useState('')
   const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
   const write = scope === 'write'
   const m = useMutation({
@@ -85,14 +85,18 @@ function CreateDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
       setActs([])
       setMode('pr')
       setScope('read')
-      setError('')
       onCreated(c)
     },
-    onError: (e) => setError(errorMessage(e)),
   })
+  // not while the request runs: the secret in its answer would be lost
+  const changeOpen = (o: boolean) => {
+    if (m.isPending) return
+    if (!o) m.reset()
+    onOpenChange(o)
+  }
   const pushNeedsCols = write && mode === 'push' && cols.length === 0
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t.tokens.create}</DialogTitle>
@@ -162,9 +166,9 @@ function CreateDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
               </div>
             </>
           )}
-          {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+          <ActionError error={m.error} again={t.tokens.submit} />
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" disabled={m.isPending} onClick={() => changeOpen(false)}>
               {t.tokens.cancel}
             </Button>
             <Button type="submit" disabled={m.isPending || !name.trim() || pushNeedsCols}>
@@ -178,9 +182,10 @@ function CreateDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpen
 }
 
 function SecretDialog({ created, onClose }: { created: CreatedToken | null; onClose: () => void }) {
+  // only "I've saved it" closes it: the token cannot be shown again
   return (
-    <Dialog open={!!created} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
+    <Dialog open={!!created} onOpenChange={() => {}}>
+      <DialogContent showCloseButton={false} className="max-h-[90svh] overflow-y-auto sm:max-w-xl">
         {created && (
           <>
             <DialogHeader>

@@ -287,6 +287,11 @@ unified diff of `rackbook.yml`, what **you** would be afterwards (*Admin (by nam
 then makes the change, with an optional commit message. The page is for administrators on a console session
 only: it is hidden for anyone else and the server answers `403` regardless (an auditor or an editor included).
 
+**Change role** on a row of the **Sign-ins** tab does the same for one person: pick Admin, Editor, Viewer or no entry of their own, see what
+they will be and what changes in `rackbook.yml`, and save. It only changes the entry that names the person, and the highest list with any
+match wins: an own entry never lowers a role that a group, an app role, `*@domain`, `*`, `local:*` or the legacy `auth.editors` gives, and
+the dialog says so. Above 8 people the list has a search box and role filters.
+
 - **One commit, as any other edit.** Saving is a single commit to `rackbook.yml` through the normal write path,
   with the `Edited-by` and `Edited-via` trailers and the audit `commit` event; the subject is
   `roles: admin +alice@x, editor -bob@x` unless you write your own. In `write.mode: pr` it opens a pull request
@@ -1594,10 +1599,10 @@ invite). There is no e-mail and no "forgot password": a lost factor is an admini
 
 **Re-authentication.** `/auth/local/reauth` is the same one-step form for a person who is signed in; three failures end every
 session of the account. A local account that did not fully authenticate within `auth.local.reauth_window` is answered `403
-reauth_required` when it creates an API token, saves roles or the sign-in settings, changes its own account or an account in
-**Users**, or approves an OAuth/MCP client; the console opens the page and comes back. A single sign-on session is asked the same,
-at the provider, when it creates an API token, saves roles or the sign-in settings, runs the OIDC test sign-in or changes an
-account in **Users**.
+reauth_required` when it creates an API token, changes its own account or approves an OAuth/MCP client; a single sign-on session is
+asked the same, at the provider, when it creates an API token or runs the OIDC test sign-in. Saving roles or the sign-in settings and
+changing an account in **Users** need a fresh sign-in instead (`403 fresh_signin_required`). In **Tokens**, **Users** and **Sign-in &
+security** the prompt is next to the button and opens a new tab; **My account** and the MCP approval go to the page and come back.
 
 **Revocation.** Disabling, removing or resetting an account (any scope), and `recover`, revoke every API token it created and
 every OAuth/MCP grant it approved. The block is the account store's own revocation list, written in the same audited change and
@@ -1693,8 +1698,12 @@ restart. Its two tabs follow the design (docs/design-local-accounts.md, section 
 **Saving** is a commit to `rackbook.yml` through the same path as the role editor (`yamledit`: comments, key order and layout stay; only the
 lines of the keys that change are touched), after a diff of the file and the list of keys that change. With `write.mode: pr` it opens a
 pull request, and nothing changes until it is merged. A stale draft is a conflict (reload and make the change again), a `rackbook.yml`
-that does not load pauses the page, and saving needs a **recent authentication** (`403 reauth_required`; a person from single
-sign-on signs in at the provider again). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
+that does not load pauses the page, and saving needs a **fresh sign-in** (`403 fresh_signin_required`).
+While there are unsaved changes a bar with **Check and save** stays at the bottom of the page; the diff and the keys that change are
+reviewed in a dialog. Rarely used settings are folded; a block with a changed, wrong or refused setting, or a warning, stays open.
+When a sign-in is too old (here, in **Tokens** and in **Users**), the prompt is next to the button pressed and opens the sign-in page in a new
+tab: what was typed stays, and the person presses the button again. **My account** and the approval of an MCP client go to the page and
+come back. Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
 
@@ -1757,8 +1766,8 @@ an administrator can do is what `rackbook accounts` does, by the same code, with
   with *Retry now*, is retried every minute and at start, and keeps the account from being enabled until it is done.
 - **What it refuses.** Disabling, removing or resetting **yourself**, and disabling, removing or resetting the **last active local administrator** while local accounts are the
   only way in as an administrator (`sso_only` in force, or no single sign-on), are refused (`not_yourself`, `last_local_admin`); the command line is the way out of a lockout
-  (`rackbook accounts recover`). Every change needs a **recent authentication** (`403 reauth_required`: a local account re-authenticates with its password and second factor;
-  a person from single sign-on signs in at the provider again, within `auth.local.reauth_window`; the same holds for saving roles, the sign-in settings and creating API tokens; approving an MCP client is the one exception) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
+  (`rackbook accounts recover`). Every change needs a **fresh sign-in** (`403 fresh_signin_required`, the same as saving roles and the sign-in settings; creating an API token
+  needs one within `auth.local.reauth_window`, `403 reauth_required`) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
   The API is in [docs/api.md](docs/api.md#local-accounts-users-and-my-account-apiadminaccounts-apiaccountlocal).
 
 ### My account (a local account)

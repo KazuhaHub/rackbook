@@ -10,8 +10,9 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { ActionError } from '@/components/ActionError'
 import { t } from '@/i18n'
-import { apiFetch, errorMessage } from '@/lib/api'
+import { apiFetch } from '@/lib/api'
 import { useMeta } from '@/providers/meta'
 
 const short = (h: string) => h.slice(0, 7)
@@ -22,7 +23,7 @@ export function HistoryAlert() {
   const alert = meta.alert
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
   if (alert?.kind === 'config_error') {
     return (
       <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-destructive px-4 py-2 text-sm text-white">
@@ -39,13 +40,13 @@ export function HistoryAlert() {
 
   const accept = async () => {
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       await apiFetch('/admin/accept-remote', { method: 'POST', body: JSON.stringify({ commit: alert.remote }) })
       setConfirm(false)
       await refresh()
     } catch (e) {
-      setError(errorMessage(e))
+      setError(e)
     } finally {
       setBusy(false)
     }
@@ -60,7 +61,10 @@ export function HistoryAlert() {
       </span>
       <span className="hidden flex-1 text-xs opacity-90 lg:inline">{t.alert.historyRewrittenHint}</span>
       {meta.user?.canAdmin && (
-        <Button size="sm" variant="secondary" className="ml-auto" onClick={() => setConfirm(true)}>
+        <Button size="sm" variant="secondary" className="ml-auto" onClick={() => {
+            setError(null)
+            setConfirm(true)
+          }}>
           {t.alert.accept}
         </Button>
       )}
@@ -70,7 +74,7 @@ export function HistoryAlert() {
             <AlertDialogTitle>{t.alert.acceptTitle}</AlertDialogTitle>
             <AlertDialogDescription>{t.alert.acceptBody(short(alert.remote))}</AlertDialogDescription>
           </AlertDialogHeader>
-          {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+          <ActionError error={error} again={t.alert.accept} />
           <AlertDialogFooter>
             <AlertDialogCancel>{t.alert.cancel}</AlertDialogCancel>
             <Button variant="destructive" disabled={busy} onClick={accept}>
