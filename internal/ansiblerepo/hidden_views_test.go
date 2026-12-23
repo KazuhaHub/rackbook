@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -335,13 +336,25 @@ func TestSizeOfMaskedFiles(t *testing.T) {
 		t.Errorf("two hidden parts: %d", v.hidden)
 	}
 	const line = len("key000000: text\n")
-	clean := flat(maxFile/line - 1)
-	start := time.Now()
-	if v := viewFile([]byte(clean), true); v.hidden != 0 || v.withheld || v.parts == nil {
-		t.Errorf("%+v", v.hidden)
+	// Four times the lines take about four times as long. Decoding the mapping into Go values would compare every key with every other:
+	// sixteen times. The ratio does not depend on the machine or the race detector.
+	took := func(n int) time.Duration {
+		clean := []byte(flat(n))
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			start := time.Now()
+			v := viewFile(clean, true)
+			best = min(best, time.Since(start))
+			if v.hidden != 0 || v.withheld || v.parts == nil {
+				t.Fatalf("%d lines with nothing to hide: %d hidden, withheld %v", n, v.hidden, v.withheld)
+			}
+		}
+		return best
 	}
-	if d := time.Since(start); d > 20*time.Second { // well under 1 s; decoding a mapping this long takes much longer
-		t.Errorf("%v", d)
+	const many = 16000
+	small, large := took(many/4), took(many)
+	if large > 12*small {
+		t.Errorf("%d lines: %v, %d lines: %v", many/4, small, many, large)
 	}
 	if v := viewFile([]byte("token: zq1\n"+flat(maxMasked/line)), true); !v.withheld || v.hidden != 1 {
 		t.Errorf("over the limit: %v %v", v.withheld, v.hidden)
