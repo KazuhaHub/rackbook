@@ -396,6 +396,11 @@ func (m *Mirror) Activity(ctx context.Context, q ActivityQuery) (ActivityPage, e
 const (
 	MaxDiffBytes = 256 << 10 // the patches of one commit, together
 	MaxDiffFiles = 200       // files listed with a patch
+
+	// MaxBuiltBytes is the largest file DiffOptions.Build is given, and
+	// maxBuiltRead what it is given for one commit, together.
+	MaxBuiltBytes = 1 << 20
+	maxBuiltRead  = 8 << 20
 )
 
 // FileDiff is one file of a commit diff. Patch is the unified diff of that
@@ -428,12 +433,74 @@ type DiffOptions struct {
 	HidePatch func(path string) bool
 	// Redact rewrites a patch before it is returned (nil = as it is).
 	Redact func(patch string) string
+	// Built lists the files whose patch Build may make from the file before and
+	// after the commit (nil content = not there) instead of git (nil = none). A
+	// file with the content of one of them, under any name, is treated the same.
+	// Build returns hidden when the content must not be shown, and ok = false for
+	// git's own patch. A file larger than MaxBuiltBytes on either side is not read
+	// in full and is hidden.
+	Built func(path string) bool
+	Build func(path string, before, after []byte) (patch string, hidden, ok bool)
+}
+
+// rawChange is one file of "diff-tree -r -z" without a format option:
+// ":<old mode> <new mode> <old id> <new id> <status>".
+type rawChange struct{ oldMode, newMode, oldID, newID, status string }
+
+func parseRawChange(s string) (rawChange, bool) {
+	f := strings.Fields(strings.TrimPrefix(s, ":"))
+	if len(f) != 5 {
+		return rawChange{}, false
+	}
+	return rawChange{f[0], f[1], f[2], f[3], f[4]}, true
+}
+
+// builtPatch is the patch of one file made by o.Build, under the header git
+// writes; ok is false when git's own patch is to be shown. read is the size of
+// what was read for it.
+func builtPatch(ctx context.Context, r *Repo, o DiffOptions, path string, c rawChange) (patch string, hidden, ok bool, read int, err error) {
+	if c.oldID == c.newID && c.status == "M" { // only the mode changed
+		return "", false, false, 0, nil
+	}
+	cut := false
+	side := func(mode, id string) (b []byte) {
+		switch {
+		case mode == "000000" || err != nil:
+			return nil
+		case mode == "160000": // a submodule: the id is a commit of another repository
+			return []byte("Subproject commit " + id + "\n")
+		}
+		var long bool
+		b, long, err = r.catBlob(ctx, id, MaxBuiltBytes)
+		cut = cut || long
+		read += len(b)
+		return b
+	}
+	before, after := side(c.oldMode, c.oldID), side(c.newMode, c.newID)
+	if err != nil || cut {
+		return "", true, true, read, err
+	}
+	body, hidden, ok := o.Build(path, before, after)
+	if hidden || !ok {
+		return "", hidden, ok, read, nil
+	}
+	head := "diff --git a/" + path + " b/" + path + "\n"
+	switch {
+	case before == nil:
+		head += "new file mode " + c.newMode + "\n"
+	case after == nil:
+		head += "deleted file mode " + c.oldMode + "\n"
+	case c.oldMode != c.newMode:
+		head += "old mode " + c.oldMode + "\nnew mode " + c.newMode + "\n"
+	}
+	return head + body, false, true, read, nil
 }
 
 // diffCommit resolves hash on repo (it must be reachable from tip) and lists
 // what the commit changed under the directory the repo runs in. The patches are
-// read from one git process whose output is cut at MaxDiffBytes: past that the
-// process is killed and the files not read in full are marked Truncated.
+// read from one git process whose output is cut at MaxDiffBytes (less what the
+// patches of o.Build took): past that the process is killed and the files not
+// read in full are marked Truncated.
 func diffCommit(ctx context.Context, r *Repo, tip, hash string, o DiffOptions) (*CommitDiff, error) {
 	notFound := fmt.Errorf("%w: %s", ErrNoCommit, hash)
 	if !diffHashRe.MatchString(hash) {
@@ -450,17 +517,34 @@ func diffCommit(ctx context.Context, r *Repo, tip, hash string, o DiffOptions) (
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.runRaw(ctx, nil, "", "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--root", "--no-renames", full, "--", ".")
+	out, err := r.runRaw(ctx, nil, "", "diff-tree", "--no-commit-id", "-r", "-z", "--root", "--no-renames", full, "--", ".")
 	if err != nil {
 		return nil, err
 	}
 	f := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
+	built := map[string]bool{} // the blobs of the files Build looks at
+	for i := 0; i+1 < len(f) && o.Built != nil; i += 2 {
+		if c, ok := parseRawChange(f[i]); ok && o.Built(strings.TrimPrefix(f[i+1], prefix)) {
+			built[c.oldID], built[c.newID] = true, true
+		}
+	}
+	delete(built, strings.Repeat("0", len(full))) // no file
 	d := &CommitDiff{Hash: full, Files: []FileDiff{}}
 	// the files to read patches of: only they are named, so the arguments stay
 	// bounded by MaxDiffFiles however many files the commit changed
 	var spec []string
-	shown := map[string]int{} // path from the repository root -> index into d.Files
+	shown := map[string]int{}   // path from the repository root -> index into d.Files
+	left := MaxDiffBytes        // of the limit on all patches together
+	read := 0                   // for o.Build
+	gits := func(root string) { // git makes the patch of the file about to be listed
+		shown[root] = len(d.Files)
+		spec = append(spec, ":(top,literal)"+root)
+	}
 	for i := 0; i+1 < len(f); i += 2 {
+		c, ok := parseRawChange(f[i])
+		if !ok {
+			return nil, errors.New("unreadable list of changed files")
+		}
 		root := f[i+1]
 		rel := strings.TrimPrefix(root, prefix)
 		if o.Include != nil && !o.Include(rel) {
@@ -470,20 +554,47 @@ func diffCommit(ctx context.Context, r *Repo, tip, hash string, o DiffOptions) (
 			d.MoreFiles = true
 			continue
 		}
-		fd := FileDiff{Status: f[i], Path: rel}
-		if o.HidePatch != nil && o.HidePatch(rel) {
+		fd := FileDiff{Status: c.status, Path: rel}
+		switch {
+		case o.HidePatch != nil && o.HidePatch(rel):
 			fd.Hidden = true
-		} else {
-			shown[root] = len(d.Files)
-			spec = append(spec, ":(top,literal)"+root)
+		case o.Built != nil && (o.Built(rel) || built[c.oldID] || built[c.newID]):
+			if left == 0 || read > maxBuiltRead {
+				fd.Truncated = true // the limit is used up: not read
+				break
+			}
+			p, hidden, ok, n, err := builtPatch(ctx, r, o, rel, c)
+			if err != nil {
+				return nil, err
+			}
+			read += n
+			if !ok {
+				gits(root)
+				break
+			}
+			if len(p) > left {
+				fd.Truncated = true
+				p = trimPartialRune(p[:left])
+				left = 0
+			}
+			left = max(0, left-len(p))
+			fd.Patch, fd.Hidden = p, hidden
+		default:
+			gits(root)
 		}
 		d.Files = append(d.Files, fd)
 	}
 	if len(spec) == 0 {
 		return d, nil
 	}
+	if left == 0 {
+		for _, i := range shown {
+			d.Files[i].Truncated = true
+		}
+		return d, nil
+	}
 	args := append([]string{"diff-tree", "--patch", "--no-ext-diff", "--no-color", "--no-commit-id", "-r", "--root", "--no-renames", full, "--"}, spec...)
-	patch, cut, err := r.runLimited(ctx, MaxDiffBytes, args...)
+	patch, cut, err := r.runLimited(ctx, left, args...)
 	if err != nil {
 		return nil, err
 	}

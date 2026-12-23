@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -385,21 +386,73 @@ func TestInfraEditHostVarsCommitsAsThePerson(t *testing.T) {
 	}
 }
 
-func TestInfraRawEditorRefusesAFileWithSecretLookingValues(t *testing.T) {
+func TestInfraRawEditorWorksAroundHiddenValues(t *testing.T) {
 	t.Parallel()
 	e := newWEnv(t, nil)
 	e.upstream(t, "inventory/host_vars/beta.yml", "api_token: abc123secret\nip: 1\n")
 	if err := e.repo.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	code, st, _ := e.do(t, "GET", "/api/infra/hosts/beta/vars", nil, me)
-	if code != 200 || st["content"] != "" || st["hidden"].(float64) != 1 {
+	const path = "/api/infra/hosts/beta/vars"
+	code, st, _ := e.do(t, "GET", path, nil, me)
+	if code != 200 || st["content"] != "api_token: (hidden-1)\nip: 1\n" || st["masked"] != true || st["hidden"].(float64) != 1 {
 		t.Fatalf("%d %v", code, st)
 	}
-	code, body, _ := e.do(t, "POST", "/api/infra/hosts/beta/vars", map[string]any{"base": st["base"], "content": "ip: 2\n"}, me)
-	if code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" {
+	// without its placeholder the edit is refused
+	code, body, _ := e.do(t, "POST", path, map[string]any{"base": st["base"], "content": "ip: 2\n"}, me)
+	if code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" || strings.Contains(fmt.Sprint(body), "abc123") {
 		t.Fatalf("%d %v", code, body)
 	}
+	for _, preview := range []bool{true, false} {
+		code, body, _ = e.do(t, "POST", path, map[string]any{"base": st["base"], "content": "api_token: (hidden-1)\r\nip: 2", "preview": preview}, me)
+		if code != 200 || strings.Contains(fmt.Sprint(body), "abc123") {
+			t.Fatalf("%d %v", code, body)
+		}
+	}
+	if got := e.remoteFile(t, "inventory/host_vars/beta.yml"); got != "api_token: abc123secret\nip: 2\n" {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestInfraFeatureFormKeepsAHiddenSetting(t *testing.T) {
+	t.Parallel()
+	e := newWEnv(t, nil)
+	// an ordinary setting whose name makes the console hide it
+	const value = "/etc/demo/zq-location"
+	e.upstream(t, "features/web/feature.yml", "name: web\nsettings:\n  name: {type: string}\n  token_path: {type: string}\n")
+	e.upstream(t, "inventory/host_vars/beta.yml", "ip: 1\nfeatures:\n  web:\n    name: first\n    token_path: "+value+"\n")
+	if err := e.repo.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/infra/hosts/beta/features/web"
+	base := e.base(t, "/api/infra/hosts/beta/vars")
+	code, body, _ := e.do(t, "POST", path, map[string]any{"base": base, "enabled": false}, me)
+	if code != http.StatusUnprocessableEntity || body["error"] != "edit_failed" || !strings.Contains(fmt.Sprint(body["message"]), "hidden value") || strings.Contains(fmt.Sprint(body), value) {
+		t.Fatalf("%d %v", code, body)
+	}
+	// "(hidden)" for a setting that hides nothing is still refused
+	code, body, _ = e.do(t, "POST", path, map[string]any{"base": base, "enabled": true, "settings": map[string]any{"name": "(hidden)"}}, me)
+	if code != http.StatusUnprocessableEntity || arr(t, body["issues"])[0].(map[string]any)["code"] != "feature.hidden_value" {
+		t.Fatalf("%d %v", code, body)
+	}
+	code, body, _ = e.do(t, "POST", path, map[string]any{"base": base, "enabled": true, "settings": map[string]any{"name": "two", "token_path": "(hidden)"}}, me)
+	if code != 200 || strings.Contains(fmt.Sprint(body), value) {
+		t.Fatalf("%d %v", code, body)
+	}
+	got := e.remoteFile(t, "inventory/host_vars/beta.yml")
+	if !strings.Contains(got, "name: two\n") || !strings.Contains(got, "token_path: "+value+"\n") || e.remote(t, "%s") != "infra(host_vars/beta): update web" {
+		t.Fatalf("%q %s", got, e.remote(t, "%s"))
+	}
+}
+
+func (e *wEnv) remoteFile(t *testing.T, rel string) string {
+	t.Helper()
+	sh(t, e.seed, "pull", "--quiet", "origin", "main")
+	b, err := os.ReadFile(filepath.Join(e.seed, rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func (e *wEnv) upstream(t *testing.T, rel, body string) {

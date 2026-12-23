@@ -311,7 +311,9 @@ type Feature struct {
 // HostDetail is one host as the console shows it.
 type HostDetail struct {
 	Host
-	// Vars is the host_vars file as YAML, with secret-looking values hidden.
+	// Vars is the host_vars file as YAML, with "(hidden)" for what the editor
+	// hides. It is empty, with Hidden > 0, when the editor withholds the file; the
+	// features then have no settings.
 	Vars     string    `json:"vars,omitempty"`
 	Features []Feature `json:"features"`
 	// Hidden counts the values and comments replaced by "(hidden)".
@@ -334,21 +336,47 @@ func (r *Repo) detailLocked(h Host) (*HostDetail, error) {
 	if raw == nil {
 		return d, nil
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("host_vars of %s: %w", h.Name, err)
+	v := viewFile(raw, true)
+	d.Hidden = v.hidden
+	doc := &yaml.Node{}
+	if err := yaml.Unmarshal(raw, doc); err != nil {
+		if v.withheld {
+			return d, nil
+		}
+		return nil, fmt.Errorf("host_vars of %s: not valid YAML%s", h.Name, yamlLine(err))
 	}
-	d.Hidden = hide(&doc)
+	d.Features = featuresOf(doc)
+	if v.hidden > 0 {
+		// the settings come from the masked file, like vars; the names and what is
+		// on or off from the file itself, where they show nothing hidden
+		shown := map[string]map[string]any{}
+		if v.mask != nil {
+			doc = v.mask.page()
+			for _, f := range featuresOf(doc) {
+				shown[f.Name] = f.Settings
+			}
+		}
+		texts := hiddenTexts(raw)
+		d.Features = slices.DeleteFunc(d.Features, func(f Feature) bool {
+			_, ok := shown[f.Name]
+			return !ok && (!ValidFeatureName(f.Name) || slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(f.Name, s) }))
+		})
+		for i := range d.Features {
+			d.Features[i].Settings = shown[d.Features[i].Name]
+		}
+	}
+	if v.withheld {
+		return d, nil
+	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if doc.Kind != 0 {
-		if err := enc.Encode(&doc); err != nil {
+		if err := enc.Encode(doc); err != nil {
 			return nil, err
 		}
 	}
 	d.Vars = buf.String()
-	d.Features = featuresOf(&doc)
 	return d, nil
 }
 

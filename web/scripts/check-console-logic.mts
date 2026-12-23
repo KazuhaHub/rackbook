@@ -24,6 +24,7 @@ import { isSecretName } from '../src/lib/secretName.ts'
 import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
 import { MANY_HOSTS, askedChoice, takeAsked, takeFirst, bulkTargets, choose, filterHosts, groupCounts, keepHosts, manyHosts, matchesHost, setTicked, shownHosts, tally, unfiltered } from '../src/lib/hostFilter.ts'
 import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, keyKind, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
+import { createInfraMock } from '../dev/mockInfra.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
   backrefTitle,
@@ -851,9 +852,32 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('host draft of a feature gone', parseHost({ base: 'b', data: k.data }, [], true), null)
   eq('a partly kept draft says so', [partlyLost({ base: 'b', data: k.data }), partlyLost({ base: 'b', data: keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false).data })], [k.lost, false])
   eq('host draft after a secret-scan confirmation', keepHost(feature, specs, true), { data: null, lost: true })
+  const shape: FeatureShape[] = [{ name: 'f', settings: [{ name: 'name' }, { name: 'hub_token' }, { name: 'key', secret: true }] }]
+  const around = { target: 'feature' as const, name: 'f', base: 'b', enabled: true, vals: { name: 'two', hub_token: '(hidden)' } }
+  eq('host feature draft beside a value the server hides', keepHost(around, shape, false), { data: { target: 'feature', name: 'f', enabled: true, vals: { name: 'two' } }, lost: false })
+  eq('host feature draft with a new value there', keepHost({ ...around, vals: { ...around.vals, hub_token: 'mine' } }, shape, false).lost, true)
+  eq('host feature draft with a typed secret setting', keepHost({ ...around, vals: { ...around.vals, key: '(hidden)' } }, shape, false).lost, true)
   eq('host vars draft', keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false), { data: { target: 'vars', text: 'a: 1' }, lost: false })
   eq('host vars draft with a secret', keepHost({ target: 'vars', base: 'b', text: 'token: x' }, specs, false), { data: null, lost: true })
+  const masked = 'a: 1\napi_token: (hidden-1)\n# (hidden-2)\n  - password: (hidden-3)\n'
+  eq('host vars draft of a masked file', keepHost({ target: 'vars', base: 'b', text: masked }, specs, false).lost, false)
+  eq('host vars draft with a secret beside a placeholder', keepHost({ target: 'vars', base: 'b', text: masked + 'token: x (hidden-1)\n' }, specs, false).lost, true)
   eq('host vars draft where the file is hidden', parseHost({ base: 'b', data: { target: 'vars', text: 'a: 1' } }, specs, false), null)
+}
+
+// the demo's host_vars editor answers like the server's
+{
+  const mock = createInfraMock('')
+  const save = (host: string, add: string) => {
+    const file = mock.vars(host)!
+    const r = mock.post(['hosts', host, 'vars'], { base: file.base, content: file.content + add, preview: true })
+    return [r?.status, (r?.body as { error?: string; blocked?: boolean }).error ?? (r?.body as { blocked?: boolean }).blocked]
+  }
+  for (const add of ['z: 1\n', 'use_token: true\n', 'tokens: []\n', 'api_key: ""\n', 'use_token: False # why\n']) eq(`mock: ${add.trim()} beside a hidden value`, save('beta-host', add), [200, false])
+  eq('mock: a new secret beside a hidden value', save('beta-host', 'api_token: abc\n'), [422, 'edit_failed'])
+  eq('mock: a value that only starts like a plain one', save('beta-host', 'api_token: trueish\n'), [422, 'edit_failed'])
+  eq('mock: a placeholder in a file with nothing hidden', save('alpha-host', 'x: (hidden-1)\n'), [422, 'edit_failed'])
+  eq('mock: a secret in a file with nothing hidden asks', save('alpha-host', 'api_token: abc\n'), [200, true])
 }
 
 {

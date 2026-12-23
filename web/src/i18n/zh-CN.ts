@@ -1984,6 +1984,7 @@ const messages = {
         title: '变量（host_vars）',
         hint: '整个文件的 YAML。提交之前会先显示改动对比。',
         hidden: '这个文件里有看起来像密钥的值，从不在这里显示或编辑；请在 Git 里改。',
+        masked: (n: number) => `有 ${n} 个值已隐藏。请让 "(hidden-N)" 行保持原样、留在原处；这些值请在 Git 里修改。`,
         newFile: '这台主机还没有 host_vars 文件，保存时会创建。',
         label: 'host_vars YAML',
       },

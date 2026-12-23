@@ -35,7 +35,7 @@ type groupDef struct {
 func ParseInventory(data []byte, hasVars func(host string) bool) ([]Host, error) {
 	var top map[string]yaml.Node
 	if err := yaml.Unmarshal(data, &top); err != nil {
-		return nil, fmt.Errorf("inventory: %w", err)
+		return nil, fmt.Errorf("inventory: not valid YAML%s", yamlLine(err))
 	}
 	direct := map[string][]string{}  // group -> hosts listed in it
 	parents := map[string][]string{} // group -> groups that list it as a child
@@ -50,7 +50,7 @@ func ParseInventory(data []byte, hasVars func(host string) bool) ([]Host, error)
 			return nil
 		}
 		if err := n.Decode(&g); err != nil {
-			return fmt.Errorf("inventory: group %q: %w", name, err)
+			return fmt.Errorf("inventory: group %q does not have the expected form%s", name, yamlLine(err))
 		}
 		for h := range g.Hosts {
 			if !hostNameRe.MatchString(h) {
@@ -133,26 +133,7 @@ var commentAssignRe = regexp.MustCompile(`(?i)(secret|token|passw|passphrase|pri
 // (they live in SOPS files); this is a guard, not the rule. It returns how
 // many values and comments it hid.
 func hide(doc *yaml.Node) int {
-	secretAnchors := map[string]bool{}
-	var collect func(n *yaml.Node, under bool)
-	collect = func(n *yaml.Node, under bool) {
-		switch n.Kind {
-		case yaml.AliasNode:
-			if under && n.Alias != nil {
-				secretAnchors[n.Alias.Anchor] = true
-			}
-		case yaml.MappingNode:
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				collect(n.Content[i+1], under || secretKeyRe.MatchString(n.Content[i].Value))
-			}
-		default:
-			for _, c := range n.Content {
-				collect(c, under)
-			}
-		}
-	}
-	collect(doc, false)
-	return redact(doc, false, secretAnchors)
+	return redact(doc, false, secretAnchorsOf(doc))
 }
 
 func redact(n *yaml.Node, underSecretKey bool, anchors map[string]bool) int {
