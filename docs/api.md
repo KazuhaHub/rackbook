@@ -826,14 +826,14 @@ Every route is in one of three classes:
 - **secret**: infra administrators only; an infra auditor gets `403 forbidden`: `GET …/hosts/{name}/secrets`, `POST …/secrets/reveal|set|unset|reencrypt`, and `GET …/hosts/{name}/vars` (the editor's raw host_vars file; it sends no content when the hide scan finds anything, and is admin-only as defence in depth). The hide scan is the boundary: a plaintext secret it does not recognise reaches an infra auditor through `GET /api/infra/hosts/{name}` (`vars`) and infra commit diffs, as it reaches infra administrators.
 - **write**: infra administrators only (with a recent sign-in): every other `POST` (`…/vars`, `…/features/{feature}`, `…/groups`, `…/commits/{hash}/revert`). A refused attempt is audited.
 
-`hub` is `{state: ok|stale|missing|invalid, error?, time?, ageSeconds}`, the state of the hub's
+`hub` is `{state: ok|stale|missing|invalid, error?, time?, ageSeconds, unconfigured?}` (`unconfigured`: no `--hub-status-file`, the state is then `missing`), the state of the hub's
 status file. Anything but `ok` means its data is not current: `report` is left out and `certs`
 and `lists` are empty. `repo` is `{branch, head?, syncedAt, error?}`: the commit the clone is at
 and the last successful and failed refresh.
 
 | Request | Answer |
 |---|---|
-| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind, commitUnknown?}]}`. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` (with `--infra-dir`: when its `infra/` tree differs from the tip's; `commitUnknown` is then true when the applied commit is not in the clone at all) |
+| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind, commitUnknown?, managed}]}`. `managed`: in the managed group (`--infra-managed-group`; every host when that is `""`), so expected to report. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` (with `--infra-dir`: when its `infra/` tree differs from the tip's; `commitUnknown` is then true when the applied commit is not in the clone at all) |
 | `GET /api/infra/hosts/{name}` | `{repo, hub, host: {name, groups, hasVars, vars?, features: [{name, enabled, settings?}], hidden}, report?, behind, commitUnknown?}`. `vars` is the host_vars file as YAML with secret-looking values replaced by `(hidden)` (`hidden` counts them). `404` for a name that is not in the inventory |
 | `GET /api/infra/certs` | `{hub, certs: [{name, owner, notAfter?, failing, lastError?}]}` |
 | `GET /api/infra/iplists` | `{hub, lists: [{name, version?, entries, warnings}]}` |

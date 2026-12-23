@@ -1626,7 +1626,7 @@ piece; its fix is not in a release yet.
 
 **Built.**
 
-- **The page** (`web/src/pages/SignInSecurity.tsx`, `/admin/signin` and `/admin/signin/sso`, in the admin menu), in zh-CN, zh-TW and en-US, laid out for
+- **The page** (`web/src/pages/SignInSecurity.tsx`, `/admin/signin` and `/admin/signin/sso`, under Settings in the sidebar), in zh-CN, zh-TW and en-US, laid out for
   375 px, with a demo of every state in the mock (`MOCK_SIGNIN=<flags>`, listed in `web/dev/mockSignIn.ts`). Security tab: login mode and `sso_only`,
   local accounts, the CAPTCHA (with the image warning of 8.5 whenever the image provider is chosen, and the outage banner), the throttle (with the
   NAT note), the lock (with a warning for each scope), the NIST cap and the 2FA limits. SSO tab: the fields of 9.4, the client secret, the risk text,

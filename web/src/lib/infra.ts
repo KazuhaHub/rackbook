@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { apiFetch } from './api'
+import type { Watch } from './types'
 
 /** The state of the hub's status file: only "ok" means its data is current. */
 export type HubState = 'ok' | 'stale' | 'missing' | 'invalid'
-export type Hub = { state: HubState; error?: string; time?: string; ageSeconds: number }
+export type Hub = { state: HubState; error?: string; time?: string; ageSeconds: number; unconfigured?: boolean }
 export type RepoState = { branch: string; head?: string; syncedAt: string; error?: string }
 
 export type FeatureResult = { name: string; result: string; message?: string }
@@ -17,7 +18,7 @@ export type Report = {
   features?: FeatureResult[]
 }
 
-export type InfraHost = { name: string; groups: string[]; hasVars: boolean; features: string[]; report?: Report; behind: boolean; commitUnknown?: boolean }
+export type InfraHost = { name: string; groups: string[]; hasVars: boolean; features: string[]; report?: Report; behind: boolean; commitUnknown?: boolean; managed: boolean }
 export type HostList = { repo: RepoState; hub: Hub; hosts: InfraHost[] }
 
 export type FeatureConf = { name: string; enabled: boolean; settings?: Record<string, unknown> }
@@ -40,13 +41,13 @@ export type Commit = {
 const seg = (s: string) => encodeURIComponent(s)
 const REFRESH = 30_000
 
-function useInfra<T>(key: string[], path: string, enabled: boolean) {
-  return useQuery({ queryKey: ['rb', 'infra', ...key], queryFn: () => apiFetch<T>(path), enabled, staleTime: 10_000, refetchInterval: REFRESH, retry: false })
+function useInfra<T>(key: string[], path: string, enabled: boolean, watch?: Watch) {
+  return useQuery({ queryKey: ['rb', 'infra', ...key], queryFn: () => apiFetch<T>(path), enabled, staleTime: 10_000, refetchInterval: REFRESH, retry: false, ...watch })
 }
 
-export const useInfraHosts = (enabled: boolean) => useInfra<HostList>(['hosts'], '/infra/hosts', enabled)
+export const useInfraHosts = (enabled: boolean, watch?: Watch) => useInfra<HostList>(['hosts'], '/infra/hosts', enabled, watch)
 export const useInfraHost = (name: string, enabled: boolean) => useInfra<HostPage>(['host', name], `/infra/hosts/${seg(name)}`, enabled)
-export const useInfraCerts = (enabled: boolean) => useInfra<{ hub: Hub; certs: Cert[] }>(['certs'], '/infra/certs', enabled)
+export const useInfraCerts = (enabled: boolean, watch?: Watch) => useInfra<{ hub: Hub; certs: Cert[] }>(['certs'], '/infra/certs', enabled, watch)
 export const useInfraIPLists = (enabled: boolean) => useInfra<{ hub: Hub; lists: IPList[] }>(['iplists'], '/infra/iplists', enabled)
 export const useInfraCommits = (enabled: boolean) => useInfra<{ repo: RepoState; commits: Commit[]; canRevert?: boolean }>(['commits'], '/infra/commits', enabled)
 

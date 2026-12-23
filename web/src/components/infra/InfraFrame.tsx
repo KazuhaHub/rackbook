@@ -6,16 +6,8 @@ import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { agoText, shortHash, type Hub, type RepoState } from '@/lib/infra'
 import { errorMessage } from '@/lib/api'
+import { allowedPages } from '@/lib/navPages'
 import { useMeta } from '@/providers/meta'
-
-const tabs = [
-  { to: '/infra', end: true, label: () => t.infra.tabs.hosts },
-  { to: '/infra/groups', end: false, label: () => t.infra.tabs.groups, write: true },
-  { to: '/infra/ssh-keys', end: false, label: () => t.infra.tabs.sshKeys },
-  { to: '/infra/certs', end: false, label: () => t.infra.tabs.certs },
-  { to: '/infra/iplists', end: false, label: () => t.infra.tabs.iplists },
-  { to: '/infra/commits', end: false, label: () => t.infra.tabs.commits },
-]
 
 /** The status of the hub's file: its age, or why nothing below is current. */
 export function HubBanner({ hub }: { hub?: Hub }) {
@@ -96,14 +88,14 @@ export function InfraFrame({ children, page }: { children: React.ReactNode; page
         />
       )}
       <nav className="mb-6 flex flex-wrap gap-1 border-b" aria-label={t.infra.title}>
-        {tabs.filter((tab) => !tab.write || meta.user?.canInfraWrite).map((tab) => (
+        {allowedPages(meta, 'infra').map((tab) => (
           <NavLink
-            key={tab.to}
-            to={tab.to}
-            end={tab.end}
+            key={tab.path}
+            to={tab.path}
+            end={tab.path === '/infra'}
             className={({ isActive }) => `-mb-px border-b-2 px-3 py-2 text-sm ${isActive ? 'border-brand font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
           >
-            {tab.label()}
+            {tab.title()}
           </NavLink>
         ))}
       </nav>

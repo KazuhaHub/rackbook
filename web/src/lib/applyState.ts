@@ -19,6 +19,7 @@ export type StatusView = { hub: string; head?: string; repoError?: string }
 
 /** The cycle results that mean something went wrong (internal/fleet/httpsapi/report.go). */
 const BAD = ['failed', 'rejected', 'unreachable']
+export const isBadResult = (result: string) => BAD.includes(result)
 
 const sameCommit = (a: string | undefined, b: string) => !!a && a.length >= 7 && !!b && (a.startsWith(b) || b.startsWith(a))
 

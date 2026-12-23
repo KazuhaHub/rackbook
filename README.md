@@ -1679,7 +1679,7 @@ rules only remove the first guesses ([docs/design-local-accounts.md](docs/design
 
 ### The Sign-in & security page
 
-**Sign-in & security** in the admin menu (`/admin/signin`, administrators only: an auditor with no admin role, a viewer or an editor gets `403`;
+**Sign-in & security** under Settings in the sidebar (`/admin/signin`, administrators only: an auditor with no admin role, a viewer or an editor gets `403`;
 an API token and an OAuth or MCP access token never reach it) edits everything above and the single sign-on provider, with no
 restart. Its two tabs follow the design (docs/design-local-accounts.md, section 9):
 

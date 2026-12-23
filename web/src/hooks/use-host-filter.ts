@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { choose, keepHosts, shownHosts, unfiltered, type Choice, type HostRow } from '@/lib/hostFilter'
+import { choose, keepHosts, shownHosts, takeAsked, takeFirst, unfiltered, type Asked, type Choice, type Filtering, type HostRow } from '@/lib/hostFilter'
 
 export type HostStatus = {
   key: string
@@ -12,8 +12,12 @@ export type HostStatus = {
 }
 
 /** What the toolbar of a host list holds, and the hosts it leaves. */
-export function useHostFilter<H extends HostRow>(hosts: H[], statuses: HostStatus[]) {
-  const [state, setState] = useState(unfiltered)
+export function useHostFilter<H extends HostRow>(hosts: H[], statuses: HostStatus[], asked?: Asked) {
+  const [taken, setTaken] = useState(() => takeFirst(asked))
+  const now = takeAsked(taken, asked)
+  if (now !== taken) setTaken(now)
+  const state = now.filtering
+  const setState = (next: (f: Filtering) => Filtering) => setTaken((v) => ({ ...v, filtering: next(v.filtering) }))
   const { choice } = state
   const is = statuses.find((s) => s.key === choice.status)?.is
   const change = (next: Partial<Choice>) => setState((f) => choose(f, next))

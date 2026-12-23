@@ -32,6 +32,26 @@ export type Filtering = { choice: Choice; kept: ReadonlySet<string> }
 
 export const unfiltered: Filtering = { choice: { text: '', groups: [], status: '' }, kept: new Set() }
 
+const ASKABLE = ['failed', 'behind', 'noReport']
+
+/** The choice an address asks for (?q= and ?status=); an unknown status is none. */
+export function askedChoice(search: string): Choice {
+  const p = new URLSearchParams(search)
+  const status = p.get('status') ?? ''
+  return { text: p.get('q') ?? '', groups: [], status: ASKABLE.includes(status) ? status : '' }
+}
+
+/** The filter an address asks for; it is taken up again whenever `at` changes. */
+export type Asked = { at: string; choice: Choice }
+
+/** A list's filter, and the address it was last taken from. */
+export type Taken = { at?: string; filtering: Filtering }
+
+export const takeFirst = (asked?: Asked): Taken => ({ at: asked?.at, filtering: choose(unfiltered, asked?.choice ?? {}) })
+
+/** The same object unless the address asks anew. */
+export const takeAsked = (taken: Taken, asked?: Asked): Taken => (asked && asked.at !== taken.at ? takeFirst(asked) : taken)
+
 /** A new choice lets go of the kept hosts. */
 export const choose = (f: Filtering, next: Partial<Choice>): Filtering => ({ choice: { ...f.choice, ...next }, kept: new Set() })
 

@@ -94,10 +94,7 @@ export function pointerToPath(p: string | undefined): string[] {
     .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'))
 }
 
-/** True when some collection marks an expiry field. */
-export function hasExpiry(meta: Meta): boolean {
-  return meta.collections.some((c) => !!c.expiryField)
-}
+export { hasExpiry } from './navPages'
 
 /** The module that maintains this record, when `source` names one allowed for the collection. */
 export function moduleFor(meta: Meta, collection: string, source: unknown) {
