@@ -322,7 +322,8 @@ func TestRedactionFollowsAliasesAndScrubsComments(t *testing.T) {
 			t.Errorf("leaks %q:\n%s", leak, d.Vars)
 		}
 	}
-	for _, keep := range []string{"other: fine", "- one", "harmless"} {
+	// a value with a secret-looking comment is hidden with it, as in the editor
+	for _, keep := range []string{"other: (hidden)", "- one", "harmless"} {
 		if !strings.Contains(d.Vars, keep) {
 			t.Errorf("lost %q:\n%s", keep, d.Vars)
 		}

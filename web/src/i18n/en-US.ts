@@ -1988,6 +1988,7 @@ const messages = {
         title: 'Variables (host_vars)',
         hint: 'The whole file as YAML. You see the diff before anything is committed.',
         hidden: 'This file has values that look like secrets. It is never shown or edited here; edit it in Git.',
+        masked: (n: number) => `${n} ${pick(n, 'value is', 'values are')} hidden. Keep the "(hidden-N)" lines as they are, where they are; change those values in Git.`,
         newFile: 'This host has no host_vars file yet. Saving creates it.',
         label: 'host_vars YAML',
       },

@@ -406,7 +406,7 @@ func TestUnifiedDiff(t *testing.T) {
 	pemA := "k: |\n  -----BEGIN OPENSSH PRIVATE KEY-----\n  AAAAB3NzaC1yc2EAAAADAQABAAAB\n  -----END OPENSSH PRIVATE KEY-----\nip: 1\n"
 	pemB := strings.Replace(pemA, "AAAAB3Nz", "BBBBZZZZ", 1)
 	d = unifiedDiff("p.yml", []byte(pemA), []byte(pemB))
-	if strings.Contains(d.Diff, "AAAAB3") || strings.Contains(d.Diff, "BBBBZZ") || strings.Contains(d.Diff, "BEGIN") || strings.Contains(d.Diff, "END OPENSSH") || !strings.Contains(d.Diff, "-  (hidden):") || !strings.Contains(d.Diff, "+  (hidden):") {
+	if strings.Contains(d.Diff, "AAAAB3") || strings.Contains(d.Diff, "BBBBZZ") || strings.Contains(d.Diff, "BEGIN") || strings.Contains(d.Diff, "END OPENSSH") || !strings.Contains(d.Diff, "-k: (hidden):") || !strings.Contains(d.Diff, "+k: (hidden):") {
 		t.Fatalf("%s", d.Diff)
 	}
 	// secret-looking values never appear in a diff

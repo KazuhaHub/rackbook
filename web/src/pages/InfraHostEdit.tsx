@@ -13,7 +13,7 @@ import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { ApiError } from '@/lib/api'
-import { keepHost, parseHost, partlyLost, type HostDraft } from '@/lib/draftStore'
+import { HIDDEN, keepHost, parseHost, partlyLost, type HostDraft } from '@/lib/draftStore'
 import { useInfraHost } from '@/lib/infra'
 import { useEditFlow, writeNeed, useFeatureSpecs, useHostVars, useSecrets, useWriteState, type FeatureSpec, type SettingSpec } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
@@ -51,6 +51,7 @@ function FieldInput({ spec, value, onChange, id, stored }: { spec: SettingSpec; 
       />
     )
   }
+  if (value === HIDDEN) return <Input id={id} value={value} readOnly className="font-mono" />
   if (spec.type === 'enum' || spec.type === 'bool') {
     const opts = spec.type === 'bool' ? ['true', 'false'] : (spec.enum ?? [])
     return (
@@ -133,7 +134,7 @@ function settingsOf(spec: FeatureSpec, vals: Values): Record<string, unknown> {
   for (const s of spec.settings) {
     const v = vals[s.name]
     if (v === undefined || v === '') continue
-    out[s.name] = s.type === 'int' ? Number(v) : s.type === 'bool' ? v === 'true' : v
+    out[s.name] = v === HIDDEN && !s.secret ? v : s.type === 'int' ? Number(v) : s.type === 'bool' ? v === 'true' : v
   }
   return out
 }
@@ -160,7 +161,9 @@ export default function InfraHostEdit() {
   }, [vars.dataUpdatedAt, refetchHost])
   const ready = !!vars.data && !!specs.data && current
   const stored = useStoredDraft(user, ready)
-  const restored = useMemo(() => (stored && ready ? parseHost(stored, features, vars.data?.hidden === 0) : null), [stored, ready, features, vars.data])
+  // the file is offered as text when nothing is hidden, or when what is hidden has placeholders
+  const rawEditable = !!vars.data && (vars.data.hidden === 0 || !!vars.data.masked)
+  const restored = useMemo(() => (stored && ready ? parseHost(stored, features, rawEditable) : null), [stored, ready, features, rawEditable])
   // The one unsaved change of the page: host_vars and every feature write the same file, so only one editor holds changes at a time,
   // and it keeps the base of the file it started from.
   const [edited, setEdited] = useState<HostDraft | null>()
@@ -235,10 +238,11 @@ export default function InfraHostEdit() {
           {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
 
           <Section title={t.infra.edit.vars.title} hint={t.infra.edit.vars.hint}>
-            {vars.data.hidden > 0 ? (
+            {!rawEditable ? (
               <p className="text-sm text-muted-foreground">{t.infra.edit.vars.hidden}</p>
             ) : (
               <>
+                {vars.data.masked && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.masked(vars.data.hidden)}</p>}
                 {!vars.data.exists && <p className="mb-2 text-xs text-muted-foreground">{t.infra.edit.vars.newFile}</p>}
                 {lockedVars && <p className="mb-2 text-xs text-amber-700 dark:text-amber-400">{t.infra.edit.oneAtATime}</p>}
                 <Textarea

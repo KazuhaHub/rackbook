@@ -56,39 +56,49 @@ func newIssue(code, sev, file, p, msg string, kv ...string) Issue {
 // parseMapFile parses a YAML file that must be one document whose top level is
 // a mapping, with no duplicate keys. An empty file is an empty mapping.
 func parseMapFile(file string, b []byte) (*yaml.Node, []Issue) {
+	_, root, iss := parseMapDoc(file, b)
+	return root, iss
+}
+
+// parseMapDoc is parseMapFile with the document node, which can hold comments.
+func parseMapDoc(file string, b []byte) (doc, root *yaml.Node, iss []Issue) {
+	doc = &yaml.Node{}
 	dec := yaml.NewDecoder(bytes.NewReader(b))
-	var doc yaml.Node
-	if err := dec.Decode(&doc); err != nil {
+	if err := dec.Decode(doc); err != nil {
 		if err == io.EOF {
-			return nil, nil
+			return doc, nil, nil
 		}
-		return nil, []Issue{newIssue("yaml.invalid", SevError, file, "", "not valid YAML: "+firstLine(err.Error()))}
+		return doc, nil, []Issue{newIssue("yaml.invalid", SevError, file, "", "not valid YAML"+yamlLine(err))}
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, []Issue{newIssue("yaml.multi_document", SevError, file, "", "more than one YAML document")}
+		return doc, nil, []Issue{newIssue("yaml.multi_document", SevError, file, "", "more than one YAML document")}
 	}
-	root := &doc
+	root = doc
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
 	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
-		return nil, nil
+		return doc, nil, nil
 	}
 	if root.Kind != yaml.MappingNode {
-		return nil, []Issue{newIssue("yaml.not_mapping", SevError, file, "", "the top level is not a mapping")}
+		return doc, nil, []Issue{newIssue("yaml.not_mapping", SevError, file, "", "the top level is not a mapping")}
 	}
-	if iss := dupKeys(file, root, ""); len(iss) > 0 {
-		return root, iss
+	if iss = dupKeys(file, root, ""); len(iss) > 0 {
+		return doc, root, iss
 	}
-	return root, nil
+	return doc, root, nil
 }
 
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
+var yamlLineRe = regexp.MustCompile(`^yaml: (?:unmarshal errors:\n\s*)?line (\d+): `)
+
+// yamlLine is " (line N)" for an error of the YAML parser, or "". Nothing else
+// of its text is passed on: the parser quotes the file, which may hold a secret.
+func yamlLine(err error) string {
+	if m := yamlLineRe.FindStringSubmatch(err.Error()); m != nil {
+		return " (line " + m[1] + ")"
 	}
-	return s
+	return ""
 }
 
 func dupKeys(file string, n *yaml.Node, at string) []Issue {
@@ -551,7 +561,7 @@ func featureIssues(file string, root *yaml.Node, spec func(string) (*FeatureSpec
 		p := "features." + name
 		fs, err := spec(name)
 		if err != nil {
-			out = append(out, newIssue("feature.unknown", SevError, file, p, "no usable features/"+name+"/feature.yml: "+firstLine(err.Error()), "feature", name))
+			out = append(out, newIssue("feature.unknown", SevError, file, p, "no usable features/"+name+"/feature.yml: "+err.Error(), "feature", name))
 			continue
 		}
 		var settings map[string]any
