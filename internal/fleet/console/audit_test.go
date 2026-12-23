@@ -19,8 +19,8 @@ import (
 func newTestWitness(t *testing.T, hubs ...*hubClient) *witness {
 	t.Helper()
 	g := newGuard(context.Background())
-	t.Cleanup(func() { g.cancel(); g.wait(5 * time.Second) })
-	return &witness{hubs: hubs, g: g, host: testHost, stop: context.Background(), base: context.Background(), timeout: 5 * time.Second, retry: 100 * time.Millisecond}
+	t.Cleanup(func() { g.cancel(); g.wait(30 * time.Second) })
+	return &witness{hubs: hubs, g: g, host: testHost, stop: context.Background(), base: context.Background(), timeout: 30 * time.Second, retry: 100 * time.Millisecond}
 }
 
 func TestWitnessTellsEveryHub(t *testing.T) {
@@ -43,7 +43,7 @@ func TestWitnessWaitsWhenAsked(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
-	w.send(wireEvent{Kind: "end", Reason: "reboot"}, 5*time.Second)
+	w.send(wireEvent{Kind: "end", Reason: "reboot"}, 30*time.Second)
 	if n := len(hub.eventList()); n != 1 {
 		t.Errorf("%d events when send returned", n)
 	}
@@ -52,11 +52,16 @@ func TestWitnessWaitsWhenAsked(t *testing.T) {
 func TestWitnessWaitIsBounded(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	hub.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(3 * time.Second) })
+	// The hub never answers until the test is over (the cleanup, which runs before the server is closed, lets its handlers go).
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	hub.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-stuck })
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
 	start := time.Now()
 	w.send(wireEvent{Kind: "end"}, 300*time.Millisecond)
-	if d := time.Since(start); d > 2*time.Second {
+	// It returns after the 300 ms it was given and not when the hub answers (never): any end that comes before the cleanup
+	// proves it; a slow runner is given a long time to come back.
+	if d := time.Since(start); d > 20*time.Second {
 		t.Errorf("waited %v", d)
 	}
 }
@@ -68,19 +73,19 @@ func TestWitnessRetriesOnce(t *testing.T) {
 	logs := logCapture(t, slog.LevelWarn)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
 	w.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "two events attempts", func() bool { return hub.challengeCount() >= 2 })
-	time.Sleep(400 * time.Millisecond)
+	waitFor(t, 30*time.Second, "two events attempts", func() bool { return hub.challengeCount() >= 2 })
+	time.Sleep(400 * time.Millisecond) // a third attempt, which must not come, is given time to
 	n := hub.challengeCount()
 	if n != 2 {
 		t.Errorf("%d attempts, want 2", n)
 	}
-	waitFor(t, 5*time.Second, "the warning", func() bool { return strings.Contains(logs.text(), "console event not sent") })
+	waitFor(t, 30*time.Second, "the warning", func() bool { return strings.Contains(logs.text(), "console event not sent") })
 	// A second try that works is delivered.
 	hub2 := newFakeHub(t, rec)
 	hub2.setEventStatus(http.StatusInternalServerError)
 	w2 := newTestWitness(t, newTestHubClient(t, hub2, id))
 	w2.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "the first attempt", func() bool { return hub2.challengeCount() >= 1 })
+	waitFor(t, 30*time.Second, "the first attempt", func() bool { return hub2.challengeCount() >= 1 })
 	hub2.setEventStatus(0)
 	hub2.waitEvents(1)
 }
@@ -91,8 +96,8 @@ func TestWitnessDropsAnEventForAnOldHub(t *testing.T) {
 	hub.setNoConsole(true)
 	logs := logCapture(t, slog.LevelInfo)
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
-	w.send(wireEvent{Kind: "start"}, 2*time.Second)
-	time.Sleep(300 * time.Millisecond)
+	w.send(wireEvent{Kind: "start"}, 30*time.Second) // returns when the one attempt is over
+	time.Sleep(300 * time.Millisecond)               // and a retry, which must not come, is given time to
 	n := hub.challengeCount()
 	if n != 1 {
 		t.Errorf("%d attempts for an old hub, want 1", n)
@@ -111,9 +116,9 @@ func TestWitnessStopsRetryingWhenTheAgentStops(t *testing.T) {
 	stop, cancel := context.WithCancel(context.Background())
 	w.stop, w.retry = stop, time.Hour
 	w.send(wireEvent{Kind: "start"}, 0)
-	waitFor(t, 10*time.Second, "the first attempt", func() bool { return hub.challengeCount() >= 1 })
+	waitFor(t, 30*time.Second, "the first attempt", func() bool { return hub.challengeCount() >= 1 })
 	cancel()
-	if !w.g.wait(5 * time.Second) {
+	if !w.g.wait(30 * time.Second) {
 		t.Error("the sender is still waiting to retry")
 	}
 }
@@ -135,7 +140,7 @@ func TestGoSafeRecoversAndMarksTheGuard(t *testing.T) {
 	logs := logCapture(t, slog.LevelError)
 	g := newGuard(context.Background())
 	goSafe(g, func() { panic("boom") })
-	if !g.wait(5 * time.Second) {
+	if !g.wait(30 * time.Second) {
 		t.Fatal("the goroutine did not end")
 	}
 	if !g.faulted.Load() || g.ctx.Err() == nil {

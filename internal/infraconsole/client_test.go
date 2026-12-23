@@ -85,7 +85,7 @@ func TestGoodSession(t *testing.T) {
 		var runMsg map[string]any
 		var after []map[string]any
 		h.script = func(a *fakeAgent) {
-			runMsg, _ = a.recv(5 * time.Second)
+			runMsg, _ = a.recv(agentWait)
 			a.send(map[string]any{"type": "started", "id": 1})
 			a.send(map[string]any{"type": "output", "id": 1, "data": "one\n"})
 			a.send(map[string]any{"type": "output", "id": 1, "data": "two\n"})
@@ -238,7 +238,11 @@ func TestAuthFailures(t *testing.T) {
 	} {
 		cl, h := newEnv(t)
 		cl.tm = defaultTimings()
-		cl.tm.auth = 300 * time.Millisecond
+		if c.silent {
+			cl.tm.auth = 300 * time.Millisecond // the one case that waits for the time to run out
+		} else {
+			cl.tm.auth = agentWait // the others are answered, or refused, at once: only a slow machine could make them time out
+		}
 		h.authAnswer, h.silentAuth = c.answer, c.silent
 		_, err := cl.Open(context.Background(), h.host, h.id.Recipient(), "alice", "rb-1")
 		var ae *AuthError
@@ -298,7 +302,7 @@ func TestOversizeLineAndUnknownTypeEndTheSession(t *testing.T) {
 		c, h := newEnv(t)
 		var after []map[string]any
 		h.script = func(a *fakeAgent) {
-			a.recv(5 * time.Second) // the run
+			a.recv(agentWait) // the run
 			send(a)
 			after = a.readUntilClosed()
 		}
@@ -320,9 +324,9 @@ func TestCancelOfAnActionThatCannotBeCancelled(t *testing.T) {
 	release := make(chan struct{})
 	var cancelMsg map[string]any
 	h.script = func(a *fakeAgent) {
-		a.recv(5 * time.Second) // the run
+		a.recv(agentWait) // the run
 		a.send(map[string]any{"type": "started", "id": 1})
-		cancelMsg, _ = a.recv(5 * time.Second)
+		cancelMsg, _ = a.recv(agentWait)
 		a.send(map[string]any{"type": "error", "id": 1, "code": "not_cancellable", "message": "apt.upgrade cannot be cancelled"})
 		<-release
 		a.send(map[string]any{"type": "done", "id": 1, "ok": true, "exit": 0, "tookMs": 5, "truncated": false})
@@ -356,7 +360,7 @@ func TestCancelOfAnActionThatCannotBeCancelled(t *testing.T) {
 func TestEndBeforeDoneAndLostConnection(t *testing.T) {
 	c, h := newEnv(t)
 	h.script = func(a *fakeAgent) {
-		a.recv(5 * time.Second)
+		a.recv(agentWait)
 		a.send(map[string]any{"type": "started", "id": 1})
 		a.send(map[string]any{"type": "end", "reason": "switched off"})
 		a.readUntilClosed()
@@ -370,7 +374,7 @@ func TestEndBeforeDoneAndLostConnection(t *testing.T) {
 
 	c, h = newEnv(t)
 	h.script = func(a *fakeAgent) {
-		a.recv(5 * time.Second)
+		a.recv(agentWait)
 		a.close()
 	}
 	s = open(t, c, h)
@@ -413,12 +417,12 @@ func TestEndSendsCloseNotify(t *testing.T) {
 	c, h := newEnv(t)
 	var closedClean bool
 	h.script = func(a *fakeAgent) {
-		m, _ := a.recv(5 * time.Second)
+		m, _ := a.recv(agentWait)
 		if m["type"] != "end" || m["reason"] != "done" {
 			t.Errorf("end message %v", m)
 		}
 		// a clean close is io.EOF from the TLS layer (close_notify), not a reset
-		_, err := a.recv(5 * time.Second)
+		_, err := a.recv(agentWait)
 		closedClean = err != nil && strings.Contains(err.Error(), "EOF")
 	}
 	s := open(t, c, h)

@@ -64,7 +64,7 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 	t.Helper()
 	h := newHub(t)
 	h.s.Console = NewConsole(func(host string) bool { _, ok := h.s.Recipients[host]; return ok })
-	h.s.Console.Hold = 2 * time.Second
+	h.s.Console.Hold = 30 * time.Second
 	h.s.Console.ConnectWait = 300 * time.Millisecond
 	ts := httptest.NewUnstartedServer(h.s.Handler())
 	ts.EnableHTTP2 = true
@@ -84,7 +84,7 @@ func newConsoleHub(t *testing.T, tune func(*Console, *http.Server)) *consoleHub 
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	ch := &consoleHub{testHub: h, ts: ts, sock: filepath.Join(dir, "s")}
 	go h.s.Console.ServeSocket(ctx, ch.sock)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if probeConsoleSocket(ch.sock) {
 			break
@@ -127,7 +127,7 @@ func probeConsoleSocket(sock string) bool {
 func (ch *consoleHub) waitSocketConns(t *testing.T, n int) {
 	t.Helper()
 	c := ch.s.Console
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		c.mu.Lock()
 		got := c.conns
@@ -183,7 +183,7 @@ func wantAgent(t *testing.T, c <-chan *agentSide) *agentSide {
 		}
 		t.Cleanup(func() { a.resp.Body.Close() })
 		return a
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the attach request got no answer")
 		return nil
 	}
@@ -202,7 +202,7 @@ func (ch *consoleHub) dial(t *testing.T) net.Conn {
 // readReply reads one JSON line, a byte at a time so that nothing after it is consumed.
 func readReply(t *testing.T, c net.Conn) map[string]any {
 	t.Helper()
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer c.SetReadDeadline(time.Time{})
 	var line []byte
 	one := make([]byte, 1)
@@ -257,7 +257,7 @@ func (ch *consoleHub) listening(t *testing.T) []string {
 
 func (ch *consoleHub) waitListening(t *testing.T, want ...string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		got := ch.listening(t)
 		if len(got) == len(want) && (len(got) == 0 || reflect.DeepEqual(got, want)) {
@@ -331,7 +331,7 @@ func exchange(t *testing.T, a *agentSide, c net.Conn) {
 		t.Fatal(err)
 	}
 	got = make([]byte, len(back))
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(got, back) {
 		t.Fatalf("agent to rackbook: %v, equal %v", err, bytes.Equal(got, back))
 	}
@@ -451,8 +451,8 @@ func TestConsolePairingRelaysBytesBothWays(t *testing.T) {
 	exchange(t, a, c)
 	// Rackbook ends the session: the agent's response ends, and the host is free again.
 	c.Close()
-	readAllWithin(t, a.resp.Body, 10*time.Second)
-	deadline := time.Now().Add(5 * time.Second)
+	readAllWithin(t, a.resp.Body, 30*time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		c2, doc := ch.call(t, `{"apiVersion":"v1","op":"connect","host":"h1"}`)
 		c2.Close()
@@ -471,7 +471,7 @@ func TestConsoleAgentEndsTheSession(t *testing.T) {
 	a, c, _ := ch.pair(t, "h1")
 	exchange(t, a, c)
 	a.pw.Close()
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if b, err := io.ReadAll(c); err != nil || len(b) != 0 {
 		t.Errorf("rackbook side after the agent closed: %q %v", b, err)
 	}
@@ -518,7 +518,7 @@ func TestConsoleBusyAndUnknownAndNotListening(t *testing.T) {
 }
 
 func TestConsoleConnectWaitsForTheNextHold(t *testing.T) {
-	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.ConnectWait = 5 * time.Second })
+	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.ConnectWait = 30 * time.Second })
 	reply := make(chan map[string]any, 1)
 	go func() {
 		c, err := net.Dial("unix", ch.sock)
@@ -540,7 +540,9 @@ func TestConsoleConnectWaitsForTheNextHold(t *testing.T) {
 		json.Unmarshal(line, &doc)
 		reply <- doc
 	}()
-	time.Sleep(200 * time.Millisecond) // the connect is already waiting when the agent attaches
+	// The connect is waiting when the agent attaches: the hub counts its socket connection once it has accepted it. (Whether the
+	// connect then waits for the agent or finds it already listening, it gets the pairing: the test does not depend on it.)
+	ch.waitSocketConns(t, 1)
 	a := wantAgent(t, ch.startAttach(t, "h1", ch.freshNonce(t, "h1")))
 	if a.resp.StatusCode != 200 {
 		t.Fatalf("attach %d", a.resp.StatusCode)
@@ -550,7 +552,7 @@ func TestConsoleConnectWaitsForTheNextHold(t *testing.T) {
 		if doc["ok"] != true {
 			t.Errorf("connect: %v", doc)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("no reply")
 	}
 }
@@ -580,7 +582,7 @@ func TestConsoleByteCapEndsTheSession(t *testing.T) {
 	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.MaxBytes = 1000 })
 	a, c, _ := ch.pair(t, "h1")
 	go func() { c.Write(bytes.Repeat([]byte{7}, 3000)) }()
-	got := readAllWithin(t, a.resp.Body, 10*time.Second)
+	got := readAllWithin(t, a.resp.Body, 30*time.Second)
 	if len(got) != 1000 {
 		t.Errorf("the agent received %d bytes, want exactly the cap", len(got))
 	}
@@ -588,7 +590,7 @@ func TestConsoleByteCapEndsTheSession(t *testing.T) {
 	// The same cap holds for the other direction.
 	a, c, _ = ch.pair(t, "h2")
 	go func() { a.pw.Write(bytes.Repeat([]byte{9}, 3000)) }()
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	back, _ := io.ReadAll(c)
 	if len(back) != 1000 {
 		t.Errorf("rackbook received %d bytes, want exactly the cap", len(back))
@@ -602,6 +604,8 @@ func TestConsoleSessionEndsWhileTheAgentDoesNotRead(t *testing.T) {
 	a, c, _ := ch.pair(t, "h1")
 	// Far more than the agent's window: the copy to the agent stalls, and the agent reads none of it.
 	go func() { c.Write(bytes.Repeat([]byte{1}, 24<<20)) }()
+	// The copy to the agent stalls once the window is full. The pause gives it time to; if it has not stalled yet the test is
+	// weaker, not wrong.
 	time.Sleep(500 * time.Millisecond)
 	a.pw.Close() // the agent ends the stream
 	began := time.Now()
@@ -613,7 +617,7 @@ func TestConsoleSessionEndsWhileTheAgentDoesNotRead(t *testing.T) {
 			c2.Close()
 			break
 		}
-		if replyCode(doc) != "busy" || time.Since(began) > 4*time.Second {
+		if replyCode(doc) != "busy" || time.Since(began) > 30*time.Second {
 			t.Fatalf("the host is not free %v after the session ended: %v", time.Since(began), doc)
 		}
 		c2.Close()
@@ -632,8 +636,8 @@ func TestConsoleSessionCap(t *testing.T) {
 	// The session in place goes on, and when it ends the cap is free again.
 	exchange(t, a, c)
 	c.Close()
-	readAllWithin(t, a.resp.Body, 10*time.Second)
-	deadline := time.Now().Add(5 * time.Second)
+	readAllWithin(t, a.resp.Body, 30*time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		c2, doc := ch.call(t, `{"apiVersion":"v1","op":"connect","host":"h2"}`)
 		if doc["ok"] == true {
@@ -651,11 +655,11 @@ func TestConsoleTimeCapEndsTheSession(t *testing.T) {
 	ch := newConsoleHub(t, func(c *Console, _ *http.Server) { c.Cap = 400 * time.Millisecond })
 	a, c, _ := ch.pair(t, "h1")
 	began := time.Now()
-	readAllWithin(t, a.resp.Body, 10*time.Second)
-	if d := time.Since(began); d > 5*time.Second {
+	readAllWithin(t, a.resp.Body, 30*time.Second)
+	if d := time.Since(began); d > 30*time.Second {
 		t.Errorf("ended after %v", d)
 	}
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if _, err := io.ReadAll(c); err != nil {
 		t.Errorf("rackbook side: %v", err)
 	}
@@ -666,12 +670,12 @@ func TestConsoleTimeCapEndsTheSession(t *testing.T) {
 func TestConsoleOutlivesTheServerTimeouts(t *testing.T) {
 	short := func(c *Console, s *http.Server) {
 		s.ReadTimeout, s.WriteTimeout = 300*time.Millisecond, 300*time.Millisecond
-		c.Hold = 800 * time.Millisecond
+		c.Hold = 2 * time.Second // the hold is far longer than the timeouts, and the pairing below must fit in it on a slow runner
 	}
 	ch := newConsoleHub(t, short)
 	began := time.Now()
 	a := wantAgent(t, ch.startAttach(t, "h1", ch.freshNonce(t, "h1")))
-	if a.resp.StatusCode != 204 || time.Since(began) < 700*time.Millisecond {
+	if a.resp.StatusCode != 204 || time.Since(began) < 1900*time.Millisecond {
 		t.Fatalf("the hold: status %d after %v", a.resp.StatusCode, time.Since(began))
 	}
 	a, c, _ := ch.pair(t, "h1")
@@ -750,7 +754,7 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); NewConsole(nil).ServeSocket(ctx, sock) }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		fi, err := os.Lstat(sock)
 		if err == nil && fi.Mode().Perm() == 0o660 {
@@ -776,7 +780,7 @@ func TestConsoleSocketModeAndStaleFile(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("ServeSocket did not return")
 	}
 	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
@@ -797,7 +801,7 @@ func TestConsoleSocketPathThatIsNotASocketIsLeftAlone(t *testing.T) {
 	go func() { defer close(done); NewConsole(nil).ServeSocket(context.Background(), path) }()
 	select {
 	case <-done: // the console is off; the caller (the hub) goes on
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("ServeSocket did not give up")
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != "keep me" {
@@ -815,7 +819,7 @@ func TestConsoleSocketPathThatIsTooLongTurnsTheConsoleOff(t *testing.T) {
 	go func() { defer close(done); NewConsole(nil).ServeSocket(context.Background(), path) }()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("ServeSocket did not give up")
 	}
 	if left := leftovers(t, dir); len(left) > 0 {

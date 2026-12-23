@@ -169,14 +169,15 @@ func (e *e2eEnv) open(opts consoletest.Options) *consoletest.Session {
 	waitFor(e.t, 60*time.Second, "the agent to listen at the hub", e.listening)
 	var s *consoletest.Session
 	var err error
-	for try := 0; try < 5; try++ {
+	// The agent listens again after each hold, and is not listed for a moment between two: a connect that comes then is told
+	// not_listening, and tries again.
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if s, err = e.rb.Dial(e.socket, agenttest.Host, opts); err == nil {
 			break
 		}
 		if se, ok := err.(*consoletest.SocketError); !ok || se.Code != "not_listening" {
 			break
 		}
-		time.Sleep(200 * time.Millisecond) // between two holds
 	}
 	if err != nil {
 		e.t.Fatalf("dial: %v", err)
