@@ -690,7 +690,7 @@ See README, "Versioning and compatibility".
     - Every installation token request is narrowed to **the one repository it is
       for** and to the permissions that use needs: the ledger's git token is
       `contents: write`, the token for opening a pull request is `pull_requests:
-      write` alone, and the infra clone's token is `contents: read` (the infra
+      write` with `contents: read` (GitHub must be able to read both branches), and the infra clone's token is `contents: read` (the infra
       store is read-only in v0.7.2; writes to it come in a later phase and will
       ask for `contents: write` on that repository only).
     - Configuration: `--github-app-id` (or `RACKBOOK_GITHUB_APP_ID`) and the
@@ -732,7 +732,7 @@ See README, "Versioning and compatibility".
     - Without an App nothing changes: deploy keys (`GIT_SSH_COMMAND`,
       `--infra-ssh-key`) and `RACKBOOK_GITHUB_TOKEN` keep working. Setting both
       an App and `--infra-ssh-key` is refused as ambiguous.
-    - PR mode uses a `pull_requests: write` installation token for the REST API.
+    - PR mode uses a `pull_requests: write` + `contents: read` installation token for the REST API.
       `RACKBOOK_GITHUB_TOKEN` stays supported for non-App setups.
     - Commit authorship is unchanged (author = the user; committer = the
       configured identity).

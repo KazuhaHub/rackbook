@@ -146,11 +146,17 @@ func (a *API) PullRequests() []string {
 }
 
 // servePull handles POST /repos/<owner>/<repo>/pulls with an installation
-// token that carries pull_requests: write for that repository.
+// token that carries pull_requests: write for that repository. Like GitHub, it
+// also needs contents: read to resolve head and base: without it a private
+// repository answers 422, with the reason only in errors[].message.
 func (a *API) servePull(w http.ResponseWriter, r *http.Request) {
 	repo := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"), "/pulls")
 	if !a.Valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), repo, "pull_requests", "write") {
 		http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+		return
+	}
+	if !a.Valid(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), repo, "contents", "read") {
+		http.Error(w, `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"not all refs are readable"}]}`, http.StatusUnprocessableEntity)
 		return
 	}
 	var body struct {

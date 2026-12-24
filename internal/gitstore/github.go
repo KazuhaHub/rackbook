@@ -67,7 +67,9 @@ func (s *Store) createPR(ctx context.Context, head, base, title, body string) (s
 	}
 	token := s.token
 	if s.app != nil {
-		t, err := s.app.Token(ctx, owner, repo, githubapp.Permissions{PullRequests: "write"})
+		// Contents: read as well: GitHub resolves head and base with this token, and
+		// in a private repository answers 422 when it cannot read them.
+		t, err := s.app.Token(ctx, owner, repo, githubapp.Permissions{Contents: "read", PullRequests: "write"})
 		if err != nil {
 			return "", err
 		}
@@ -92,10 +94,24 @@ func (s *Store) createPR(ctx context.Context, head, base, title, body string) (s
 	if resp.StatusCode != http.StatusCreated {
 		var e struct {
 			Message string `json:"message"`
+			Errors  []struct {
+				Message string `json:"message"`
+				Field   string `json:"field"`
+				Code    string `json:"code"`
+			} `json:"errors"`
 		}
 		_ = json.Unmarshal(data, &e)
 		if e.Message == "" {
 			e.Message = strings.TrimSpace(string(data))
+		}
+		// "Validation Failed" alone says nothing: the reason is in errors.
+		for _, d := range e.Errors {
+			if d.Message == "" {
+				d.Message = strings.TrimSpace(d.Field + " " + d.Code)
+			}
+			if d.Message != "" {
+				e.Message += ": " + d.Message
+			}
 		}
 		return "", fmt.Errorf("github: create pull request: %s: %s", resp.Status, e.Message)
 	}

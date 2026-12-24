@@ -670,7 +670,7 @@ serve both repositories Rackbook uses: the data repository and, with
 `--infra-repo`, the infra repository. Rackbook then fetches and pushes over
 HTTPS with short-lived installation tokens, each requested for one repository
 and the permissions that use needs (`contents: write` to push the ledger,
-`pull_requests: write` only to open a pull request, `contents: read` for the
+`pull_requests: write` with `contents: read` only to open a pull request, `contents: read` for the
 infra clone, which Rackbook only reads; `contents: write` for it only when the
 [infra editors](#infrastructure-view-and-editors) are switched on with `--infra-write`).
 Without the flags below nothing changes.

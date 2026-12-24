@@ -470,6 +470,31 @@ func TestPRModeNeverSendsTheTokenToAnUnknownHost(t *testing.T) {
 	}
 }
 
+// "Validation Failed" alone hid why GitHub refused a pull request: the reason
+// is in errors, as a message or only as a field and a code.
+func TestCreatePRReportsWhyGitHubRefused(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	body := ""
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, body, http.StatusUnprocessableEntity)
+	}))
+	defer gh.Close()
+	s := open(t, e.server, func(o *Options) {
+		o.GitHubToken, o.GitHubRepo, o.GitHubAPI = "tok", "acme/ledger", gh.URL
+	})
+	for _, c := range []struct{ body, want string }{
+		{`{"message":"Validation Failed","errors":[{"code":"custom","message":"not all refs are readable"}]}`, "Validation Failed: not all refs are readable"},
+		{`{"message":"Validation Failed","errors":[{"field":"head","code":"invalid"}]}`, "Validation Failed: head invalid"},
+		{`{"message":"Validation Failed"}`, "Validation Failed"},
+	} {
+		body = c.body
+		if _, err := s.createPR(context.Background(), "h", "main", "t", "b"); err == nil || !strings.HasSuffix(err.Error(), c.want) {
+			t.Fatalf("got %v, want suffix %q", err, c.want)
+		}
+	}
+}
+
 // subdirRepo is a repository whose rackbook.yml lives in a subdirectory.
 func subdirRepo(t *testing.T) (root, dir string) {
 	t.Helper()

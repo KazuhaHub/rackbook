@@ -226,7 +226,8 @@ func TestAppPRModeUsesAPullRequestToken(t *testing.T) {
 		if i.Perms["contents"] == "write" && len(i.Perms) == 1 {
 			contents = true
 		}
-		if i.Perms["pull_requests"] == "write" && len(i.Perms) == 1 {
+		// contents: read lets GitHub resolve the branches; never write here
+		if i.Perms["pull_requests"] == "write" && i.Perms["contents"] == "read" && len(i.Perms) == 2 {
 			pr = true
 		}
 	}

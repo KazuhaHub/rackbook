@@ -48,8 +48,8 @@ type Options struct {
 
 	// GitHubApp, when set, replaces SSH deploy keys and RACKBOOK_GITHUB_TOKEN:
 	// git talks https with installation tokens narrowed to this repository
-	// (contents: write to fetch and push, pull_requests: write to open pull
-	// requests). Needs an https (or ssh, rewritten) GitHub origin.
+	// (contents: write to fetch and push, pull_requests: write with contents:
+	// read to open pull requests). Needs an https (or ssh, rewritten) GitHub origin.
 	GitHubApp   TokenSource
 	GitHubToken string       // pr mode: token for the REST API
 	GitHubRepo  string       // "owner/repo"; default parsed from the origin URL
