@@ -22,7 +22,7 @@ func fastTiming() timing {
 		offWait: 100 * time.Millisecond, gap: 50 * time.Millisecond,
 		errMin: 100 * time.Millisecond, errMax: 400 * time.Millisecond,
 		failMin: 150 * time.Millisecond, failMax: 600 * time.Millisecond,
-		noConsoleFor: 5 * time.Second, faultWait: 200 * time.Millisecond,
+		noConsoleMin: 5 * time.Second, noConsoleMax: 5 * time.Second, faultWait: 200 * time.Millisecond,
 		// The waits that guard a step of a slow runner are long (they cost nothing when it is not slow); the pauses between two
 		// passes are short, because the tests need many of them.
 		handshake: 15 * time.Second, authWait: 10 * time.Second, settings: 100 * time.Millisecond,
@@ -296,7 +296,7 @@ func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
 	e.start()
 	waitFor(t, 30*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
 	waitFor(t, 30*time.Second, "the console to leave the hub alone", func() bool { return strings.Contains(logs.text(), "no console endpoints") })
-	// The hub is left alone for noConsoleFor (5 s here); the pause lets many passes (100 ms apart) go by. A slow runner makes it
+	// The hub is left alone for noConsoleMin (5 s here); the pause lets many passes (100 ms apart) go by. A slow runner makes it
 	// less useful, never the test fail.
 	time.Sleep(800 * time.Millisecond)
 	if n := e.hub.countRequests("/v1/console/attach/"); n != 1 {
@@ -310,11 +310,48 @@ func TestRunLeavesAnOldHubAloneForAWhile(t *testing.T) {
 
 func TestRunSuspensionEnds(t *testing.T) {
 	e := newRunEnv(t, true)
-	e.tune.timing.noConsoleFor = 400 * time.Millisecond
+	e.tune.timing.noConsoleMin, e.tune.timing.noConsoleMax = 400*time.Millisecond, 400*time.Millisecond
 	e.hub.setNoConsole(true)
 	e.start()
 	waitFor(t, 30*time.Second, "the first attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 1 })
 	waitFor(t, 30*time.Second, "the second attach", func() bool { return e.hub.countRequests("/v1/console/attach/") >= 2 })
+}
+
+// A hub without console endpoints is asked again soon at first and then less and less often, and the agent listens as soon as
+// the hub has them: a hub that gets its console a moment after this machine got its console.json is not an hour away.
+func TestRunAHubWithoutEndpointsIsAskedLessOftenAndFoundWhenItHasThem(t *testing.T) {
+	e := newRunEnv(t, true)
+	e.tune.timing.noConsoleMin, e.tune.timing.noConsoleMax = 300*time.Millisecond, 1200*time.Millisecond // waits of 300, 600, 1200, 1200 ms
+	e.hub.setNoConsole(true)
+	logs := logCapture(t, slog.LevelInfo)
+	e.start()
+	waitFor(t, 60*time.Second, "four refusals", func() bool { return strings.Count(logs.text(), "no console endpoints") >= 4 })
+	var waits []string
+	for _, l := range strings.Split(logs.text(), "\n") {
+		if i := strings.Index(l, " for="); strings.Contains(l, "no console endpoints") && i >= 0 {
+			waits = append(waits, strings.Fields(l[i+5:])[0])
+		}
+	}
+	if got := strings.Join(waits[:4], ","); got != "300ms,600ms,1.2s,1.2s" {
+		t.Errorf("waits %s", got)
+	}
+	// The hub gets its console: the next attach is held like any other, and the count starts again.
+	before := e.hub.countRequests("/v1/console/attach/")
+	e.hub.setNoConsole(false)
+	waitFor(t, 60*time.Second, "an attach that the hub holds", func() bool { return e.hub.countRequests("/v1/console/attach/") > before })
+	refusals := strings.Count(logs.text(), "no console endpoints")
+	e.hub.setNoConsole(true)
+	waitFor(t, 60*time.Second, "the next refusal", func() bool { return strings.Count(logs.text(), "no console endpoints") > refusals })
+	lines := strings.Split(strings.TrimSpace(logs.text()), "\n")
+	last := ""
+	for _, l := range lines {
+		if strings.Contains(l, "no console endpoints") {
+			last = l
+		}
+	}
+	if !strings.Contains(last, "for=300ms") {
+		t.Errorf("the wait did not start again: %s", last)
+	}
 }
 
 func TestRunFailedSessionsBackOff(t *testing.T) {

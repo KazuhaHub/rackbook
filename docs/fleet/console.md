@@ -79,7 +79,9 @@ actions)`; it never changes the exit code. The console is not started by `run --
 ### The loop
 
 1. Read the settings. If off, wait 60 seconds.
-2. If this hub answered 404 before (an older hub), leave it alone for an hour.
+2. If this hub answered 404 before (it has no console endpoints: an older hub, or one whose `console` block is not there
+   yet), leave it alone: for a minute the first time, then twice as long each time, up to an hour. An attach that the hub
+   accepts starts that count again.
 3. `POST /v1/challenge` (format 2) to the console hub, then attach with that nonce.
 4. A `204` means nobody asked during the hold (4 minutes): attach again after 1 second. A `204` that comes much sooner
    than the hold (under 30 seconds) is not a normal hold: the next attach waits 15 seconds, then twice as long each time
@@ -136,7 +138,8 @@ frees the host at once, even if the agent has stopped reading.
 - No pairing before the hold ends: `204 No Content`, empty body.
 - Paired: `200` with header `X-Infra-Console-Session: <32 hex>` (the hub's session id), flushed at once. From then on
   the request body carries agent-to-Rackbook bytes and the response body Rackbook-to-agent bytes, flushed after every write.
-- A hub without the console answers `404` with code `not_found` (or none): the agent leaves it alone for an hour.
+- A hub without the console answers `404` with code `not_found` (or none): the agent leaves it alone for a minute, then
+  twice as long each time up to an hour (step 2 of the loop above).
 
 ### 2. Agent to every hub: witness event
 
@@ -391,7 +394,8 @@ Every hub of the token gets `start`, `end` and `refused` events (above) and show
 
 1. Upgrade every hub first. An older hub refuses a hub config with a `console` key (strict decoding), so do not add the key
    to a hub before it runs this release; an older hub also has no console endpoints, which an agent treats as "leave it
-   alone for an hour".
+   alone" (a minute, doubling to an hour). A machine that gets its `console.json` before its hub has the `console` block
+   listens within a few minutes of the hub getting it.
 2. Upgrade the agents, one machine at a time. Nothing changes on a machine without `console.json`.
 3. Add the `console` block to the hub that sits beside Rackbook, with a socket directory that Rackbook can reach.
 4. Give machines a `console.json`, the development machines first; the machine that runs Rackbook and the main hub last.
