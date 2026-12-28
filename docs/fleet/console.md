@@ -395,7 +395,8 @@ Every hub of the token gets `start`, `end` and `refused` events (above) and show
 1. Upgrade every hub first. An older hub refuses a hub config with a `console` key (strict decoding), so do not add the key
    to a hub before it runs this release; an older hub also has no console endpoints, which an agent treats as "leave it
    alone" (a minute, doubling to an hour). A machine that gets its `console.json` before its hub has the `console` block
-   listens within a few minutes of the hub getting it.
+   listens again after at most about as long as the hub was behind, never more than an hour; restarting the agent makes
+   it ask at once.
 2. Upgrade the agents, one machine at a time. Nothing changes on a machine without `console.json`.
 3. Add the `console` block to the hub that sits beside Rackbook, with a socket directory that Rackbook can reach.
 4. Give machines a `console.json`, the development machines first; the machine that runs Rackbook and the main hub last.

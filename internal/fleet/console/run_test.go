@@ -335,22 +335,24 @@ func TestRunAHubWithoutEndpointsIsAskedLessOftenAndFoundWhenItHasThem(t *testing
 	if got := strings.Join(waits[:4], ","); got != "300ms,600ms,1.2s,1.2s" {
 		t.Errorf("waits %s", got)
 	}
-	// The hub gets its console: the next attach is held like any other, and the count starts again.
-	before := e.hub.countRequests("/v1/console/attach/")
+	// The hub gets its console: it accepts the next attach, and the count starts again.
 	e.hub.setNoConsole(false)
-	waitFor(t, 60*time.Second, "an attach that the hub holds", func() bool { return e.hub.countRequests("/v1/console/attach/") > before })
-	refusals := strings.Count(logs.text(), "no console endpoints")
-	e.hub.setNoConsole(true)
-	waitFor(t, 60*time.Second, "the next refusal", func() bool { return strings.Count(logs.text(), "no console endpoints") > refusals })
-	lines := strings.Split(strings.TrimSpace(logs.text()), "\n")
-	last := ""
-	for _, l := range lines {
-		if strings.Contains(l, "no console endpoints") {
-			last = l
+	before := e.hub.countRequests("/v1/console/attach/")
+	waitFor(t, 60*time.Second, "an attach that the hub accepts", func() bool { return e.hub.countRequests("/v1/console/attach/") > before })
+	refusalLines := func() (out []string) {
+		for _, l := range strings.Split(logs.text(), "\n") {
+			if strings.Contains(l, "no console endpoints") {
+				out = append(out, l)
+			}
 		}
+		return out
 	}
-	if !strings.Contains(last, "for=300ms") {
-		t.Errorf("the wait did not start again: %s", last)
+	refusals := len(refusalLines())
+	e.hub.setNoConsole(true)
+	waitFor(t, 60*time.Second, "the next refusal", func() bool { return len(refusalLines()) > refusals })
+	// the first refusal after the accepted attach, whatever a slow runner let follow it
+	if next := refusalLines()[refusals]; !strings.Contains(next, "for=300ms") {
+		t.Errorf("the wait did not start again: %s", next)
 	}
 }
 

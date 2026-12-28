@@ -42,7 +42,8 @@ type timing struct {
 	failMax time.Duration
 	// A hub that answered 404 (no console endpoints) is left alone noConsoleMin, then twice as long each time, up to
 	// noConsoleMax. Short at first: a hub that is given its console in the same change as this machine's console.json has
-	// no endpoints for the moment in between, and an hour of "not listening" would follow. An older hub costs a request an hour.
+	// no endpoints for the moment in between, and an hour of "not listening" would follow. An older hub costs one try (a challenge
+	// and an attach) an hour in the end.
 	noConsoleMin time.Duration
 	noConsoleMax time.Duration
 	faultWait    time.Duration // after a panic
@@ -100,7 +101,7 @@ type console struct {
 	tune    *tuning
 	lastOff string
 
-	errBackoff, failBackoff, shortBackoff, noConsoleBackoff time.Duration
+	errBackoff, failBackoff, shortBackoff time.Duration
 	// rebooting is true while the host is going down; rebootEnd is closed when the hold of the reboot is over.
 	rebooting bool
 	rebootEnd <-chan struct{}
@@ -136,7 +137,7 @@ func newConsole(ctx context.Context, o Options) *console {
 	c.top = newGuard(context.WithoutCancel(ctx))
 	c.wit = &witness{hubs: c.list, g: c.top, host: o.Host, stop: ctx, base: context.WithoutCancel(ctx),
 		timeout: c.tm.witness, retry: c.tm.witnessRetry}
-	c.errBackoff, c.failBackoff, c.shortBackoff, c.noConsoleBackoff = c.tm.errMin, c.tm.failMin, c.tm.shortMin, c.tm.noConsoleMin
+	c.errBackoff, c.failBackoff, c.shortBackoff = c.tm.errMin, c.tm.failMin, c.tm.shortMin
 	return c
 }
 
@@ -230,7 +231,8 @@ func (c *console) pass(ctx context.Context, g *guard) {
 		began := time.Now()
 		res, err = hub.attach(ctx, nonce)
 		if err == nil {
-			c.errBackoff, c.noConsoleBackoff = c.tm.errMin, c.tm.noConsoleMin
+			c.errBackoff = c.tm.errMin
+			hub.accepted()
 			if !res.Paired {
 				if held := time.Since(began); c.tm.shortHold > 0 && held < c.tm.shortHold {
 					// A hub that answers 204 long before its hold is over would get two handshakes a second out of us.
@@ -251,9 +253,8 @@ func (c *console) pass(ctx context.Context, g *guard) {
 	switch {
 	case ctx.Err() != nil:
 	case errors.Is(err, errNoConsole):
-		slog.Info("hub has no console endpoints, not asking it again for a while", "hub", hub.url, "for", c.noConsoleBackoff.String())
-		hub.suspend(time.Now().Add(c.noConsoleBackoff))
-		c.noConsoleBackoff = min(c.noConsoleBackoff*2, c.tm.noConsoleMax)
+		wait := hub.suspend(time.Now(), c.tm.noConsoleMin, c.tm.noConsoleMax)
+		slog.Info("hub has no console endpoints, not asking it again for a while", "hub", hub.url, "for", wait.String())
 	default:
 		slog.Warn("console attach failed", "hub", hub.url, "err", err)
 		c.sleep(ctx, agent.Jitter(c.errBackoff))
