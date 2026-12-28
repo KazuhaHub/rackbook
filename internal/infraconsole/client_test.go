@@ -238,7 +238,9 @@ func TestAuthFailures(t *testing.T) {
 	} {
 		cl, h := newEnv(t)
 		cl.tm = defaultTimings()
-		cl.tm.auth = 300 * time.Millisecond
+		if c.silent { // the others answer, on a slow machine later than this
+			cl.tm.auth = 300 * time.Millisecond
+		}
 		h.authAnswer, h.silentAuth = c.answer, c.silent
 		_, err := cl.Open(context.Background(), h.host, h.id.Recipient(), "alice", "rb-1")
 		var ae *AuthError
