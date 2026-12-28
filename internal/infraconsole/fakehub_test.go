@@ -55,6 +55,11 @@ type fakeHub struct {
 	finished chan struct{}
 }
 
+// agentWait is how long the fake hub and agent wait for the other side: for the client to speak, or the agent's script to end.
+// It is long because a slow runner (macOS and Windows with the race detector, several packages at once) must not fail a test
+// that is only slow; it costs nothing when things work, because a side that has nothing more to say closes the connection.
+const agentWait = 30 * time.Second
+
 var allActions = []string{"unit.status", "journal.tail", "apt.upgradable", "unit.restart", "apt.update", "apt.upgrade", "packages.repair", "system.reboot"}
 
 func newFakeHub(t *testing.T, key ed25519.PrivateKey) *fakeHub {
@@ -182,14 +187,14 @@ func (h *fakeHub) agent(conn net.Conn) {
 			return nil
 		},
 	})
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	conn.SetDeadline(time.Now().Add(agentWait))
 	if err := tc.Handshake(); err != nil {
 		return
 	}
 	conn.SetDeadline(time.Time{})
 	a := &fakeAgent{h: h, tc: tc, br: bufio.NewReaderSize(tc, 4096)}
 
-	m, err := a.recv(10 * time.Second)
+	m, err := a.recv(agentWait)
 	if err != nil {
 		return // the client gave up (it refused the session before the challenge)
 	}
@@ -207,7 +212,7 @@ func (h *fakeHub) agent(conn net.Conn) {
 	default:
 		a.send(map[string]any{"type": "auth", "host": h.host, "nonce": nonce})
 	}
-	hello, err := a.recv(10 * time.Second)
+	hello, err := a.recv(agentWait)
 	if err != nil {
 		return
 	}
@@ -265,12 +270,12 @@ func (h *fakeHub) checkChallenge(a *fakeAgent, challenge string) string {
 
 func (a *fakeAgent) send(v any) {
 	b, _ := json.Marshal(v)
-	a.tc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	a.tc.SetWriteDeadline(time.Now().Add(agentWait))
 	a.tc.Write(append(b, '\n'))
 }
 
 func (a *fakeAgent) sendRaw(b []byte) {
-	a.tc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	a.tc.SetWriteDeadline(time.Now().Add(agentWait))
 	a.tc.Write(b)
 }
 
@@ -291,7 +296,7 @@ func (a *fakeAgent) recv(d time.Duration) (map[string]any, error) {
 func (a *fakeAgent) readUntilClosed() []map[string]any {
 	var out []map[string]any
 	for {
-		m, err := a.recv(10 * time.Second)
+		m, err := a.recv(agentWait)
 		if err != nil {
 			return out
 		}
@@ -313,7 +318,7 @@ func (h *fakeHub) waitFinished() {
 	h.t.Helper()
 	select {
 	case <-h.finished:
-	case <-time.After(10 * time.Second):
+	case <-time.After(agentWait):
 		h.t.Fatal("the fake agent did not finish")
 	}
 }

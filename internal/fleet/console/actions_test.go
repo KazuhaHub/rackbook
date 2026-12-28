@@ -280,13 +280,13 @@ func TestTimeoutKillsTheProcessGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	// The stub ignores SIGTERM and so does its child: only SIGKILL after the grace time ends them.
 	r.st.ctrl("systemctl", "trap '' TERM; sleep 300 & echo $! > "+pidFile+"; wait")
-	r.timeouts[ActionUnitStatus] = 400 * time.Millisecond
+	r.timeouts[ActionUnitStatus] = 3 * time.Second // the stub must have written its pid file before the timeout comes
 	start := time.Now()
 	o, _ := r.do(t, context.Background(), ActionUnitStatus, `{"unit":"a.service"}`)
 	if o.ok || o.err == nil || o.err.Code != codeTimeout || !strings.Contains(o.err.Message, "timed out") {
 		t.Fatalf("%+v", o)
 	}
-	if d := time.Since(start); d > 10*time.Second {
+	if d := time.Since(start); d > 30*time.Second {
 		t.Errorf("took %v", d)
 	}
 	data, err := os.ReadFile(pidFile)
@@ -294,14 +294,14 @@ func TestTimeoutKillsTheProcessGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	waitFor(t, 5*time.Second, "the child of the stub to die", func() bool { return processGone(pid) })
+	waitFor(t, 30*time.Second, "the child of the stub to die", func() bool { return processGone(pid) })
 }
 
 func TestRestartTimeoutSaysSystemdCarriesOn(t *testing.T) {
 	r := newTestRunner(t)
 	// Only the restart hangs: the lookup of the canonical name before it must answer.
 	r.st.ctrl("systemctl", `if [ "$1" = restart ]; then sleep 60; fi`)
-	r.timeouts[ActionUnitRestart] = 300 * time.Millisecond
+	r.timeouts[ActionUnitRestart] = 3 * time.Second // long enough for the lookup of the canonical name that comes first
 	o, _ := r.do(t, context.Background(), ActionUnitRestart, `{"unit":"a.service"}`)
 	if o.err == nil || o.err.Code != codeTimeout || !strings.Contains(o.err.Message, "carries on") {
 		t.Fatalf("%+v", o)
@@ -318,7 +318,7 @@ func TestCancelStopsTheAction(t *testing.T) {
 	if o.ok || o.err == nil || o.err.Message != "cancelled" {
 		t.Fatalf("%+v", o)
 	}
-	if time.Since(start) > 10*time.Second {
+	if time.Since(start) > 30*time.Second {
 		t.Error("the action was not stopped")
 	}
 }
@@ -492,7 +492,7 @@ func TestRestartAsksForTheCanonicalNameFirst(t *testing.T) {
 // lock (it tries a few times a second) gets its turn.
 func TestLockIsNotTakenAgainAtOnce(t *testing.T) {
 	r := newTestRunner(t)
-	r.cool = 1500 * time.Millisecond
+	r.cool = 4 * time.Second // the checks that the lock is not taken again start when the first action is done
 	r.st.ctrl("apt-get", "sleep 1")
 	first := make(chan outcome, 1)
 	go func() {
@@ -529,7 +529,7 @@ func TestLockIsNotTakenAgainAtOnce(t *testing.T) {
 			t.Fatalf("the waiting run did not get the lock: %v", c.err)
 		}
 		c.release()
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the waiting run did not get the lock")
 	}
 	// Reading is not held back, and once the pause is over the lock is available again.

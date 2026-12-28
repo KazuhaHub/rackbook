@@ -261,14 +261,15 @@ func (s *rbSide) challenge(mode authMode) string {
 }
 
 // authenticate sends the challenge and, for a good one, checks the agent's answer. It returns the agent's answer for
-// any mode that gets one within a short time, and nil when the agent says nothing.
+// any mode that gets one, and nil when the agent says nothing or closes the connection (a refusal). The wait is long: a
+// reader that gave up early would leave the answer in the stream, where the next read finds it.
 func (s *rbSide) authenticate(host string, mode authMode) map[string]any {
 	s.t.Helper()
 	if mode == authNone {
 		return nil
 	}
 	s.send(map[string]any{"type": "auth", "challenge": s.challenge(mode)})
-	line, err := s.recvLine(2 * time.Second)
+	line, err := s.recvLine(10 * time.Second)
 	if err != nil {
 		return nil
 	}
@@ -351,7 +352,9 @@ func (s *rbSide) doAction(id int64, action string, args any) result {
 // session performs the whole opening: authentication, hello and ready.
 func (s *rbSide) open(host, who, ref string) map[string]any {
 	s.t.Helper()
-	s.authenticate(host, authGood)
+	if s.authenticate(host, authGood) == nil {
+		s.t.Fatal("fake rackbook: the agent did not answer the challenge")
+	}
 	s.hello(who, ref)
 	return s.ready()
 }

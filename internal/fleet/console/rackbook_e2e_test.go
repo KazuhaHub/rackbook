@@ -51,7 +51,9 @@ func (e *e2eEnv) rackbookOpen(c *infraconsole.Client) *infraconsole.Session {
 	e.rackbookListening(c)
 	var s *infraconsole.Session
 	var err error
-	for try := 0; try < 5; try++ {
+	// The agent listens again after each hold, and is not listed for a moment between two: a connect that comes then is told
+	// not_listening, and tries again.
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		s, err = c.Open(ctx, agenttest.Host, e.w.AgeID.Recipient(), e2eWho, rbRef)
 		cancel()
@@ -59,7 +61,6 @@ func (e *e2eEnv) rackbookOpen(c *infraconsole.Client) *infraconsole.Session {
 		if err == nil || !errors.As(err, &se) || se.Code != "not_listening" {
 			break
 		}
-		time.Sleep(200 * time.Millisecond) // between two holds
 	}
 	if err != nil {
 		e.t.Fatalf("open: %v", err)
@@ -162,13 +163,12 @@ func TestRackbookClientWithAnotherKeyIsRefused(t *testing.T) {
 	}
 	c2 := &infraconsole.Client{Socket: e.socket, Key: other}
 	var lastErr error
-	for try := 0; try < 5; try++ {
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		_, lastErr = c2.Open(context.Background(), agenttest.Host, e.w.AgeID.Recipient(), e2eWho, rbRef)
 		var se *infraconsole.SocketError
-		if !errors.As(lastErr, &se) {
+		if !errors.As(lastErr, &se) { // not_listening between two holds: again
 			break
 		}
-		time.Sleep(200 * time.Millisecond)
 	}
 	if reason, ok := infraconsole.AgentReason(lastErr); !ok || reason != "tls" {
 		t.Errorf("%v", lastErr)
@@ -253,12 +253,13 @@ func TestRackbookClientCancelOfAnUpgradeIsRefused(t *testing.T) {
 	}
 	res := make(chan result, 1)
 	refused := make(chan infraconsole.Event, 1)
+	cancelErr := make(chan error, 1)
 	go func() {
 		d, err := s.Run(context.Background(), "apt.upgrade", nil, func(ev infraconsole.Event) {
 			switch ev.Type {
 			case "started":
 				if err := s.Cancel(1); err != nil {
-					t.Error(err)
+					cancelErr <- err
 				}
 			case "error":
 				refused <- ev
@@ -271,7 +272,9 @@ func TestRackbookClientCancelOfAnUpgradeIsRefused(t *testing.T) {
 		if ev.Code != "not_cancellable" {
 			t.Errorf("the answer to the cancel: %+v", ev)
 		}
-	case <-time.After(30 * time.Second):
+	case err := <-cancelErr:
+		t.Fatalf("the cancel was not sent: %v", err)
+	case <-time.After(60 * time.Second):
 		t.Fatal("no answer to the cancel")
 	}
 	// the upgrade has not been stopped

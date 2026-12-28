@@ -222,14 +222,20 @@ func TestRunRefreshesRepeatedly(t *testing.T) {
 	done := make(chan struct{})
 	go func() { r.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(5 * time.Second)
+	// Each wait has its own time, and a long one: the first refresh alone (several git commands) has taken over five seconds
+	// on a busy macOS runner, which used up the time of the second wait too.
+	deadline := time.Now().Add(60 * time.Second)
 	for r.State().Head == "" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if r.State().Head == "" {
+		t.Fatalf("Run did not refresh once: %+v", r.State())
 	}
 	write(t, f.seed, "inventory/hosts.yml", inventory+"    late:\n")
 	git(t, f.seed, "commit", "-am", "second")
 	git(t, f.seed, "push", "origin", "HEAD:refs/heads/main")
 	want := git(t, f.seed, "rev-parse", "HEAD")
+	deadline = time.Now().Add(60 * time.Second)
 	for r.State().Head != want && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

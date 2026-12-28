@@ -110,9 +110,11 @@ func newSessEnv(t *testing.T) *sessEnv {
 		t.Fatal(err)
 	}
 	tg := newGuard(context.Background())
-	wit := &witness{hubs: []*hubClient{hc}, g: tg, host: testHost, stop: ctx, base: context.Background(), timeout: 10 * time.Second, retry: 100 * time.Millisecond}
+	wit := &witness{hubs: []*hubClient{hc}, g: tg, host: testHost, stop: ctx, base: context.Background(), timeout: 30 * time.Second, retry: 100 * time.Millisecond}
 	tm := defaultTiming()
-	tm.handshake, tm.authWait, tm.settings = 5*time.Second, 2*time.Second, 100*time.Millisecond
+	// The waits for the peer are long: a slow runner must not make the agent give up on a test that is only slow. The tests that
+	// are about these waits set their own.
+	tm.handshake, tm.authWait, tm.settings = 15*time.Second, 10*time.Second, 100*time.Millisecond
 	lockPath := filepath.Join(dir, "infra", "lock")
 	audit := &syncBuf{}
 	r := &runner{paths: st.paths, infraLock: lockPath, now: time.Now, g: g, killGrace: 300 * time.Millisecond, timeouts: map[string]time.Duration{}}
@@ -154,7 +156,7 @@ func (e *sessEnv) result() sessionResult {
 	select {
 	case r := <-e.res:
 		return r
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		e.t.Fatal("the session did not end")
 		return sessionResult{}
 	}
@@ -589,7 +591,7 @@ func TestSessionBusyWhileAnActionRuns(t *testing.T) {
 func TestSessionCancel(t *testing.T) {
 	e := newSessEnv(t)
 	e.st.ctrl("journalctl", "sleep 30")
-	e.st.ctrl("apt-get", "sleep 1")
+	gate, _ := holdUpgrade(e) // the upgrade runs until the test has seen the answer to the cancel
 	s := e.open()
 	s.run(1, ActionJournalTail, nil)
 	if m := s.recvMap(); m["type"] != "started" {
@@ -617,6 +619,9 @@ func TestSessionCancel(t *testing.T) {
 		m := s.recvMap()
 		if m["type"] == "error" {
 			sawErr = m["code"] == "not_cancellable" && m["id"] == 2.0
+			if err := os.WriteFile(gate, nil, 0o644); err != nil { // the answer is in: the upgrade may end
+				t.Fatal(err)
+			}
 			continue
 		}
 		if m["type"] == "done" {
@@ -656,7 +661,9 @@ func TestSessionIdleLimit(t *testing.T) {
 	s := e.open()
 	start := time.Now()
 	msgs := s.drain()
-	if d := time.Since(start); d < 800*time.Millisecond || d > 8*time.Second {
+	// The limit is a second; the clock of the agent started a little before the one of the test, and a slow runner may delay
+	// the end of the session a long way, so the bounds are loose: not at once, and not never.
+	if d := time.Since(start); d < 500*time.Millisecond || d > 30*time.Second {
 		t.Errorf("ended after %v", d)
 	}
 	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "idle" {
@@ -669,8 +676,8 @@ func TestSessionIdleLimit(t *testing.T) {
 
 func TestSessionIdleClockPausesWhileAnActionRuns(t *testing.T) {
 	e := newSessEnv(t)
-	e.s.set.IdleSeconds = 1
-	e.st.ctrl("systemctl", "sleep 1.6")
+	e.s.set.IdleSeconds = 2
+	e.st.ctrl("systemctl", "sleep 3") // longer than the idle limit
 	s := e.open()
 	r := s.doAction(1, ActionUnitStatus, map[string]any{"unit": "a.service"})
 	if r.Done["ok"] != true {
@@ -683,7 +690,7 @@ func TestSessionIdleClockPausesWhileAnActionRuns(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	msgs := s.drain()
-	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "idle" || time.Since(start) < 800*time.Millisecond {
+	if end := lastMessage(msgs, "end"); end == nil || end["reason"] != "idle" || time.Since(start) < 1500*time.Millisecond {
 		t.Errorf("%v after %v", msgs, time.Since(start))
 	}
 }
@@ -700,7 +707,7 @@ func TestSessionAbsoluteLimit(t *testing.T) {
 	})
 	t.Run("an action that can be cancelled is cancelled", func(t *testing.T) {
 		e := newSessEnv(t)
-		e.s.set.SessionSeconds = 1
+		e.s.set.SessionSeconds = 3 // the run must reach the agent before the limit does
 		e.st.ctrl("journalctl", "sleep 30")
 		s := e.open()
 		s.run(1, ActionJournalTail, nil)
@@ -715,13 +722,13 @@ func TestSessionAbsoluteLimit(t *testing.T) {
 	})
 	t.Run("an upgrade overruns and is not cut", func(t *testing.T) {
 		e := newSessEnv(t)
-		e.s.set.SessionSeconds = 1
-		e.st.ctrl("apt-get", "sleep 2")
+		e.s.set.SessionSeconds = 3 // the run must reach the agent before the limit does
+		e.st.ctrl("apt-get", "sleep 5")
 		s := e.open()
 		start := time.Now()
 		s.run(1, ActionAptUpgrade, nil)
 		r := s.collect(1)
-		if r.Done["ok"] != true || time.Since(start) < 1800*time.Millisecond {
+		if r.Done["ok"] != true || time.Since(start) < 4500*time.Millisecond {
 			t.Errorf("%+v after %v", r.Done, time.Since(start))
 		}
 		var gotEnd bool
@@ -986,10 +993,10 @@ func TestSessionRebootPanicBeforeTheHoldReleasesTheLock(t *testing.T) {
 	}
 	select {
 	case <-res.RebootEnd:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the end of the reboot was never signalled")
 	}
-	waitFor(t, 10*time.Second, "the lock to be let go", func() bool { return !e.lockHeld() })
+	waitFor(t, 30*time.Second, "the lock to be let go", func() bool { return !e.lockHeld() })
 	if len(e.st.calls()) != 0 {
 		t.Errorf("systemctl ran: %+v", e.st.calls())
 	}
@@ -1094,7 +1101,7 @@ func TestSessionRebootDoesNotWaitForThePeer(t *testing.T) {
 	// The lock is kept for the hold and then let go.
 	select {
 	case <-res.RebootEnd:
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the hold of the reboot did not end")
 	}
 	if e.lockHeld() {
@@ -1107,7 +1114,9 @@ func TestSessionRebootDoesNotWaitForThePeer(t *testing.T) {
 func TestSessionRebootHoldEnds(t *testing.T) {
 	logs := logCapture(t, slog.LevelError)
 	e := newSessEnv(t)
-	e.s.runner.rebootHold = 2 * time.Second
+	// The hold is long enough for the checks that it is still on: they start when the reboot is done, and a runner that is slow
+	// for a second must not let the hold end before them.
+	e.s.runner.rebootHold = 5 * time.Second
 	s := e.open()
 	s.run(1, ActionReboot, nil)
 	s.collect(1)
@@ -1126,7 +1135,7 @@ func TestSessionRebootHoldEnds(t *testing.T) {
 	}
 	select {
 	case <-res.RebootEnd:
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("the hold did not end")
 	}
 	if e.lockHeld() {
@@ -1391,8 +1400,8 @@ func TestSessionClosesTLSCleanly(t *testing.T) {
 // A run that cannot be started is answered and audited: it has a result line and no action line.
 func TestSessionRefusedRunsAreAudited(t *testing.T) {
 	e := newSessEnv(t)
-	e.s.set.SessionSeconds = 1
-	e.st.ctrl("apt-get", "sleep 2")
+	e.s.set.SessionSeconds = 2 // the first run must reach the agent before the limit does
+	gate, _ := holdUpgrade(e)  // the upgrade runs until the test has seen the third answer
 	s := e.open()
 	s.run(1, ActionAptUpgrade, nil)
 	if m := s.recvMap(); m["type"] != "started" {
@@ -1402,14 +1411,18 @@ func TestSessionRefusedRunsAreAudited(t *testing.T) {
 	if m := s.recvMap(); m["id"] != 2.0 || m["error"].(map[string]any)["code"] != "busy" {
 		t.Fatalf("%v", m)
 	}
-	// The session limit comes while the upgrade runs: the session ends when it is over, and a run meanwhile is refused.
-	time.Sleep(1300 * time.Millisecond)
+	// The session limit comes while the upgrade runs: the session ends when it is over, and a run meanwhile is refused. The
+	// pause is a minimum (the limit is two seconds), and the upgrade cannot end before the test lets it.
+	time.Sleep(2300 * time.Millisecond)
 	s.run(3, ActionAptList, nil)
 	var third map[string]any
 	for third == nil {
 		if m := s.recvMap(); m["type"] == "done" && m["id"] == 3.0 {
 			third = m
 		}
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if third["ok"] != false || third["error"].(map[string]any)["code"] != "busy" {
 		t.Errorf("%v", third)
