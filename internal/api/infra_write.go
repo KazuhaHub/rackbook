@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -177,9 +178,9 @@ func (s *server) infraFeatures(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"features": specs, "invalid": nz(invalid)})
 }
 
-// infraHostVars is the raw host_vars file for the editor. fileState sends no
-// content when the hide scan finds anything, so it is not less redacted than the
-// host page; it stays in the secret class (infra administrators only) as defence
+// infraHostVars is the raw host_vars file for the editor. When the hide scan
+// finds anything, the content has placeholders in those places (or is left out),
+// so it is not less redacted than the host page; it stays in the secret class (infra administrators only) as defence
 // in depth, because it is edit support.
 func (s *server) infraHostVars(w http.ResponseWriter, r *http.Request) {
 	if !s.infraAdmin(w, r) {
@@ -231,10 +232,7 @@ func (s *server) infraSetVars(w http.ResponseWriter, r *http.Request) {
 	path := s.o.Infra.Repo.HostVarsPath(host)
 	e := ansiblerepo.Edit{Scope: scopeOf(path), Action: "edit", Who: who, ConfirmSecretScan: b.ConfirmSecretScan,
 		Files: []ansiblerepo.FileEdit{{Path: path, Base: b.Base, Make: func(cur []byte) ([]byte, error) {
-			if hasHidden(cur) {
-				return nil, errors.New("the file holds values that look like secrets and is not edited here")
-			}
-			return []byte(content), nil
+			return ansiblerepo.EditRaw(cur, []byte(content))
 		}}}}
 	s.finishEdit(w, r, e, b.Preview)
 }
@@ -247,8 +245,6 @@ func (s *server) finishEdit(w http.ResponseWriter, r *http.Request, e ansiblerep
 	}
 	s.outcome(w, o)
 }
-
-func hasHidden(content []byte) bool { return ansiblerepo.HiddenIn(content) > 0 }
 
 type featureBody struct {
 	Base string `json:"base"`
@@ -293,7 +289,18 @@ func (s *server) infraSetFeature(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var issues []ansiblerepo.Issue
-		if settings, known, secrets, issues = spec.SettingsFromInput(b.Settings); len(issues) == 0 && len(secrets) > 0 && !repo.SecretsEnabled() {
+		// "(hidden)" sent back for a setting the file hides means: keep it as it is
+		input, keep := map[string]any{}, map[string]bool{}
+		for k, v := range b.Settings {
+			if v == ansiblerepo.Hidden && spec.IsPlainSetting(k) && cur.HidesSetting(feature, k) {
+				keep[k] = true
+				continue
+			}
+			input[k] = v
+		}
+		settings, known, secrets, issues = spec.SettingsFromInput(input)
+		known = slices.DeleteFunc(known, func(k string) bool { return keep[k] })
+		if len(issues) == 0 && len(secrets) > 0 && !repo.SecretsEnabled() {
 			issues = []ansiblerepo.Issue{{Code: "feature.secret_unavailable", Severity: ansiblerepo.SevError, Path: "features." + feature + "." + secrets[0].Setting,
 				Params:  map[string]string{"feature": feature, "setting": secrets[0].Setting},
 				Message: feature + ": " + secrets[0].Setting + " is a secret setting and editing secrets is not set up here"}}
@@ -304,16 +311,13 @@ func (s *server) infraSetFeature(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		action = "update " + feature
-		if !ansiblerepo.HasFeature([]byte(cur.Content), feature) {
+		if !cur.HasFeature(feature) {
 			action = "enable " + feature
 		}
 	}
 	e := ansiblerepo.Edit{Scope: scopeOf(cur.Path), Action: action, Who: who, ConfirmSecretScan: b.ConfirmSecretScan,
 		Files: []ansiblerepo.FileEdit{{Path: cur.Path, Base: b.Base, Make: func(old []byte) ([]byte, error) {
-			if hasHidden(old) {
-				return nil, errors.New("the file holds values that look like secrets and is not edited here")
-			}
-			return ansiblerepo.SetFeature(old, feature, b.Enabled, settings, known)
+			return ansiblerepo.EditFeature(old, feature, b.Enabled, settings, known)
 		}}}}
 	if b.Enabled && len(secrets) > 0 {
 		// the secret settings go to the host's SOPS file, in the same commit

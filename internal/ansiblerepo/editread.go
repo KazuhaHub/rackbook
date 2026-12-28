@@ -15,9 +15,33 @@ type FileState struct {
 	// Base is the object ID to send back with the edit ("" = the file does not exist).
 	Base    string `json:"base"`
 	Content string `json:"content"`
-	// Hidden counts the values that look like secrets. A file that has any is
-	// not offered to the raw editor (the console never shows such a value).
+	// Hidden counts the values and comments that look like secrets. The console
+	// never shows one: Content is then masked (see Masked), or empty when the
+	// hidden parts cannot be told apart, and the file is not edited here.
 	Hidden int `json:"hidden"`
+	// Masked: Content has a "(hidden-N)" line for each hidden part, to be sent
+	// back as it is.
+	Masked bool `json:"masked,omitempty"`
+
+	raw  []byte
+	mask *fileMask
+}
+
+// HasFeature reports whether the file enables the feature.
+func (f *FileState) HasFeature(name string) bool { return HasFeature(f.raw, name) }
+
+// HidesSetting reports whether the file holds a hidden value in that setting
+// of that feature.
+func (f *FileState) HidesSetting(feature, setting string) bool {
+	if f.mask == nil {
+		return false
+	}
+	doc := f.mask.page()
+	if len(doc.Content) != 1 {
+		return false
+	}
+	n := mapGet(mapGet(mapGet(doc.Content[0], "features"), feature), setting)
+	return n != nil && n.Kind == yaml.ScalarNode && n.Value == Hidden
 }
 
 func (r *Repo) fileState(ctx context.Context, rel string) (*FileState, error) {
@@ -30,12 +54,12 @@ func (r *Repo) fileState(ctx context.Context, rel string) (*FileState, error) {
 	if err != nil {
 		return nil, err
 	}
-	fs.Base = id
-	if _, root, err := parseDoc(b); err == nil && root != nil {
-		n := *root
-		fs.Hidden = hide(&n)
-	}
-	if fs.Hidden == 0 {
+	fs.Base, fs.raw = id, b
+	v := viewFile(b, true)
+	fs.Hidden = v.hidden
+	if v.mask != nil {
+		fs.Content, fs.Masked, fs.mask = string(v.mask.text), true, v.mask
+	} else if !v.withheld {
 		fs.Content = string(b)
 	}
 	return fs, nil
@@ -150,17 +174,6 @@ func dirNames(dir string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// HiddenIn counts the values of a host or group variables file that look like
-// secrets (the ones the console hides).
-func HiddenIn(content []byte) int {
-	_, root, err := parseDoc(content)
-	if err != nil || root == nil {
-		return 0
-	}
-	n := *root
-	return hide(&n)
 }
 
 // HasFeature reports whether the file enables the feature.

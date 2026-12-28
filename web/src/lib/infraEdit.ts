@@ -17,7 +17,7 @@ export type Issue = {
 export type FileDiff = { path: string; status: 'added' | 'modified' | 'removed'; diff: string }
 export type Outcome = { commit?: string; diffs: FileDiff[]; issues: Issue[]; blocked: boolean }
 
-export type FileState = { path: string; exists: boolean; base: string; content: string; hidden: number }
+export type FileState = { path: string; exists: boolean; base: string; content: string; hidden: number; masked?: boolean }
 export type SettingSpec = {
   name: string
   type: 'string' | 'int' | 'bool' | 'enum'

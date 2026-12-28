@@ -31,13 +31,45 @@ function diffOf(path: string, before: string, after: string) {
   return { path, status: 'modified' as const, diff: out.join('\n') + '\n' }
 }
 
+// a plain boolean or empty value is no secret, whatever its key is called
+const plainValue = String.raw`(?:true|false|""|''|\[\]|\{\})[ \t]*(?:#.*)?$`
+const secretLineRe = new RegExp(String.raw`^([ \t]*(?:- )?[^#:\n]*(?:secret|token|passw|private|credential|api[_-]?key)[^:\n]*: +)(?!${plainValue})\S.*$`, 'gim')
+
+/**
+ * The server's masking of a host_vars file, for the demo: only a "key: value" line whose key names a secret. shown has a
+ * "(hidden-N)" line in its place, page shows "(hidden)", lines are what the placeholders stand for.
+ */
+function maskVars(content: string) {
+  const lines: { mark: string; line: string }[] = []
+  const shown = content.replace(secretLineRe, (line, prefix: string) => {
+    const mark = `${prefix}(hidden-${lines.length + 1})`
+    lines.push({ mark, line })
+    return mark
+  })
+  return { shown, lines, page: shown.replace(/\(hidden-\d+\)/g, '(hidden)') }
+}
+
+/** The edited text with the hidden lines put back; null unless every placeholder is there once, unchanged and in order, and nothing else is hidden. */
+function unmaskVars(current: string, edited: string) {
+  const { lines } = maskVars(current)
+  let next = 0
+  const out = edited.split('\n').map((l) => {
+    if (!l.includes('(hidden')) return l
+    return lines[next]?.mark === l ? lines[next++].line : null
+  })
+  if (next !== lines.length || out.includes(null)) return null
+  const text = out.join('\n')
+  const after = maskVars(text)
+  return after.shown === edited ? text : null
+}
+
 export function createInfraMock(sshMode: string, hostCount = 0) {
   const start = Date.now()
   let head = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
   const oldHead = '0123456789abcdef0123456789abcdef01234567'
   const hosts: Host[] = [
     { name: 'alpha-host', groups: ['hub', 'managed'], content: 'tailscale_ip: 100.64.0.1\nfeatures:\n  beszel-agent:\n    mode: websocket\n    hub_url: https://hub.example.org\n', saved: false, secrets: ['cloudflare_dns_token', 'feature_beszel-agent_token', 'Legacy_Key'], secretsBase: 'c'.repeat(40) },
-    { name: 'beta-host', groups: ['managed'], content: 'tailscale_ip: 100.64.0.2\nfeatures: {}\n', saved: false, secrets: ['cloudflare_dns_token'], secretsBase: 'e'.repeat(40) },
+    { name: 'beta-host', groups: ['managed'], content: 'tailscale_ip: 100.64.0.2\nbackup_token: demo-only-value\nfeatures: {}\n', saved: false, secrets: ['cloudflare_dns_token'], secretsBase: 'e'.repeat(40) },
     { name: 'gamma-host', groups: [], content: null, saved: false, secrets: [], secretsBase: '' },
   ]
   const reports: Record<string, Report> = {
@@ -76,7 +108,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
   const varsPath = (h: Host) => `inventory/host_vars/${h.name}.yml`
   const features = (h: Host) => {
     try {
-      return Object.entries((parse(h.content ?? '') as { features?: Record<string, Record<string, unknown>> } | null)?.features ?? {})
+      return Object.entries((parse(maskVars(h.content ?? '').page) as { features?: Record<string, Record<string, unknown>> } | null)?.features ?? {})
     } catch {
       return []
     }
@@ -104,7 +136,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
     return { name: h.name, groups: h.groups, hasVars: h.content !== null, features: features(h).map(([n]) => n), ...(rep ? { report: rep } : {}), behind: !!rep && rep.appliedCommit !== head, managed: h.groups.includes('managed') }
   }
 
-  const conflict = (path: string, before: string, after: string): Reply => ({ status: 409, body: { error: 'conflict', message: 'the file changed', reason: 'changed', later: [], files: [path], diffs: [diffOf(path, before, after)] } })
+  const conflict = (path: string, before: string, after: string): Reply => ({ status: 409, body: { error: 'conflict', message: 'the file changed', reason: 'changed', later: [], files: [path], diffs: [diffOf(path, maskVars(before).page, maskVars(after).page)] } })
   const invalid = (code: string, message: string): Reply => ({ status: 422, body: { error: 'invalid', message, issues: [{ code, severity: 'error', message }] } })
   const noChange: Reply = { status: 422, body: { error: 'no_change', message: 'nothing changed' } }
   const warning = { code: 'inventory.no_secrets', severity: 'warning', file: 'secrets/gamma-host.sops.yaml', params: { host: 'gamma-host' }, message: 'managed host gamma-host has no secrets file' }
@@ -114,7 +146,7 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
     if (before === after) return noChange
     const confirm = issues.some((i) => i.severity === 'confirm')
     const blocked = issues.some((i) => i.severity === 'error') || (confirm && !body.confirmSecretScan)
-    const diffs = [diffOf(path, before, after)]
+    const diffs = [diffOf(path, maskVars(before).page, maskVars(after).page)]
     if (body.preview) return { status: 200, body: { diffs, issues, blocked } }
     if (blocked) return { status: 422, body: { error: 'invalid', message: 'the checks refuse this change', issues } }
     const undo = apply()
@@ -128,7 +160,8 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
     } catch {
       return invalid('yaml.invalid', 'not valid YAML')
     }
-    const secretish = /password|token/i.test(content)
+    const hidden = new Set(maskVars(h.content ?? '').lines.map((l) => l.line))
+    const secretish = maskVars(content).lines.some((l) => !hidden.has(l.line))
     return edit(body, varsPath(h), h.content ?? '', content, subject, () => {
       const was = { content: h.content, saved: h.saved }
       h.content = content
@@ -181,7 +214,17 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
     if (a !== 'hosts') return null
     const h = hosts.find((x) => x.name === name)
     if (!h) return { status: 404, body: { error: 'not_found', message: 'no such host' } }
-    if (c === 'vars') return setVars(h, body, String(body.content ?? ''), `infra(host_vars/${h.name}): edit variables`)
+    if (c === 'vars') {
+      let content = String(body.content ?? '')
+      if (body.base === varsBase(h) && maskVars(h.content ?? '').lines.length) {
+        const whole = unmaskVars(h.content ?? '', content)
+        if (whole === null) return { status: 422, body: { error: 'edit_failed', message: 'keep every "(hidden-N)" line exactly as it is, where it is, once each; change hidden values in Git' } }
+        content = whole
+      } else if (/\(hidden-\d+\)/.test(content) && body.base === varsBase(h)) {
+        return { status: 422, body: { error: 'edit_failed', message: 'the file has no hidden values: take the "(hidden-N)" lines out' } }
+      }
+      return setVars(h, body, content, `infra(host_vars/${h.name}): edit variables`)
+    }
     if (c === 'features' && d) {
       let doc: { features?: Record<string, unknown> }
       try {
@@ -219,21 +262,24 @@ export function createInfraMock(sshMode: string, hostCount = 0) {
       if (!h) return null
       const r = row(h)
       // the file as seeded shows a hidden value on the host page; once saved it is shown as written
-      const demo = !h.saved && h.content !== null
+      const masked = maskVars(h.content ?? '')
+      const demo = !h.saved && h.content !== null && !masked.lines.length
       return {
         behind: r.behind,
         ...(r.report ? { report: r.report } : {}),
         host: {
           name: h.name, groups: h.groups, hasVars: r.hasVars,
-          vars: h.content === null ? undefined : demo ? h.content + '    token: (hidden)\n' : h.content,
-          hidden: demo ? 1 : 0,
+          vars: h.content === null ? undefined : demo ? h.content + '    token: (hidden)\n' : masked.page,
+          hidden: demo ? 1 : masked.lines.length,
           features: features(h).map(([n, settings]) => ({ name: n, enabled: true, settings })).concat([{ name: 'old-feature', enabled: false, settings: {} }]),
         },
       }
     },
     vars(name: string) {
       const h = hosts.find((x) => x.name === name)
-      return h ? { path: varsPath(h), exists: h.content !== null, base: varsBase(h), hidden: 0, content: h.content ?? '' } : null
+      if (!h) return null
+      const masked = maskVars(h.content ?? '')
+      return { path: varsPath(h), exists: h.content !== null, base: varsBase(h), hidden: masked.lines.length, content: masked.shown, ...(masked.lines.length ? { masked: true } : {}) }
     },
     secrets(name: string) {
       const h = hosts.find((x) => x.name === name)

@@ -1982,6 +1982,7 @@ const messages = {
         title: '變數（host_vars）',
         hint: '整個檔案的 YAML。提交之前會先顯示變更比對。',
         hidden: '這個檔案裡有看起來像金鑰的值，從不在這裡顯示或編輯；請在 Git 裡改。',
+        masked: (n: number) => `有 ${n} 個值已隱藏。請讓 "(hidden-N)" 行保持原樣、留在原處；這些值請在 Git 裡修改。`,
         newFile: '這台主機還沒有 host_vars 檔案，儲存時會建立。',
         label: 'host_vars YAML',
       },

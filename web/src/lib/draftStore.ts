@@ -127,7 +127,13 @@ export type HostDraft =
   | { target: 'feature'; name: string; base: string; enabled: boolean; vals: Record<string, string> }
 export type FeatureShape = { name: string; settings: { name: string; secret?: boolean }[] }
 
+/** What the server puts in place of a value it hides; sent back, it keeps the value. */
+export const HIDDEN = '(hidden)'
+
 const secretSetting = (s: { name: string; secret?: boolean }) => !!s.secret || isSecretName(s.name)
+
+// a line the server put in place of a hidden part, as it wrote it: its key may name a secret, but the line holds none
+const placeholderRe = /^[ \t]*(?:-[ \t]+)*(?:(?:"[^"\n]*"|'[^'\n]*'|[^:#\n"']+):[ \t]+|#[ \t]+)?\(hidden-\d+\)[ \t]*\r?$/gm
 
 /**
  * What of a host draft may be kept. scanAsked: the last review asked to confirm that values are not secrets, so nothing is kept.
@@ -136,7 +142,7 @@ const secretSetting = (s: { name: string; secret?: boolean }) => !!s.secret || i
 export function keepHost(draft: HostDraft, features: FeatureShape[], scanAsked: boolean): { data: unknown; lost: boolean } {
   if (scanAsked) return { data: null, lost: true }
   if (draft.target === 'vars') {
-    return textLooksSecret(draft.text) ? { data: null, lost: true } : { data: { target: 'vars', text: draft.text }, lost: false }
+    return textLooksSecret(draft.text.replace(placeholderRe, '')) ? { data: null, lost: true } : { data: { target: 'vars', text: draft.text }, lost: false }
   }
   const spec = features.find((f) => f.name === draft.name)
   if (!spec) return { data: null, lost: true }
@@ -144,6 +150,8 @@ export function keepHost(draft: HostDraft, features: FeatureShape[], scanAsked: 
   let lost = false
   for (const [k, v] of Object.entries(draft.vals)) {
     const s = spec.settings.find((x) => x.name === k)
+    // the server's mark for a value it hides: nobody typed it, and the form takes it from the host again
+    if (s && !s.secret && v === HIDDEN) continue
     if (s && !secretSetting(s) && !textLooksSecret(v)) vals[k] = v
     else if (v !== '') lost = true
   }

@@ -139,7 +139,7 @@ export default function InfraHost() {
                 <pre className="overflow-x-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed">{q.data.host.vars}</pre>
               </>
             ) : (
-              <p className="text-sm text-muted-foreground">{t.infra.host.noVars}</p>
+              <p className="text-sm text-muted-foreground">{q.data.host.hidden > 0 ? t.infra.edit.vars.hidden : t.infra.host.noVars}</p>
             )}
           </Section>
         </>

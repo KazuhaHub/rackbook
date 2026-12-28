@@ -723,7 +723,7 @@ func SetSSHAdmin(content []byte, keys []SSHAdminKey, hosts []string) ([]byte, er
 	// scalar gains a newline), and that must never reach a commit.
 	var orig any
 	if err := yaml.Unmarshal(content, &orig); err != nil {
-		return nil, &EditError{Err: err}
+		return nil, &EditError{Err: fmt.Errorf("%s: not valid YAML%s", allVarsFile, yamlLine(err))}
 	}
 	want, _ := asMap(orig)
 	want2 := make(map[string]any, len(want)+2)
