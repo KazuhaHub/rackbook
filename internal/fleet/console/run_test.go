@@ -524,7 +524,7 @@ func TestRunStopsWhileHoldingARequest(t *testing.T) {
 	waitFor(t, 30*time.Second, "the attach", func() bool { return e.attachCount() >= 1 })
 	start := time.Now()
 	e.stop()
-	if time.Since(start) > 15*time.Second {
+	if time.Since(start) > 10*time.Second { // below the watchdog of the held request, which would end it too
 		t.Errorf("stopping took %v", time.Since(start))
 	}
 }

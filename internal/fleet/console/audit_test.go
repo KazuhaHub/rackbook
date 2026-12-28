@@ -52,11 +52,12 @@ func TestWitnessWaitsWhenAsked(t *testing.T) {
 func TestWitnessWaitIsBounded(t *testing.T) {
 	id, rec := newHostIdentity(t)
 	hub := newFakeHub(t, rec)
-	// The hub never answers until the test is over (the cleanup, which runs before the server is closed, lets its handlers go).
+	// The hub never answers until the test is over. The cleanup that lets its handlers go is registered after the witness, so
+	// that it runs first: the witness's own cleanup waits for its sends, and would wait for this one until its timeout.
 	stuck := make(chan struct{})
-	t.Cleanup(func() { close(stuck) })
 	hub.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-stuck })
 	w := newTestWitness(t, newTestHubClient(t, hub, id))
+	t.Cleanup(func() { close(stuck) })
 	start := time.Now()
 	w.send(wireEvent{Kind: "end"}, 300*time.Millisecond)
 	// It returns after the 300 ms it was given and not when the hub answers (never): any end that comes before the cleanup

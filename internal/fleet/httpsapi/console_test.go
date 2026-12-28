@@ -656,7 +656,9 @@ func TestConsoleTimeCapEndsTheSession(t *testing.T) {
 	a, c, _ := ch.pair(t, "h1")
 	began := time.Now()
 	readAllWithin(t, a.resp.Body, 30*time.Second)
-	if d := time.Since(began); d > 30*time.Second {
+	// Well below consoleSlack: without the cap's own timer the request deadline (the cap plus consoleSlack) would end the session
+	// too, later, and that must not pass for the cap.
+	if d := time.Since(began); d > 10*time.Second {
 		t.Errorf("ended after %v", d)
 	}
 	_ = c.SetReadDeadline(time.Now().Add(30 * time.Second))

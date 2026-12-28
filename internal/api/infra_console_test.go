@@ -995,10 +995,15 @@ func TestConsoleKeepAlivesAndOnePerMachine(t *testing.T) {
 		t.Errorf("a second session on the same machine: %d %v", code, body)
 	}
 	// the stream keeps telling the browser that the session is alive while the action runs
+	// (every 30 ms here; the bound is far below the default period, so a WaitEvery that was ignored does not pass)
+	began := time.Now()
 	for waits := 0; waits < 2; {
 		if ev := next(); ev["type"] == "wait" {
 			waits++
 		}
+	}
+	if d := time.Since(began); d > 10*time.Second {
+		t.Errorf("two waits took %v", d)
 	}
 	open()
 	for ev := next(); ev["type"] != "done"; ev = next() {
