@@ -168,3 +168,6 @@ export type ExpiringItem = {
   source: string
 }
 export type ExpiringResult = { today: string; days: number; items: ExpiringItem[] }
+
+/** How one reader of a query wants it fetched again. */
+export type Watch = { refetchInterval?: number; refetchOnWindowFocus?: 'always' }

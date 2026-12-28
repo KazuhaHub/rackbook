@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
-import type { WidgetProps } from '@rjsf/utils'
+import { ariaDescribedByIds, type WidgetProps } from '@rjsf/utils'
 import { Autocomplete, AutocompleteContent, AutocompleteInput, AutocompleteItem, AutocompleteList } from '@/components/ui/autocomplete'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -66,7 +66,7 @@ export function RefWidget({ id, value, onChange, options, disabled, readonly, ra
         onValueChange={(item: RefItem | null) => onChange(item ? item.value : undefined)}
         disabled={disabled || readonly}
       >
-        <ComboboxInput id={id} placeholder={t.form.pickReference} showClear={current !== null} aria-invalid={invalid(rawErrors)} className="w-full" />
+        <ComboboxInput id={id} aria-describedby={ariaDescribedByIds(id)} placeholder={t.form.pickReference} showClear={current !== null} aria-invalid={invalid(rawErrors)} className="w-full" />
         <ComboboxContent>
           <ComboboxEmpty>{t.form.noReferenceMatch}</ComboboxEmpty>
           <ComboboxList>
@@ -86,7 +86,7 @@ export function RefWidget({ id, value, onChange, options, disabled, readonly, ra
 export function SwitchWidget({ id, value, onChange, disabled, readonly }: WidgetProps) {
   return (
     <div className="flex items-center gap-2 p-0.5">
-      <Switch id={id} checked={!!value} onCheckedChange={(v) => onChange(v)} disabled={disabled || readonly} />
+      <Switch id={id} aria-describedby={ariaDescribedByIds(id)} checked={!!value} onCheckedChange={(v) => onChange(v)} disabled={disabled || readonly} />
       <span className="text-sm text-muted-foreground">{value ? t.common.yes : t.common.no}</span>
     </div>
   )
@@ -130,7 +130,7 @@ export function RefManyWidget({ id, value, onChange, options, disabled, readonly
           itemToStringLabel={(item: RefItem) => item.label}
           onValueChange={(item: RefItem | null) => item && onChange([...current, item.value])}
         >
-          <ComboboxInput id={id} placeholder={t.refs.addMany} aria-invalid={invalid(rawErrors)} className="w-full" />
+          <ComboboxInput id={id} aria-describedby={ariaDescribedByIds(id)} placeholder={t.refs.addMany} aria-invalid={invalid(rawErrors)} className="w-full" />
           <ComboboxContent>
             <ComboboxEmpty>{t.form.noReferenceMatch}</ComboboxEmpty>
             <ComboboxList>
@@ -187,6 +187,8 @@ function SinglePick({
   rawErrors?: string[]
 }) {
   const selected = items.find((i) => i.value === current) ?? null
+  // only typed text is turned into a code: passing through the box must not change what is stored
+  const typed = useRef(false)
   return (
     <Combobox
       autoHighlight
@@ -200,11 +202,15 @@ function SinglePick({
     >
       <ComboboxInput
         id={id}
+        aria-describedby={ariaDescribedByIds(id)}
         placeholder={t.form.pickOption}
         showClear={current !== null && !required}
         aria-invalid={invalid(rawErrors)}
         className="w-full"
+        onFocus={() => (typed.current = false)}
+        onInput={() => (typed.current = true)}
         onBlur={(e) => {
+          if (!typed.current) return
           const code = resolve(e.currentTarget.value)
           if (code !== undefined && code !== current) onChange(code)
         }}
@@ -311,7 +317,7 @@ export function TagsWidget({ id, value, onChange, schema, disabled, readonly, ra
                   <ItemLabel item={v} />
                 </ComboboxChip>
               ))}
-              <ComboboxChipsInput id={id} placeholder={vals.length ? '' : t.form.pickTags} />
+              <ComboboxChipsInput id={id} aria-describedby={ariaDescribedByIds(id)} placeholder={vals.length ? '' : t.form.pickTags} />
             </>
           )}
         </ComboboxValue>
@@ -336,11 +342,11 @@ export function SuggestWidget({ id, value, onChange, options, disabled, readonly
   const text = typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value)
   const set = (v: string) => onChange(v === '' ? undefined : v)
   if (suggestions.length === 0) {
-    return <Input id={id} value={text} onChange={(e) => set(e.target.value)} placeholder={placeholder} disabled={disabled} readOnly={readonly} aria-invalid={invalid(rawErrors)} />
+    return <Input id={id} aria-describedby={ariaDescribedByIds(id)} value={text} onChange={(e) => set(e.target.value)} placeholder={placeholder} disabled={disabled} readOnly={readonly} aria-invalid={invalid(rawErrors)} />
   }
   return (
     <Autocomplete autoHighlight items={suggestions} value={text} onValueChange={(v: string) => set(v)} disabled={disabled || readonly}>
-      <AutocompleteInput id={id} placeholder={placeholder || t.form.suggestPlaceholder} aria-invalid={invalid(rawErrors)} className="w-full" />
+      <AutocompleteInput id={id} aria-describedby={ariaDescribedByIds(id)} placeholder={placeholder || t.form.suggestPlaceholder} aria-invalid={invalid(rawErrors)} className="w-full" />
       <AutocompleteContent>
         <AutocompleteList>
           {(item: string) => (
@@ -359,6 +365,7 @@ export function DateWidget({ id, value, onChange, disabled, readonly, rawErrors 
   return (
     <Input
       id={id}
+      aria-describedby={ariaDescribedByIds(id)}
       type="date"
       value={typeof value === 'string' ? value : ''}
       onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
@@ -434,6 +441,7 @@ export function ListWidget({ id, name, value, onChange, schema, disabled, readon
           <Input
             ref={input}
             id={id}
+            aria-describedby={ariaDescribedByIds(id)}
             value={text}
             onChange={(e) => leave(e.target.value)}
             onKeyDown={(e) => {
@@ -484,7 +492,7 @@ export function RowsWidget({ id, value, onChange, schema, disabled, readonly, ra
   const label = (name: string, s: Prop) => `${fieldTitle(s, name)}${spec.required.includes(name) ? '*' : ''}`
 
   return (
-    <div className="space-y-2" aria-invalid={invalid(rawErrors)}>
+    <div id={id} tabIndex={-1} aria-describedby={ariaDescribedByIds(id)} className="space-y-2" aria-invalid={invalid(rawErrors)}>
       {rows.length > 0 && (
         <div className="hidden gap-2 text-xs text-muted-foreground sm:grid sm:[grid-template-columns:var(--cols)]" style={grid}>
           {spec.props.map(([name, s]) => (
@@ -511,7 +519,7 @@ export function RowsWidget({ id, value, onChange, schema, disabled, readonly, ra
                     {label(name, s)}
                   </label>
                   {isEnum ? (
-                    <NativeSelect id={cid} value={text} disabled={off} aria-invalid={missing ? true : undefined} onChange={(e) => set(i, name, e.target.value)}>
+                    <NativeSelect id={cid} aria-describedby={ariaDescribedByIds(id)} value={text} disabled={off} aria-invalid={missing ? true : undefined} onChange={(e) => set(i, name, e.target.value)}>
                       <option value="">—</option>
                       {[...enumOptions(s), ...(text !== '' && !enumOptions(s).some((o) => o.value === text) ? [{ value: text, label: text }] : [])].map((o) => (
                         <option key={o.value} value={o.value}>
@@ -520,10 +528,11 @@ export function RowsWidget({ id, value, onChange, schema, disabled, readonly, ra
                       ))}
                     </NativeSelect>
                   ) : type === 'boolean' ? (
-                    <Switch id={cid} checked={raw === true} disabled={off} onCheckedChange={(v) => set(i, name, v)} />
+                    <Switch id={cid} aria-describedby={ariaDescribedByIds(id)} checked={raw === true} disabled={off} onCheckedChange={(v) => set(i, name, v)} />
                   ) : (
                     <Input
                       id={cid}
+                      aria-describedby={ariaDescribedByIds(id)}
                       value={text}
                       disabled={disabled}
                       readOnly={readonly}

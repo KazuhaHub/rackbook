@@ -1626,7 +1626,7 @@ piece; its fix is not in a release yet.
 
 **Built.**
 
-- **The page** (`web/src/pages/SignInSecurity.tsx`, `/admin/signin` and `/admin/signin/sso`, in the admin menu), in zh-CN, zh-TW and en-US, laid out for
+- **The page** (`web/src/pages/SignInSecurity.tsx`, `/admin/signin` and `/admin/signin/sso`, under Settings in the sidebar), in zh-CN, zh-TW and en-US, laid out for
   375 px, with a demo of every state in the mock (`MOCK_SIGNIN=<flags>`, listed in `web/dev/mockSignIn.ts`). Security tab: login mode and `sso_only`,
   local accounts, the CAPTCHA (with the image warning of 8.5 whenever the image provider is chosen, and the outage banner), the throttle (with the
   NAT note), the lock (with a warning for each scope), the NIST cap and the 2FA limits. SSO tab: the fields of 9.4, the client secret, the risk text,
@@ -1751,7 +1751,8 @@ piece; its fix is not in a release yet.
 - **Re-authentication.** `403 reauth_required` carries the page to go to: a local account to `/auth/local/reauth` (piece 4), and now a person who signed in through
   single sign-on to `/auth/oidc/start?return=…`, because design 6 counts "the last SSO sign-in within `auth.local.reauth_window`". `login.Service.RecentAuth` says it for
   both, from the session's `aat` or `oidc` time; `auth.RequireRecentAuth` is the gate (see the deviations for its one exception). The console follows the `reauth` path
-  for both.
+  for both (on its admin pages in a new tab, next to the button pressed). Saving roles and the sign-in settings and changing an account in
+  Users are gated by `auth.RequireFreshSignIn` (`403 fresh_signin_required`) instead.
 - **New change events** (the writer recognises only the names it lists): `factor_renamed` and `account_notices_seen`. The table of section 10 also has `sessions_ended`
   with `reason: admin`. All carry `change:<id>`, the identity of the person (or administrator) and, for an administrator, the `target`.
 - **Words.** Every refusal is a stable code (`internal/accountview/codes.go`); the console words it in zh-CN, zh-TW and en-US (`web/src/i18n/accounts/`) and never shows

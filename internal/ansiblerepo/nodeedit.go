@@ -36,7 +36,7 @@ type MembershipChange struct {
 func parseDoc(b []byte) (*yaml.Node, *yaml.Node, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("not valid YAML%s", yamlLine(err))
 	}
 	if doc.Kind == 0 {
 		return &doc, nil, nil

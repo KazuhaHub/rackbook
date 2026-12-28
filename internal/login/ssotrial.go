@@ -290,7 +290,7 @@ func (s *Service) trialCallback(w http.ResponseWriter, r *http.Request, entry *p
 	}
 	assertion, err := prov.Complete(r.Context(), state, code, entry.state)
 	if err != nil {
-		s.log.Warn("test sign-in: ID token or code exchange rejected", "reason", completeReason(err))
+		s.log.Warn("test sign-in: ID token or code exchange rejected", "reason", completeReason(err), "detail", completeDetail(err))
 		s.tests.fail(id, "idp_error")
 		http.Redirect(w, r, to, http.StatusSeeOther)
 		return

@@ -2,7 +2,8 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { dataProvider } from './dataProvider'
 import { ApiError } from '@/lib/api'
-import type { CheckResult, Collection, Meta } from '@/lib/types'
+import { issuesOf } from '@/lib/issues'
+import type { CheckError, CheckResult, Collection, Meta, Watch } from '@/lib/types'
 
 type MetaCtx = {
   meta: Meta
@@ -52,12 +53,27 @@ export function useCollection(name: string | undefined): Collection | undefined 
   return useMeta().byName.get(name ?? '')
 }
 
-export function useCheck() {
+export function useCheck(watch?: Watch) {
   return useQuery({
     queryKey: ['rb', 'check'],
     queryFn: async () => (await dataProvider.custom!({ url: '/check', method: 'get' })).data as CheckResult,
     staleTime: 30_000,
+    ...watch,
   })
+}
+
+const NO_ISSUES: CheckError[] = []
+
+/**
+ * The validation problems of one record (none without an id). While the check is being asked again it gives
+ * none and settled is false, so that a problem fixed by a save does not show again for a moment.
+ */
+export function useRecordIssues(collection: string, id: string | undefined) {
+  const { data, isFetching } = useCheck()
+  return useMemo(() => {
+    const settled = !!data && !isFetching
+    return { settled, issues: settled && id !== undefined ? issuesOf(data.errors, collection, id) : NO_ISSUES }
+  }, [data, isFetching, collection, id])
 }
 
 export function useAfterWrite() {

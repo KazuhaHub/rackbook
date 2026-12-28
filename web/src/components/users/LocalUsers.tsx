@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ActionError } from '@/components/ActionError'
 import { EmptyState } from '@/components/common'
 import { roleLabel } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
@@ -43,6 +44,12 @@ function roleErrorText(code: string): string {
   return t.accounts.errors[code] ?? (t.auth.rolesEditor.refusals[code] as string | undefined) ?? t.accounts.users.invite_dialog.roleFailed
 }
 
+/** Assigning a role can also be refused with a code of the roles editor. */
+function assignError(e: unknown): string {
+  const roles = t.auth.rolesEditor.refusals
+  return e instanceof ApiError && !t.accounts.errors[e.code] && roles[e.code] ? (roles[e.code] as string) : accountError(e)
+}
+
 type Confirm = { user: Row; action: 'disable' | 'enable' | 'remove' | 'end-sessions' | 'unlock' }
 
 /** Users → Local accounts (docs/design-local-accounts.md, 5 and 12): the accounts, and what an administrator does to them. */
@@ -56,7 +63,7 @@ export function LocalUsers() {
   const [confirm, setConfirm] = useState<Confirm | null>(null)
   const [link, setLink] = useState<Link | null>(null)
   const [busyUser, setBusyUser] = useState('')
-  const [error, setError] = useState('')
+  const [failed, setFailed] = useState<{ username: string; action: Action; error: unknown } | null>(null)
 
   const refresh = () => qc.invalidateQueries({ queryKey: accountsKey })
 
@@ -94,7 +101,7 @@ export function LocalUsers() {
 
   const act = async (user: Row, action: Action, body: Record<string, unknown> = {}) => {
     setBusyUser(user.username)
-    setError('')
+    setFailed(null)
     try {
       const r = await accountAction(user.username, action, body)
       await refresh()
@@ -102,7 +109,7 @@ export function LocalUsers() {
     } catch (e) {
       // a refusal that carries the row after the attempt (revocations still pending): show it too
       if (e instanceof ApiError && e.body?.account) void refresh()
-      setError(accountError(e))
+      setFailed({ username: user.username, action, error: e })
       return null
     } finally {
       setBusyUser('')
@@ -113,8 +120,13 @@ export function LocalUsers() {
     if (!confirm) return
     const c = confirm
     const r = await act(c.user, c.action)
+    if (!r) return // the dialog stays and says why
     setConfirm(null)
-    if (r) announce(r, c.action)
+    announce(r, c.action)
+  }
+  const closeConfirm = () => {
+    setConfirm(null)
+    setFailed(null)
   }
 
   const retry = async (user: Row) => {
@@ -152,11 +164,6 @@ export function LocalUsers() {
             <AlertDescription>{U.evidence(v.evidence.length)}</AlertDescription>
           </Alert>
         )}
-        {error && (
-          <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {error}
-          </p>
-        )}
       </div>
 
       {v.accounts.length === 0 ? (
@@ -172,6 +179,7 @@ export function LocalUsers() {
               auditUp={v.auditUp}
               onAction={(action) => (action === 'reset' ? setResetting(a) : action === 'assign' ? setAssigning(a) : setConfirm({ user: a, action }))}
               onRetry={() => void retry(a)}
+              retryError={failed?.username === a.username && failed.action === 'revocations' ? failed.error : null}
             />
           ))}
         </ul>
@@ -209,9 +217,12 @@ export function LocalUsers() {
       />
       <LinkDialog link={link} onClose={() => setLink(null)} />
 
-      <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && !busyUser && setConfirm(null)}>
+      <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && !busyUser && closeConfirm()}>
         <AlertDialogContent>
           {confirm && <ConfirmBody c={confirm} />}
+          {confirm && failed?.username === confirm.user.username && failed.action === confirm.action && (
+            <ActionError error={failed.error} again={U.actions[confirm.action === 'end-sessions' ? 'endSessions' : confirm.action]} text={accountError} />
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busyUser !== ''}>{U.confirm.cancel}</AlertDialogCancel>
             <Button variant={confirm?.action === 'remove' || confirm?.action === 'disable' ? 'destructive' : 'default'} onClick={() => void runConfirmed()} disabled={busyUser !== ''} aria-busy={busyUser !== ''}>
@@ -250,7 +261,7 @@ function stateVariant(s: string): 'default' | 'secondary' | 'destructive' | 'out
   return 'secondary'
 }
 
-function AccountItem({ a, v, busy, auditUp, onAction, onRetry }: { a: Row; v: AccountsView; busy: boolean; auditUp: boolean; onAction: (a: MenuAction) => void; onRetry: () => void }) {
+function AccountItem({ a, v, busy, auditUp, onAction, onRetry, retryError }: { a: Row; v: AccountsView; busy: boolean; auditUp: boolean; onAction: (a: MenuAction) => void; onRetry: () => void; retryError: unknown }) {
   const U = t.accounts.users
   const live = a.state === 'active' || a.state === 'restricted' || a.state === 'passkey_only'
   const pend = a.revocations.tokens.length + a.revocations.grants.length > 0 || !!a.revocations.all
@@ -345,6 +356,11 @@ function AccountItem({ a, v, busy, auditUp, onAction, onRetry }: { a: Row; v: Ac
               <RefreshCw /> {busy ? U.revocations.retrying : U.revocations.retry}
             </Button>
           )}
+          {retryError != null && (
+            <div className="w-full">
+              <ActionError error={retryError} again={U.revocations.retry} text={accountError} />
+            </div>
+          )}
         </div>
       )}
     </li>
@@ -357,13 +373,13 @@ function InviteDialog({ open, v, onClose, onDone }: { open: boolean; v: Accounts
   const [name, setName] = useState('')
   const [role, setRole] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
   const valid = /^[a-z][a-z0-9._-]{0,31}$/.test(username)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!valid || busy) return
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       const r = await inviteAccount(username, name.trim(), role)
       setUsername('')
@@ -371,13 +387,17 @@ function InviteDialog({ open, v, onClose, onDone }: { open: boolean; v: Accounts
       setRole('')
       onDone(r)
     } catch (err) {
-      setError(accountError(err))
+      setError(err)
     } finally {
       setBusy(false)
     }
   }
+  const close = () => {
+    setError(null)
+    onClose()
+  }
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && !busy && onClose()}>
+    <Dialog open={open} onOpenChange={(o) => !o && !busy && close()}>
       <DialogContent>
         <form onSubmit={submit} className="space-y-4" noValidate>
           <DialogHeader>
@@ -406,13 +426,9 @@ function InviteDialog({ open, v, onClose, onDone }: { open: boolean; v: Accounts
             <p className="text-xs text-muted-foreground">{v.canAssignRole ? D.roleHint : D.roleUnavailable}</p>
           </div>
           <p className="text-xs text-muted-foreground">{D.lifetime(Math.round(v.inviteTtl / 3600))}</p>
-          {error && (
-            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {error}
-            </p>
-          )}
+          <ActionError error={error} again={D.submit} text={accountError} />
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+            <Button type="button" variant="outline" onClick={close} disabled={busy}>
               {D.cancel}
             </Button>
             <Button type="submit" disabled={!valid || busy} aria-busy={busy}>
@@ -429,23 +445,27 @@ function ResetDialog({ user, onClose, onDone }: { user: Row | null; onClose: () 
   const D = t.accounts.users.reset
   const [scope, setScope] = useState<'password' | 'second_factor' | 'all'>('password')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
   const invited = user?.state === 'invited'
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!user || busy) return
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       onDone(await accountAction(user.username, 'reset', { scope: invited ? 'all' : scope }))
     } catch (err) {
-      setError(accountError(err))
+      setError(err)
     } finally {
       setBusy(false)
     }
   }
+  const close = () => {
+    setError(null)
+    onClose()
+  }
   return (
-    <Dialog open={user !== null} onOpenChange={(o) => !o && !busy && onClose()}>
+    <Dialog open={user !== null} onOpenChange={(o) => !o && !busy && close()}>
       <DialogContent>
         {user && (
           <form onSubmit={submit} className="space-y-4" noValidate>
@@ -472,13 +492,9 @@ function ResetDialog({ user, onClose, onDone }: { user: Row | null; onClose: () 
                 <AlertDescription>{D.allWarning}</AlertDescription>
               </Alert>
             )}
-            {error && (
-              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {error}
-              </p>
-            )}
+            <ActionError error={error} again={scope === 'all' || invited ? D.submitAll : D.submit} text={accountError} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+              <Button type="button" variant="outline" onClick={close} disabled={busy}>
                 {D.cancel}
               </Button>
               <Button type="submit" variant={scope === 'all' || invited ? 'destructive' : 'default'} disabled={busy} aria-busy={busy}>
@@ -496,23 +512,27 @@ function AssignDialog({ user, onClose, onDone }: { user: Row | null; onClose: ()
   const U = t.accounts.users
   const [role, setRole] = useState('viewer')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!user || busy) return
     setBusy(true)
-    setError('')
+    setError(null)
     try {
       await accountAction(user.username, 'role', { role })
       onDone()
     } catch (err) {
-      setError(err instanceof ApiError && !t.accounts.errors[err.code] && t.auth.rolesEditor.refusals[err.code] ? (t.auth.rolesEditor.refusals[err.code] as string) : accountError(err))
+      setError(err)
     } finally {
       setBusy(false)
     }
   }
+  const close = () => {
+    setError(null)
+    onClose()
+  }
   return (
-    <Dialog open={user !== null} onOpenChange={(o) => !o && !busy && onClose()}>
+    <Dialog open={user !== null} onOpenChange={(o) => !o && !busy && close()}>
       <DialogContent>
         {user && (
           <form onSubmit={submit} className="space-y-4" noValidate>
@@ -530,13 +550,9 @@ function AssignDialog({ user, onClose, onDone }: { user: Row | null; onClose: ()
                 ))}
               </NativeSelect>
             </div>
-            {error && (
-              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {error}
-              </p>
-            )}
+            <ActionError error={error} again={U.assign} text={assignError} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+              <Button type="button" variant="outline" onClick={close} disabled={busy}>
                 {U.invite_dialog.cancel}
               </Button>
               <Button type="submit" disabled={busy} aria-busy={busy}>

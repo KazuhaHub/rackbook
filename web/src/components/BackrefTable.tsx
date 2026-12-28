@@ -13,6 +13,7 @@ import { filterRows, PAGE_SIZES, paginate } from '@/lib/tableView'
 import type { Backref, Collection, LedgerRecord } from '@/lib/types'
 import { useRefLookups } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
+import { RETURN_PARAM } from '@/lib/recordUrl'
 import { RecordCell } from './RecordCell'
 
 /** The backref columns of a collection: the ref rule's backref_columns, else the list columns, without the referencing field. */
@@ -34,6 +35,7 @@ export function BackrefTable({
   parent,
   editable,
   generic,
+  returnTo,
   onChanged,
 }: {
   col: Collection
@@ -42,6 +44,8 @@ export function BackrefTable({
   parent: LedgerRecord
   editable: boolean
   generic: boolean
+  /** where the new-record form of "add" goes back to */
+  returnTo: string
   onChanged: () => void
 }) {
   const lookups = useRefLookups(col)
@@ -61,6 +65,7 @@ export function BackrefTable({
     const v = parent.data[ref.toField]
     if (v !== undefined) prefill.set(ref.field, str(v))
   }
+  prefill.set(RETURN_PARAM, returnTo)
 
   const { view: shownRecord } = edit
   const matching = useMemo(
@@ -103,7 +108,7 @@ export function BackrefTable({
           </NativeSelect>
         </label>
         {editable && !generic && (
-          <Button size="sm" variant="outline" className="ml-auto" render={<Link to={`/c/${encodeURIComponent(col.name)}/-/new${prefill.size ? `?${prefill}` : ''}`} />}>
+          <Button size="sm" variant="outline" className="ml-auto" render={<Link to={`/c/${encodeURIComponent(col.name)}/-/new?${prefill}`} />}>
             <Plus /> {t.show.addRelated}
           </Button>
         )}

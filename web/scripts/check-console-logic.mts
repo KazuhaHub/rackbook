@@ -1,4 +1,6 @@
-import { freshNeed, freshWindow, freshUrl, renewsInPlace, safeReturnPath } from '../src/lib/freshSignInLogic.ts'
+import { freshNeed, freshWindow, freshUrl, renewNeed, renewsInPlace, safeReturnPath, showsOwnRenewal } from '../src/lib/freshSignInLogic.ts'
+import { FOLDS, changedKeys, isSSOKey, mustOpen } from '../src/lib/signinDraft.ts'
+import type { SignInSettings } from '../src/lib/signinApi.ts'
 import { displayId, idParts } from '../src/lib/recordId.ts'
 import { isGeneric, parseTabHash, pickTab, splitGeneric, tabHash, type GenericRule } from '../src/lib/backrefs.ts'
 import { filterRows, paginate, parsePageSize } from '../src/lib/tableView.ts'
@@ -16,8 +18,13 @@ import {
   PORT_PATTERN,
 } from '../src/lib/fieldKind.ts'
 import { customFormats } from '../src/lib/formats.ts'
-import { getAtPath, isLongValue, pointerSegments, restoreStep, setAtPath, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
+import { holdConfirmed } from '../src/lib/secretHold.ts'
+import { getAtPath, isLongValue, pointerSegments, restoreStep, sameData, setAtPath, toPointer, shortHash, shortValue, unresolvedHidden, valueText } from '../src/lib/versionValue.ts'
 import { isSecretName } from '../src/lib/secretName.ts'
+import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusView } from '../src/lib/applyState.ts'
+import { MANY_HOSTS, askedChoice, takeAsked, takeFirst, bulkTargets, choose, filterHosts, groupCounts, keepHosts, manyHosts, matchesHost, setTicked, shownHosts, tally, unfiltered } from '../src/lib/hostFilter.ts'
+import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, keyKind, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
+import { createInfraMock } from '../dev/mockInfra.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
   backrefTitle,
@@ -41,12 +48,17 @@ import {
   refBackrefTitle,
 } from '../src/lib/labels.ts'
 import { displayText } from '../src/lib/display.ts'
-import { issueText } from '../src/lib/issues.ts'
+import { SHOWN_ISSUES, canOpen, formIssues, ofSibling, issuePlace, issueTarget, issueText, issuesOf, problemHref, toErrorSchema, type Issue } from '../src/lib/issues.ts'
+import Form from '@rjsf/core'
+import validator from '@rjsf/validator-ajv8'
+import type { ErrorSchema } from '@rjsf/utils'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { eventSentence } from '../src/lib/eventSentence.ts'
 import { activateLocale } from '../src/i18n/index.ts'
 import { countryName, flagEmoji, subdivisionCountry } from '../src/lib/countryDisplay.ts'
 import { COUNTRY_CODES } from '../src/lib/countries.ts'
-import { ADD_KINDS, addEntry, buildEntry, draftChanges, entryKey, hasEntry, kindOf, moveEntry, removeEntry, rolesBody, sameDraft, type Draft } from '../src/lib/rolesDraft.ts'
+import { ADD_KINDS, addEntry, buildEntry, draftChanges, entryKey, hasEntry, kindOf, moveEntry, removeEntry, rolesBody, sameDraft, canName, filterPeople, ownEntry, roleOutcome, widerEntry, withPersonRole, type Draft } from '../src/lib/rolesDraft.ts'
 import {
   SSEParser,
   appendOutput,
@@ -64,6 +76,11 @@ import {
   stillFresh,
   unitError,
 } from '../src/lib/infraConsoleLogic.ts'
+import { HOST_TABS, INFRA_ENTRY, NAV_PAGES, SETTINGS_FOLD, allowedPages, groupFoldKey, hostTabAllowed, hostTabOf, hostTabPath, pageKey, parseFolded } from '../src/lib/navPages.ts'
+import { createConsoleRun, type RunAction } from '../src/lib/consoleRun.ts'
+import { keepAsking, refreshProblem, refusalHolds, refusedSignInStands, revealOffered, runNews, withoutSpec } from '../src/lib/hostPage.ts'
+import { searchHosts, searchPages } from '../src/lib/search.ts'
+import { MAX_AGE_MS, attention, currentHosts, sourceOf, type Sources } from '../src/lib/attention.ts'
 
 let failed = 0
 function eq(name: string, got: unknown, want: unknown) {
@@ -715,6 +732,594 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('fresh return of another site', safeReturnPath('//evil.example'), '/')
   eq('fresh return of the auth pages', safeReturnPath('/auth/login'), '/')
   eq('fresh return of a page', safeReturnPath('/infra/hosts/a'), '/infra/hosts/a')
+}
+
+// where a saved infra change stands on a host
+{
+  const savedAt = Date.parse('2026-01-01T12:00:00Z')
+  const commit = 'b'.repeat(40)
+  const old = 'a'.repeat(40)
+  const save: SaveMark = { commit, savedAt, headBefore: old, receivedBefore: '2026-01-01T11:59:00Z' }
+  const ok: StatusView = { hub: 'ok', head: commit }
+  const host = (appliedCommit: string | undefined, result: string, receivedAt: string, behind: boolean): HostSnapshot => ({ behind, report: { appliedCommit, result, receivedAt } })
+  const later = '2026-01-01T12:01:00Z'
+  const earlier = '2026-01-01T11:59:00Z'
+  eq('apply: the saved commit', applyState(save, ok, host(commit, 'ok', later, false)), 'applied')
+  eq('apply: a short saved commit', applyState(save, ok, host(commit.slice(0, 7), 'ok', later, false)), 'applied')
+  eq('apply: still behind', applyState(save, ok, host(old, 'ok', later, true)), 'waiting')
+  eq('apply: not behind a head that is still old', applyState(save, { hub: 'ok', head: old }, host(old, 'ok', later, false)), 'waiting')
+  eq('apply: not behind, head past the save, report after it', applyState(save, { hub: 'ok', head: 'c'.repeat(40) }, host('c'.repeat(40), 'ok', later, false)), 'applied')
+  eq('apply: not behind, but the report is from before', applyState(save, ok, host(old, 'ok', earlier, false)), 'waiting')
+  eq('apply: not behind after a failed sync', applyState(save, { ...ok, repoError: 'x' }, host(old, 'ok', later, false)), 'waiting')
+  eq('apply: head unknown before the save', applyState({ commit, savedAt }, { hub: 'ok', head: 'c'.repeat(40) }, host(old, 'ok', later, false)), 'waiting')
+  for (const bad of ['failed', 'rejected', 'unreachable']) {
+    eq(`apply: ${bad} after the save`, applyState(save, ok, host(old, bad, later, true)), 'failed')
+    eq(`apply: an old ${bad}`, applyState(save, ok, host(old, bad, earlier, true)), 'waiting')
+  }
+  eq('apply: failed for the saved commit', applyState(save, ok, host(commit, 'failed', earlier, false)), 'failed')
+  eq('apply: the report seen before the save, with a slow browser clock', applyState({ ...save, savedAt: savedAt - 3600_000 }, ok, host(old, 'failed', earlier, true)), 'waiting')
+  eq('apply: no report', applyState(save, ok, { behind: false }), 'no_report')
+  eq('apply: host not listed', applyState(save, ok, undefined), 'no_report')
+  eq('apply: hub stale', applyState(save, { hub: 'stale' }, host(commit, 'ok', later, false)), 'unavailable')
+  eq('apply: status failed to load', applyState(save, 'error', undefined), 'unavailable')
+  eq('apply: status loading', applyState(save, 'loading', undefined), 'waiting')
+}
+
+// where a host stands without a save to go by (the SSH keys page)
+{
+  const now: StatusView = { hub: 'ok', head: 'abcdef0123' }
+  const on = (result: string, behind: boolean, appliedCommit = 'abcdef0123'): HostSnapshot => ({ behind, report: { result, appliedCommit } })
+  const at = (host: HostSnapshot | undefined, status: StatusView = now, list = { head: 'abcdef0123', managed: true }) => hostState(status, host, list)
+  eq('host on main', at(on('ok', false)), 'applied')
+  eq('host unchanged on main', at(on('unchanged', false)), 'applied')
+  eq('host behind', at(on('ok', true)), 'waiting')
+  eq('host behind after a failure', at(on('failed', true, '1111111')), 'last_failed')
+  eq('host behind and unreachable', at(on('unreachable', true, '1111111')), 'waiting')
+  eq('host failed on main', at(on('failed', false)), 'failed')
+  eq('host on main, hub not reached', at(on('unreachable', false)), 'applied')
+  eq('host on main, bundle rejected', at(on('rejected', false)), 'applied')
+  eq('applied commit unknown', at({ ...on('ok', true), commitUnknown: true }), null)
+  eq('host that only verifies', at(on('verified', true, '')), null)
+  eq('nothing applied yet, not behind', at(on('ok', false, '')), 'waiting')
+  eq('host without a report', at({ behind: false }), null)
+  eq('unknown host', at(undefined), null)
+  eq('host not managed', at(on('ok', false), now, { head: 'abcdef0123', managed: false }), null)
+  eq('list of an older commit', at(on('ok', false), { ...now, head: '2222222' }), null)
+  // with the save still the head, the answer is the saved notice's
+  {
+    const mark: SaveMark = { commit: 'abcdef0123', savedAt: 1000, receivedBefore: new Date(500).toISOString() }
+    const after = (result: string, ms: number): HostSnapshot => ({ behind: true, report: { appliedCommit: '1111111', result, receivedAt: new Date(ms).toISOString() } })
+    const list = { head: 'abcdef0123', managed: true }
+    eq('failed before the save', hostState(now, after('failed', 500), list, mark), 'waiting')
+    eq('failed after the save', hostState(now, after('failed', 2000), list, mark), 'failed')
+    eq('failed after the save, not managed', hostState(now, after('failed', 2000), { ...list, managed: false }, mark), null)
+    eq('a newer head than the save', hostState({ ...now, head: '2222222' }, after('failed', 2000), { ...list, head: '2222222' }, mark), 'last_failed')
+  }
+  eq('list head unknown', hostState(now, on('ok', false), { managed: true }), null)
+  eq('stale hub', at(on('ok', false), { ...now, hub: 'stale' }), null)
+  eq('failed sync', at(on('ok', false), { ...now, repoError: 'x' }), null)
+  eq('no head', at(on('ok', false), { hub: 'ok' }), null)
+
+  eq('key kinds', ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com', 'ssh-rsa'].map(keyKind), ['ed25519', 'ecdsa', 'sk', 'sk', null])
+}
+
+// the drafts kept over a renewal of the sign-in
+{
+  const now = 1_000_000_000
+  const raw = encodeDraft('me', '/infra/groups', 'base1', { changes: [] }, now)
+  eq('draft back', decodeDraft(raw, 'me', '/infra/groups', now + 1000), { base: 'base1', data: { changes: [] } })
+  eq('draft of another user', decodeDraft(raw, 'you', '/infra/groups', now), null)
+  eq('draft of another page', decodeDraft(raw, 'me', '/infra/ssh-keys', now), null)
+  eq('draft too old', decodeDraft(raw, 'me', '/infra/groups', now + DRAFT_TTL_MS + 1), null)
+  eq('draft from the future', decodeDraft(raw, 'me', '/infra/groups', now - 1), null)
+  eq('draft not JSON', decodeDraft('{', 'me', '/infra/groups', now), null)
+  eq('draft not an object', decodeDraft('[1]', 'me', '/infra/groups', now), null)
+  eq('draft base not text', decodeDraft(JSON.stringify({ user: 'me', path: '/p', at: now, base: 1 }), 'me', '/p', now), null)
+
+  const changes = [{ host: 'a', group: 'g', member: true }]
+  eq('groups draft', parseGroups({ base: 'b', data: { changes } }, ['g'], ['a']), changes)
+  eq('groups draft, group gone', parseGroups({ base: 'b', data: { changes } }, ['h'], ['a']), null)
+  eq('groups draft, host gone', parseGroups({ base: 'b', data: { changes } }, ['g'], []), null)
+  eq('groups draft, wrong type', parseGroups({ base: 'b', data: { changes: [{ host: 'a', group: 'g', member: 'yes' }] } }, ['g'], ['a']), null)
+
+  const list: SSHList = { base: 'b', rows: [{ name: 'k', key: 'ssh-ed25519 AAAA', type: 'ssh-ed25519', fingerprint: 'SHA256:x', fresh: true, removed: false }], hosts: ['a'], was: [] }
+  eq('ssh changes', sshChanges(list), 2)
+  const add = { ...emptyAdd, line: 'ssh-ed25519 AA', name: 'n' }
+  const kept = keepSSH(list, add)
+  eq('ssh draft', parseSSH({ base: 'b', data: kept.data }, ['a']), { list, add })
+  eq('ssh draft, host gone', parseSSH({ base: 'b', data: kept.data }, []), null)
+  eq('ssh draft, bad row', parseSSH({ base: 'b', data: { add: emptyAdd, list: { rows: [{ name: 1 }], hosts: [], was: [] } } }, []), null)
+  const priv = keepSSH(null, { ...emptyAdd, line: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc' })
+  eq('ssh draft never keeps a private key', [priv.lost, JSON.stringify(priv.data).includes('PRIVATE')], [true, false])
+
+  eq('text with a secret key', textLooksSecret('a: 1\nwifi_password: hunter2\n'), true)
+  eq('text with a flow secret', textLooksSecret('x: {token: abc}'), true)
+  eq('text with a spaced key', textLooksSecret('api key: abc'), true)
+  eq('text with a quoted key', textLooksSecret('"private key": abc'), true)
+  eq('text with a commented secret', textLooksSecret('# password: old'), true)
+  for (const v of ['note: ghp_' + 'a'.repeat(36), 'db: postgres://u:hunter2@h/db', 'aws_access_key_id: AKIA' + 'A'.repeat(16), 'password_hash: x', 'token_file: x', 'credentials: x', 'k: sk-ant-' + 'a'.repeat(30)]) eq('text with a secret: ' + v.slice(0, 20), textLooksSecret(v), true)
+  eq('a refused secret counts', findsSecret([{ code: 'secret.found', severity: 'error' }]), true)
+  eq('a confirmation counts', findsSecret([{ code: 'secret.found', severity: 'confirm' }]), true)
+  eq('a secret the repository already had does not', findsSecret([{ code: 'secret.found', severity: 'warning' }]), false)
+  eq('options alone are not a pending key', addPending({ ...emptyAdd, options: ['verify-required'] }), false)
+  eq('an API key in the key box is not kept', keepSSH(null, { ...emptyAdd, line: 'sk-ant-' + 'a'.repeat(30) }).lost, true)
+  eq('plain text', textLooksSecret('tailscale_ip: 100.64.0.1\nfeatures: {}\n'), false)
+
+  const specs: FeatureShape[] = [{ name: 'f', settings: [{ name: 'url' }, { name: 'key', secret: true }, { name: 'admin_password' }] }]
+  const feature = { target: 'feature' as const, name: 'f', base: 'b', enabled: true, vals: { url: 'u', key: 's3cret', admin_password: 'p' } }
+  const k = keepHost(feature, specs, false)
+  eq('host draft leaves secrets out', [k.lost, JSON.stringify(k.data).includes('s3cret'), JSON.stringify(k.data).includes('"p"')], [true, false, false])
+  eq('host feature draft back', parseHost({ base: 'b', data: k.data }, specs, true), { ...feature, vals: { url: 'u' } })
+  eq('host draft with a secret setting put back in', parseHost({ base: 'b', data: feature }, specs, true), null)
+  eq('host draft of a feature gone', parseHost({ base: 'b', data: k.data }, [], true), null)
+  eq('a partly kept draft says so', [partlyLost({ base: 'b', data: k.data }), partlyLost({ base: 'b', data: keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false).data })], [k.lost, false])
+  eq('host draft after a secret-scan confirmation', keepHost(feature, specs, true), { data: null, lost: true })
+  const shape: FeatureShape[] = [{ name: 'f', settings: [{ name: 'name' }, { name: 'hub_token' }, { name: 'key', secret: true }] }]
+  const around = { target: 'feature' as const, name: 'f', base: 'b', enabled: true, vals: { name: 'two', hub_token: '(hidden)' } }
+  eq('host feature draft beside a value the server hides', keepHost(around, shape, false), { data: { target: 'feature', name: 'f', enabled: true, vals: { name: 'two' } }, lost: false })
+  eq('host feature draft with a new value there', keepHost({ ...around, vals: { ...around.vals, hub_token: 'mine' } }, shape, false).lost, true)
+  eq('host feature draft with a typed secret setting', keepHost({ ...around, vals: { ...around.vals, key: '(hidden)' } }, shape, false).lost, true)
+  eq('host vars draft', keepHost({ target: 'vars', base: 'b', text: 'a: 1' }, specs, false), { data: { target: 'vars', text: 'a: 1' }, lost: false })
+  eq('host vars draft with a secret', keepHost({ target: 'vars', base: 'b', text: 'token: x' }, specs, false), { data: null, lost: true })
+  const masked = 'a: 1\napi_token: (hidden-1)\n# (hidden-2)\n  - password: (hidden-3)\n'
+  eq('host vars draft of a masked file', keepHost({ target: 'vars', base: 'b', text: masked }, specs, false).lost, false)
+  eq('host vars draft with a secret beside a placeholder', keepHost({ target: 'vars', base: 'b', text: masked + 'token: x (hidden-1)\n' }, specs, false).lost, true)
+  eq('host vars draft where the file is hidden', parseHost({ base: 'b', data: { target: 'vars', text: 'a: 1' } }, specs, false), null)
+}
+
+// the demo's host_vars editor answers like the server's
+{
+  const mock = createInfraMock('')
+  const save = (host: string, add: string) => {
+    const file = mock.vars(host)!
+    const r = mock.post(['hosts', host, 'vars'], { base: file.base, content: file.content + add, preview: true })
+    return [r?.status, (r?.body as { error?: string; blocked?: boolean }).error ?? (r?.body as { blocked?: boolean }).blocked]
+  }
+  for (const add of ['z: 1\n', 'use_token: true\n', 'tokens: []\n', 'api_key: ""\n', 'use_token: False # why\n']) eq(`mock: ${add.trim()} beside a hidden value`, save('beta-host', add), [200, false])
+  eq('mock: a new secret beside a hidden value', save('beta-host', 'api_token: abc\n'), [422, 'edit_failed'])
+  eq('mock: a value that only starts like a plain one', save('beta-host', 'api_token: trueish\n'), [422, 'edit_failed'])
+  eq('mock: a placeholder in a file with nothing hidden', save('alpha-host', 'x: (hidden-1)\n'), [422, 'edit_failed'])
+  eq('mock: a secret in a file with nothing hidden asks', save('alpha-host', 'api_token: abc\n'), [200, true])
+}
+
+{
+  const hosts = [
+    { name: 'edge-01', groups: ['managed', 'edge'] },
+    { name: 'db-03', groups: ['managed', 'db'] },
+    { name: 'gamma-host', groups: [] },
+  ]
+  const names = (l: { name: string }[]) => l.map((h) => h.name)
+  eq('toolbar only for a long list', [manyHosts(4), manyHosts(MANY_HOSTS), manyHosts(MANY_HOSTS + 1)], [false, false, true])
+  eq('search by host name, any case', names(filterHosts(hosts, ' EDGE-0 ', [])), ['edge-01'])
+  eq('search by group name', names(filterHosts(hosts, 'managed', [])), ['edge-01', 'db-03'])
+  eq('every word must match', [matchesHost(hosts[1], 'db 03', []), matchesHost(hosts[1], 'db edge', [])], [true, false])
+  eq('any chosen group, in the order given', names(filterHosts(hosts, '', ['db', 'edge'])), ['edge-01', 'db-03'])
+  eq('search, group and status together', names(filterHosts(hosts, '0', ['managed'], (h) => h === 'db-03')), ['db-03'])
+  eq('a kept host stays in its place', names(filterHosts(hosts, '', [], (h) => h === 'gamma-host', new Set(['edge-01']))), ['edge-01', 'gamma-host'])
+  eq('group counts', groupCounts(hosts, []), [['db', 1], ['edge', 1], ['managed', 2]])
+  eq('a chosen group without hosts stays', groupCounts(hosts, ['old']).at(-1), ['old', 0])
+
+  const many = Array.from({ length: MANY_HOSTS + 1 }, (_, i) => ({ name: `h-${i}`, groups: [i < 2 ? 'db' : 'edge'] }))
+  const db = choose(unfiltered, { groups: ['db'] })
+  const short = shownHosts(many.slice(0, MANY_HOSTS), db, () => false)
+  eq('a short list is not filtered', [short.toolbar, short.active, short.shown.length], [false, false, MANY_HOSTS])
+  const all = shownHosts(many, unfiltered)
+  eq('nothing chosen', [all.toolbar, all.active, all.shown.length], [true, false, many.length])
+  eq('a chosen group narrows a long list', names(shownHosts(many, db).shown), ['h-0', 'h-1'])
+  const kept = keepHosts(db, ['h-5'])
+  eq('a changed host stays shown', names(shownHosts(many, kept).shown), ['h-0', 'h-1', 'h-5'])
+  eq('a new choice lets kept hosts go', names(shownHosts(many, choose(kept, { text: 'h-' })).shown), ['h-0', 'h-1'])
+  eq('a bulk tick takes the shown hosts only', bulkTargets(names(shownHosts(many, db).shown), ['h-1', 'h-7'], true), ['h-0'])
+  eq('a bulk untick takes the shown hosts only', bulkTargets(names(shownHosts(many, db).shown), ['h-1', 'h-7'], false), ['h-1'])
+
+  const ticked = ['a', 'b', 'gone']
+  eq('hosts a bulk tick changes', bulkTargets(['a', 'c', 'd'], ticked, true), ['c', 'd'])
+  eq('hosts a bulk untick changes', bulkTargets(['a', 'c', 'd'], ticked, false), ['a'])
+  eq('bulk tick', setTicked(ticked, ['a', 'c'], true), ['a', 'b', 'gone', 'c'])
+  eq('bulk untick leaves the hosts not named', setTicked(ticked, ['a', 'c'], false), ['b', 'gone'])
+  eq('states counted in order, none left out', tally(['failed', 'applied', 'applied'], ['applied', 'waiting', 'failed']), [['applied', 2], ['failed', 1]])
+}
+
+// the page list of the sidebar and the search
+{
+  type Meta = Parameters<typeof allowedPages>[0]
+  const meta = (user: object | null, more: object = {}) => ({ collections: [], user, ...more }) as unknown as Meta
+  const ids = (m: Meta) => allowedPages(m).map((p) => p.id)
+  const daily = ['dashboard', 'activity']
+  const infra = ['hosts', 'sshKeys', 'certs', 'iplists', 'commits']
+  const settings = ['users', 'signin', 'tokens', 'types', 'modules']
+  eq('pages of a viewer', ids(meta({})), daily)
+  eq('pages without sign-in', ids(meta(null)), daily)
+  eq('expiring needs an expiry field', ids(meta({}, { collections: [{ expiryField: 'expires' }] })), [...daily, 'expiring'])
+  eq('pages of an administrator', ids(meta({ canAdmin: true })), [...daily, ...settings])
+  eq('authorized clients need the authorization server', ids(meta({ canAdmin: true }, { oauthServer: true })), [...daily, 'users', 'signin', 'tokens', 'grants', 'types', 'modules'])
+  eq('pages of an infra auditor', ids(meta({ canInfra: true })), [...daily, ...infra])
+  eq('groups need infra write', ids(meta({ canInfra: true, canInfraWrite: true })), [...daily, 'hosts', 'groups', ...infra.slice(1)])
+  eq('the infra entry needs canInfra', [INFRA_ENTRY.allowed(meta({ canAdmin: true })), INFRA_ENTRY.allowed(meta({ canInfra: true }))], [false, true])
+
+  const active = (path: string) => NAV_PAGES.filter((p) => p.active(path)).map((p) => p.id)
+  eq('dashboard only at the root', active('/'), ['dashboard'])
+  eq('users owns its sub pages', active('/admin/users/roles'), ['users'])
+  eq('sign-in owns its sub pages', active('/admin/signin/sso'), ['signin'])
+  eq('hosts owns a host page', active('/infra/hosts/a/edit'), ['hosts'])
+  eq('another infra page is not hosts', active('/infra/certs'), ['certs'])
+  eq('the infra entry covers all of /infra', ['/infra', '/infra/certs', '/infra/hosts/a', '/infrared'].map((p) => INFRA_ENTRY.active(p)), [true, true, true, false])
+
+  eq('folds read back', parseFolded(JSON.stringify([SETTINGS_FOLD, groupFoldKey('settings')])), ['settings', 'collections:settings'])
+  eq('no collection group folds Settings', groupFoldKey(SETTINGS_FOLD) === SETTINGS_FOLD, false)
+  eq('junk folds nothing', [null, '', 'x', '{"a":1}', '7'].map(parseFolded), [[], [], [], [], []])
+  eq('junk entries dropped', parseFolded('["a",1,null]'), ['a'])
+
+  // the page of one host
+  const tabPaths = HOST_TABS.map((tab) => hostTabPath('a b', tab))
+  eq('the tab addresses', tabPaths, ['/infra/hosts/a%20b', '/infra/hosts/a%20b/edit', '/infra/hosts/a%20b/secrets', '/infra/hosts/a%20b/console'])
+  eq('each address opens its tab', tabPaths.map(hostTabOf), [...HOST_TABS])
+  eq('the tabs of one host share the page', new Set(tabPaths.map(pageKey)).size, 1)
+  eq('another host is another page', pageKey('/infra/hosts/a') === pageKey('/infra/hosts/b'), false)
+  eq('sign-in keeps one page', ['/admin/signin', '/admin/signin/sso'].map(pageKey), ['/admin/signin', '/admin/signin'])
+  eq('any other page by its path', ['/infra', '/infra/certs', '/c/a/1'].map(pageKey), ['/infra', '/infra/certs', '/c/a/1'])
+  const shown = (user: object) => HOST_TABS.filter((tab) => hostTabAllowed(meta(user), tab))
+  eq('tabs of an infra admin', shown({ canInfra: true, canInfraWrite: true, canInfraConsole: true }), [...HOST_TABS])
+  eq('tabs of a read-only admin', shown({ canInfra: true }), ['overview', 'config', 'secrets'])
+  eq('tabs of an auditor', shown({ canInfra: true, infraAuditor: true }), ['overview', 'config'])
+  eq('no tabs without infra', shown({ canAdmin: true }), [])
+  eq('reveal for an admin, also without writes', revealOffered(meta({ canInfra: true })), true)
+  eq('no reveal on a read-only server', revealOffered({ ...meta({ canInfra: true }), readOnly: true }), false)
+  eq('no reveal for an auditor', revealOffered(meta({ canInfra: true, infraAuditor: true })), false)
+
+  const gone = { statusCode: 404 }
+  const down = { statusCode: 500 }
+  eq('an unknown host is not asked about again', [keepAsking(undefined, gone), keepAsking(undefined, down), keepAsking({}, gone), keepAsking(undefined, null)], [false, true, true, true])
+  eq('what a failed refresh says', [refreshProblem({}, null), refreshProblem({}, down), refreshProblem({}, gone), refreshProblem(undefined, down)], [null, 'failed', 'gone', null])
+  eq('features without a spec', withoutSpec([{ name: 'a' }, { name: 'old' }], [{ name: 'a' }]), [{ name: 'old' }])
+  const run = (phase: 'done' | 'lost' | 'ended' | 'stopped' | 'error', ok?: boolean) => runNews({ seq: 1, action: 'apt.upgrade', phase, ...(ok === undefined ? {} : { done: { type: 'done' as const, ok } }) })
+  eq('what the end of a run announces', [run('done', true), run('done', false), run('lost'), run('ended'), run('error'), run('stopped')], ['finished', 'failed', 'lost', 'failed', 'failed', null])
+  eq('a refusal holds through the read right after it, not a later one', [refusalHolds(1000, 900), refusalHolds(1000, 1500), refusalHolds(1000, 16000)], [true, true, false])
+  const refused = { at: 1000, signedInAt: 'old' }
+  eq('a refused sign-in stands', [refusedSignInStands(refused, { fresh: true, signedInAt: 'old' }, 2000), refusedSignInStands(refused, { fresh: true, signedInAt: 'new' }, 900), refusedSignInStands(refused, { fresh: false, signedInAt: 'new' }, 2000)], [true, true, true])
+  eq('a later fresh sign-in clears the refusal', [refusedSignInStands(refused, { fresh: true, signedInAt: 'new' }, 2000), refusedSignInStands(null, { fresh: false }, 0)], [false, false])
+}
+
+// header search
+{
+  const pages = [
+    { title: '令牌', section: '设置', path: '/admin/tokens' },
+    { title: 'SSH 密钥', section: '基础设施', path: '/infra/ssh-keys' },
+    { title: '主机', section: '基础设施', path: '/infra' },
+  ]
+  const titles = (q: string) => searchPages(pages, q).map((p) => p.title)
+  eq('a page by its path', [titles('TOKEN'), titles('ssh')], [['令牌'], ['SSH 密钥']])
+  eq('a page by its section', titles('基础设施'), ['SSH 密钥', '主机'])
+  eq('every word must match a page', [titles('infra key'), titles('infra token')], [['SSH 密钥'], []])
+  eq('every page for an empty search', titles(' ').length, 3)
+
+  const hosts = [
+    { name: 'alpha', groups: ['web'] },
+    { name: 'web-01', groups: ['edge'] },
+    { name: 'beta', groups: ['web'] },
+    { name: 'web-02', groups: [] },
+  ]
+  const found = (q: string) => searchHosts(hosts, q).map((h) => h.name)
+  eq('name matches rank above group matches', found('WEB'), ['web-01', 'web-02', 'alpha', 'beta'])
+  eq('every word must match a host', found('web edge'), ['web-01'])
+  eq('no hosts for an empty search', found(''), [])
+
+  eq('filter from the address', askedChoice('?q=web%2001&status=failed'), { text: 'web 01', groups: [], status: 'failed' })
+  eq('the statuses an address may ask for', ['behind', 'noReport', 'ticked', 'nope'].map((s) => askedChoice(`?status=${s}`).status), ['behind', 'noReport', '', ''])
+  eq('no filter asked', askedChoice(''), { text: '', groups: [], status: '' })
+
+  const failed = takeFirst({ at: 'k1', choice: askedChoice('?status=failed') })
+  eq('the first address is taken', failed.filtering.choice.status, 'failed')
+  eq('the same address is not taken again', takeAsked(failed, { at: 'k1', choice: askedChoice('?status=failed') }) === failed, true)
+  eq('a new address is taken', takeAsked(failed, { at: 'k2', choice: askedChoice('?q=a') }).filtering.choice, { text: 'a', groups: [], status: '' })
+  eq('leaving for a plain address resets', takeAsked(failed, { at: '', choice: askedChoice('') }).filtering.choice, { text: '', groups: [], status: '' })
+  eq('a list without an address keeps its filter', takeAsked(failed) === failed, true)
+}
+
+// the home page's list of what needs attention
+{
+  const hubTime = '2026-01-10T00:00:00Z'
+  const hub = { state: 'ok' as const, time: hubTime, ageSeconds: 5 }
+  const repo = { branch: 'main', syncedAt: hubTime }
+  const report = (result: string, time = '2026-01-09T23:59:00Z') => ({ result, time })
+  const host = (name: string, more: object = {}) => ({ name, groups: ['managed'], managed: true, hasVars: true, features: [], behind: false, report: report('ok'), ...more })
+  const ok = <T,>(data: T) => ({ state: 'ok' as const, data })
+  const calm: Sources = {
+    hosts: ok({ hub, repo, hosts: [host('a'), { ...host('unmanaged'), managed: false, report: undefined }] }),
+    certs: ok({ hub, certs: [{ name: 'c', owner: 'a', failing: false, notAfter: '2026-02-01T00:00:00Z' }] }),
+    check: ok({ ok: true, errors: [] }),
+    expiry: ok({ today: '2026-01-10', days: 30, items: [] }),
+    modules: ok([{ name: 'm', status: 'ok' as const }]),
+  }
+  const view = (s: Sources) => attention(s).items.map((i) => [i.level, i.kind, i.count, i.names.join()])
+  const all = attention(calm)
+  eq('all clear', [all.allClear, all.items, all.checked], [true, [], ['hosts', 'certs', 'check', 'expiry', 'modules']])
+  eq('a source not allowed is not mentioned', attention({ check: calm.check }).checked, ['check'])
+  for (const key of ['hosts', 'certs', 'check', 'expiry', 'modules'] as const) {
+    const loading = attention({ ...calm, [key]: { state: 'loading' } })
+    const broken = attention({ ...calm, [key]: { state: 'error' } })
+    eq(`no all-clear while ${key} loads`, [loading.allClear, loading.pending], [false, [key]])
+    eq(`no all-clear when ${key} fails`, [broken.allClear, broken.failed], [false, [key]])
+  }
+
+  const troubled: Sources = {
+    hosts: ok({
+      hub,
+      repo: { ...repo, error: 'fetch failed' },
+      hosts: [
+        host('new', { report: undefined }),
+        host('lag', { behind: true }),
+        host('quiet', { behind: true, report: report('ok', '2026-01-08T23:00:00Z') }),
+        host('broken', { behind: true, report: report('failed', '2026-01-01T00:00:00Z') }),
+        host('refused', { report: report('rejected') }),
+        host('received', { report: { ...report('ok', '2026-01-01T00:00:00Z'), receivedAt: hubTime } }),
+      ],
+    }),
+    certs: ok({ hub, certs: [{ name: 'bad', owner: 'a', failing: true }, { name: 'old', owner: 'a', failing: false, notAfter: '2026-01-09T00:00:00Z' }] }),
+    check: ok({ ok: false, errors: [{ message: 'x' }, { message: 'y' }] }),
+    expiry: ok({ today: '2026-01-10', days: 30, items: [{ id: '1', label: 'soon', status: 'expiring' }, { id: '2', label: 'gone', status: 'expired' }] as never }),
+    modules: ok([{ name: 'm', status: 'failed' as const }]),
+  }
+  eq('every item, most serious first', view(troubled), [
+    ['bad', 'repo', 1, ''],
+    ['bad', 'hostsFailed', 2, 'broken,refused'],
+    ['bad', 'certs', 2, 'bad,old'],
+    ['bad', 'check', 2, ''],
+    ['bad', 'expired', 1, 'gone'],
+    ['bad', 'modules', 1, 'm'],
+    ['warn', 'noReport', 1, 'new'],
+    ['warn', 'silent', 1, 'quiet'],
+    ['warn', 'behind', 1, 'lag'],
+    ['warn', 'expiring', 1, 'soon'],
+  ])
+  eq('where the items lead', attention(troubled).items.map((i) => i.href), ['/infra', '/infra?status=failed', '/infra/certs', '/check', '/expiring', '/modules', '/infra?status=noReport', '/infra', '/infra?status=behind', '/expiring'])
+
+  const stale = { state: 'stale' as const, time: hubTime, ageSeconds: 600 }
+  const down = { ...troubled, hosts: ok({ hub: stale, repo, hosts: [host('broken', { report: report('failed') })] }) }
+  eq('a hub that is not current hides hosts and certificates', view(down).map((i) => i[1]), ['hub', 'check', 'expired', 'modules', 'expiring'])
+  const noFile = { state: 'missing' as const, ageSeconds: 0, unconfigured: true }
+  const bare = attention({ ...calm, hosts: ok({ hub: noFile, repo, hosts: [host('a', { report: undefined })] }), certs: ok({ hub: noFile, certs: [] }) })
+  eq('no status file is not a problem, and hosts are not mentioned', [bare.allClear, bare.checked], [true, ['check', 'expiry', 'modules']])
+  eq('the repository is still reported without a status file', view({ check: calm.check, hosts: ok({ hub: noFile, repo: { ...repo, error: 'x' }, hosts: [] }) }).map((i) => i[1]), ['repo'])
+  eq('a commit that is not in the clone is not behind', view({ check: calm.check, hosts: ok({ hub, repo, hosts: [host('old', { behind: true, commitUnknown: true })] }) }), [])
+
+  const q = { data: 1, isError: false, fetchStatus: 'idle', dataUpdatedAt: 1000 }
+  const state = (more: object, now = 1000) => sourceOf({ ...q, ...more }, now).state
+  eq('a query as a source', [state({}), state({ data: undefined }), state({ isError: true }), state({ isError: true, data: undefined })], ['ok', 'loading', 'error', 'error'])
+  eq('paused or old data is not current', [state({ fetchStatus: 'paused' }), state({}, 1000 + MAX_AGE_MS), state({}, 1001 + MAX_AGE_MS)], ['loading', 'ok', 'loading'])
+  const list = { data: { hub, repo, hosts: [] }, isError: false, fetchStatus: 'idle' }
+  eq('hosts are current only after a good request and from a current hub', [list, { ...list, isError: true }, { ...list, fetchStatus: 'paused' }, { ...list, data: { ...list.data, hub: { ...hub, state: 'stale' as const } } }].map((x) => !!currentHosts(x)), [true, false, false, false])
+
+  eq('the certificates alone report the hub', view({ check: calm.check, certs: ok({ hub: stale, certs: [{ name: 'bad', owner: 'a', failing: true }] }) }).map((i) => i[1]), ['hub'])
+}
+
+// renewing a sign-in next to the button pressed
+{
+  const sso = { error: 'reauth_required', reauth: '/auth/oidc/start?return=%2F' }
+  const local = { error: 'reauth_required', reauth: '/auth/local/reauth?return=%2F' }
+  eq('renew: the recent sign-in of single sign-on and of a local account', [renewNeed(sso)?.method, renewNeed(local)?.method], ['sso', 'local'])
+  eq('renew: the fresh sign-in', renewNeed({ error: 'fresh_signin_required', method: 'passkey', signin: '/auth/passkey/fresh' })?.method, 'passkey')
+  eq(
+    'renew: a page of another place, a look-alike, no page, another code',
+    [
+      renewNeed({ error: 'reauth_required', reauth: 'https://evil.example/auth/oidc/start' }),
+      renewNeed({ error: 'reauth_required', reauth: '/auth/oidc/started' }),
+      renewNeed({ error: 'reauth_required' }),
+      renewNeed({ error: 'read_only', reauth: '/auth/oidc/start' }),
+    ],
+    [null, null, null, null],
+  )
+  eq('renew: the page the person is on replaces the server’s', freshUrl(renewNeed(sso)!, '/admin/tokens'), '/auth/oidc/start?return=%2Fadmin%2Ftokens')
+  eq('which pages say it themselves', ['/admin/tokens', '/infra/x', '/account/local/password', '/oauth/consent', '/administrator'].map(showsOwnRenewal), [true, true, false, false, false])
+}
+
+// Change role: one person's own entry
+{
+  const d: Draft = { admin: ['Ann@x.com', 'group:g'], editor: ['*@example.com', 'local:*'], viewer: ['ann@x.com', '*', 'oidc:x'], auditors: ['bo@example.com'] }
+  eq(
+    'who can be named',
+    [
+      canName({ id: 'a@b.c', role: 'viewer' }),
+      canName({ id: 'oidc:x', method: 'oidc', role: 'viewer' }),
+      canName({ id: 'local:bob', method: 'local', role: 'viewer' }),
+      canName({ id: 'local:bob', method: 'oidc', role: 'viewer' }),
+      canName({ id: 'group:x', role: 'viewer' }),
+      canName({ id: '*', role: 'viewer' }),
+    ],
+    [true, true, true, false, false, false],
+  )
+  eq('own entry: the highest list, whatever the case', ownEntry(d, 'ann@x.com'), { role: 'admin', value: 'Ann@x.com' })
+  const before = JSON.stringify(d)
+  const moved = withPersonRole(d, 'ann@x.com', 'editor')
+  eq('move: out of both lists, the spelling kept', [moved.admin, moved.editor, moved.viewer], [['group:g'], ['*@example.com', 'local:*', 'Ann@x.com'], ['*', 'oidc:x']])
+  eq('add', withPersonRole(d, 'new@x.com', 'viewer').viewer.at(-1), 'new@x.com')
+  eq('remove, auditors untouched', [withPersonRole(d, 'bo@example.com', null).auditors, withPersonRole(d, 'ann@x.com', null).viewer], [['bo@example.com'], ['*', 'oidc:x']])
+  eq('the input is not changed', JSON.stringify(d), before)
+  eq('wider: domain, then *', [widerEntry(d, [], 'bo@example.com')?.value, widerEntry(d, [], 'zed@y.com')?.value], ['*@example.com', '*'])
+  eq('wider: a local account only by local:*, an oidc: id by nothing', [widerEntry(d, [], 'local:bob')?.value, widerEntry(d, [], 'oidc:x')], ['local:*', null])
+  eq('wider: * never reaches a local account', widerEntry({ ...d, editor: [] }, [], 'local:bob'), null)
+  eq('wider: a legacy editor', widerEntry({ ...d, viewer: [] }, ['old@y.com'], 'old@y.com'), { role: 'editor', value: 'old@y.com', legacy: true })
+  const gone = { id: 'gone@y.com', role: 'admin' }
+  eq('a role older than the lists reads as outside them: the caller refetches both', [roleOutcome(d, [], { ...gone, id: 'new@z.com' }, null).outside, roleOutcome({ ...d, viewer: [] }, [], { ...gone, role: 'none' }, null).outside], [true, false])
+
+  const lists: Draft = { admin: ['boss@example.com'], editor: ['*@example.com'], viewer: ['v@y.com'], auditors: [] }
+  const under = roleOutcome(lists, [], { id: 'boss@example.com', role: 'admin' }, 'viewer')
+  eq('lowering under a domain entry stops there', [under.role, under.wider?.value, under.outside], ['editor', '*@example.com', false])
+  const group = roleOutcome(lists, [], { id: 'g@y.com', role: 'admin' }, 'viewer')
+  eq('a role the lists do not explain stays', [group.role, group.outside, group.maybeClaims], ['admin', true, false])
+  eq('an auditor is at least a viewer', roleOutcome(lists, [], { id: 'v@y.com', role: 'viewer', auditor: true }, null).role, 'viewer')
+  const claims = { ...lists, admin: ['group:g'] }
+  eq('a higher group entry may give more', roleOutcome(claims, [], { id: 'v@y.com', method: 'oidc', role: 'viewer' }, 'editor').maybeClaims, true)
+  eq('but not to a local account', roleOutcome(claims, [], { id: 'local:bob', method: 'local', role: 'none' }, 'editor').maybeClaims, false)
+  const raise = roleOutcome(lists, [], { id: 'v@y.com', role: 'viewer' }, 'admin')
+  eq('a plain raise', raise, { role: 'admin', wider: null, outside: false, maybeClaims: false })
+
+  const people = [
+    { id: 'a@x.com', name: 'Ann', role: 'admin' },
+    { id: 'b@x.com', name: 'Anton', role: 'viewer' },
+    { id: 'c@y.com', role: 'viewer' },
+  ]
+  eq('people by text and role together', [filterPeople(people, 'an', 'viewer').map((u) => u.id), filterPeople(people, 'X.COM', '').length, filterPeople(people, '', 'viewer').length], [['b@x.com'], 2, 2])
+}
+
+// Sign-in settings: what differs, and which folds must be open
+{
+  const s: SignInSettings = {
+    login: { mode: 'dual', sso_only: false },
+    local: { passwordless: 'off', password_min_length: 12, invite_ttl: '72h', reset_ttl: '24h', reauth_window: '10m' },
+    captcha: { enabled: false, provider: 'image', site_key: '', login: true, links: true, trigger: 'always', threshold: 3 },
+    throttle: { max: 10, window: '5m' },
+    lock: { enabled: false, duration: '15m', scope: 'ip' },
+    nist_cap: 100,
+    twofa_limits: { totp_per_day: 10, passkey_path_per_hour: 20 },
+    oidc: { issuer: '', client_id: '', scopes: ['openid'], identity_claim: 'email', identity: 'claim', name_claim: 'name', label: '', allowed_tenants: [] },
+  }
+  eq('changed: nothing', changedKeys(s, structuredClone(s)), [])
+  eq('changed: a list and an emptied number', changedKeys(s, { ...s, nist_cap: NaN, oidc: { ...s.oidc, scopes: ['openid', 'email'] } }), ['nist_cap', 'oidc.scopes'])
+  eq('a fold is open for a change, a problem or a refusal', [mustOpen(FOLDS.throttle, ['throttle.max'], {}, []), mustOpen(FOLDS.throttle, [], { 'throttle.window': 'duration' }, []), mustOpen(FOLDS.throttle, [], {}, ['throttle.max'])], [true, true, true])
+  eq('the tab of a setting or secret', ['oidc.issuer', 'oidc_client_secret', 'captcha_secret', 'throttle.max'].map(isSSOKey), [true, true, false, false])
+  eq('and closed otherwise', mustOpen(FOLDS.throttle, ['nist_cap'], {}, ['oidc.scopes']), false)
+  const missing = Object.values(FOLDS).flat().filter((k) => k.split('.').reduce<any>((o, p) => o?.[p], s) === undefined)
+  eq('every folded key is a setting', missing, [])
+}
+
+// From a validation problem to its field
+{
+  const at = (path: string, keyword?: string, params?: Record<string, unknown>): Issue => ({ collection: 'firewall', id: 'edge', path, rule: 'schema', message: 'm', keyword, params })
+  eq('target: the pointer', issueTarget(at('/ports/1/port', 'maximum', { limit: 1 })), ['ports', '1', 'port'])
+  eq('target: a missing field', issueTarget(at('', 'required', { missing: ['name', 'x'] })), ['name'])
+  eq('target: missing inside a row', issueTarget(at('/ports/0', 'required', { missing: ['port'] })), ['ports', '0', 'port'])
+  eq('target: dependentRequired and dependencies', [issueTarget(at('', 'dependentRequired', { property: 'a', missing: ['b'] })), issueTarget(at('', 'dependencies', { missing: ['b'] }))], [['b'], ['b']])
+  eq('target: an undeclared field', issueTarget(at('', 'additionalProperties', { properties: ['colour'] })), ['colour'])
+  eq('target: none', [issueTarget(at('')), issueTarget({ message: 'm' }), issueTarget(at('', 'required'))], [[], [], []])
+
+  const schema = { type: 'object', properties: { ports: { type: 'array', title: 'Ports', items: { type: 'object', properties: { protocol: { type: 'string', title: 'Protocol' } } } } } }
+  for (const [loc, item] of [['zh-CN', '第 2 项'], ['zh-TW', '第 2 項'], ['en-US', 'Item 2']] as const) {
+    await activateLocale(loc)
+    eq(`place in ${loc}`, issuePlace(at('/ports/1/protocol'), schema), `Ports · ${item} · Protocol`)
+  }
+  eq('place: none and undeclared', [issuePlace(at(''), schema), issuePlace(at('/other'), undefined)], ['', 'other'])
+
+  const known = new Set(['firewall'])
+  eq('can open', canOpen(at('/name'), known), true)
+  eq('cannot open', [
+    canOpen({ message: 'm' }, known),
+    canOpen({ ...at(''), id: '' }, known),
+    canOpen({ ...at(''), collection: '.rackbook/tokens.yml' }, known),
+    canOpen({ ...at(''), id: '#3', rule: 'yaml' }, known),
+    canOpen({ ...at(''), id: 'pass…~1a2b3c4d' }, known),
+  ], [false, false, false, false, false])
+  eq('a position id of another rule opens', canOpen({ ...at(''), id: '#3' }, known), true)
+  eq('href for an editor', problemHref(at('/ports/1/port'), true, known), '/c/firewall/edge/edit?field=%2Fports%2F1%2Fport')
+  eq('href for a viewer', problemHref(at('', 'required', { missing: ['name'] }), false, known), '/c/firewall/edge?field=%2Fname')
+  eq('href without a field', problemHref(at(''), true, known), '/c/firewall/edge/edit')
+  eq('href of a record that cannot be opened', problemHref({ ...at(''), id: '' }, true, known), null)
+  eq('the problems of one record', issuesOf([at('/a'), { ...at('/b'), id: 'x' }, { ...at('/c'), collection: 'y' }], 'firewall', 'edge').map((e) => e.path), ['/a'])
+
+  for (const segs of [[], ['a'], ['a/b', 'm~n', '0'], ['~1']]) eq(`toPointer round trip ${segs.join(',')}`, pointerSegments(toPointer(segs)), segs)
+
+  eq('sameData: key order and undefined keys', [sameData({ a: 1, b: [{ c: 2, d: undefined }] }, { b: [{ c: 2 }], a: 1 }), sameData(undefined, undefined)], [true, true])
+  eq('"not a secret" counts only when ticked, and only for what was held', [
+    holdConfirmed(null, { a: 1 }),
+    holdConfirmed({ sent: { a: 1 }, ticked: false }, { a: 1 }),
+    holdConfirmed({ sent: { a: 1, b: undefined }, ticked: true }, { a: 1 }),
+    holdConfirmed({ sent: { a: 1 }, ticked: true }, { a: 2 }),
+  ], [false, false, true, false])
+  eq('sameData: differences', [sameData({ a: 1 }, { a: '1' }), sameData([1, 2], [2, 1]), sameData({ a: [] }, {}), sameData([], {}), sameData(null, {}), sameData({ a: false }, {})], [false, false, false, false, false, false])
+
+  await activateLocale('en-US')
+  const tree = toErrorSchema(
+    [at('', 'required', { missing: ['name'] }), at('/ports/1/protocol', 'maxLength', { limit: 3 }), at('', 'additionalProperties', { properties: ['colour'] }), { ...at('/name'), collection: 'other' }],
+    { properties: { name: {}, ...schema.properties } },
+    'firewall',
+    new Set(['ports']),
+  )
+  eq('errors at their fields', Object.keys(tree).sort(), ['name', 'ports'])
+  eq('a whole-field widget gets the place', [Object.keys(tree.ports), tree.ports.__errors?.[0].startsWith('Item 2 · Protocol: ')], [['__errors'], true])
+  const nested = toErrorSchema([at('/ports/1/protocol')], schema, 'firewall')
+  eq('else the error stays nested', nested.ports['1'].protocol.__errors, ['m'])
+  const twice = toErrorSchema([at('/name'), at('/name')], { properties: { name: {} } }, 'firewall')
+  eq('the same message once', twice.name.__errors, ['m'])
+  const rows = Array.from({ length: 100 }, (_, i) => at(`/ports/${i}/protocol`))
+  const capped = toErrorSchema(rows, schema, 'firewall', new Set(['ports']))
+  eq('many messages under one field are cut', capped.ports.__errors?.length, SHOWN_ISSUES + 1)
+
+  eq('a sibling with a longer name', [
+    ofSibling('root_router_ip', ['router'], { properties: { router: {}, router_ip: {} } }),
+    ofSibling('root_router_ip', ['router'], { properties: { router: { properties: { ip: {} } } } }),
+    ofSibling('root_a_0_port_range', ['a', '0', 'port'], { properties: { a: { type: 'array', items: { properties: { port: {}, port_range: {} } } } } }),
+  ], [true, false, true])
+
+  // the form library does not validate what it opens with: the check's messages must be at their fields before any change
+  const record = { type: 'object', required: ['name'], properties: { name: { type: 'string' }, kind: { type: 'string', enum: ['a'] } } }
+  const problems = [at('/kind', 'enum', { allowed: ['a'] }), at('', 'required', { missing: ['name'] })]
+  const render = (validated: boolean) =>
+    renderToStaticMarkup(
+      createElement(Form, {
+        schema: record,
+        formData: { kind: 'b' },
+        validator,
+        liveValidate: true,
+        extraErrors: toErrorSchema(formIssues(problems, validated, new Set()), record, 'firewall') as ErrorSchema,
+        showErrorList: false,
+      }),
+    )
+  const opened = render(false)
+  eq('an opened form has the messages', problems.map((p) => opened.includes(issueText(p, [{ name: 'firewall', schema: record }]))), [true, true])
+  eq('the form itself reports none on opening', render(true).includes('error-detail'), false)
+  await activateLocale('zh-CN')
+}
+
+// the console run kept above the tabs of a host
+{
+  let emit: Parameters<RunAction>[1] = () => {}
+  let answer: (finished: boolean) => void = () => {}
+  let fail: (e: unknown) => void = () => {}
+  let settled = 0
+  const store = createConsoleRun(
+    (_body, onEvent, signal) =>
+      new Promise<boolean>((resolve, reject) => {
+        emit = onEvent
+        answer = resolve
+        fail = reject
+        signal.addEventListener('abort', () => reject(new Error('aborted')))
+      }),
+    () => settled++,
+    0,
+  )
+  const state = () => [store.get().run?.phase, store.get().out.text]
+
+  const first = store.start({ action: 'apt.update' })
+  eq('a second start is refused', await store.start({ action: 'journal.tail' }), false)
+  emit({ type: 'output', data: 'one ' })
+  emit({ type: 'output', data: 'two' })
+  await new Promise((r) => setTimeout(r, 10))
+  eq('output is kept with nobody watching', state(), ['running', 'one two'])
+  emit({ type: 'done', ok: true })
+  answer(true)
+  eq('it ran', await first, true)
+  eq('done with its output', [...state(), settled], ['done', 'one two', 1])
+
+  const stopped = store.start({ action: 'journal.tail' })
+  emit({ type: 'output', data: 'x' })
+  store.stop()
+  await stopped
+  eq('stopped keeps what came', state(), ['stopped', 'x'])
+
+  const lost = store.start({ action: 'journal.tail' })
+  answer(false)
+  await lost
+  eq('a stream that just ends is lost', state(), ['lost', ''])
+
+  const refused = store.start({ action: 'apt.update' })
+  fail({ code: 'fresh_signin_required', message: 'm', unreachable: false })
+  await refused
+  eq('a refusal is an error and asks to sign in', [store.get().run?.phase, store.get().run?.error?.code, !!store.get().refusedSignIn], ['error', 'fresh_signin_required', true])
+
+  const broken = store.start({ action: 'apt.update' })
+  fail(new TypeError('network'))
+  await broken
+  eq('a broken stream is lost', state(), ['lost', ''])
 }
 
 if (failed) process.exit(1)

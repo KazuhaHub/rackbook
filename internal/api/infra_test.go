@@ -147,6 +147,7 @@ const infraInventory = `all:
 const infraAlphaVars = "tailscale_ip: 100.64.0.1\nfeatures:\n  beszel-agent:\n    mode: websocket\n    token: nope\n"
 
 type infraEnv struct {
+	infra *api.InfraOptions
 	*fixture
 	work, seed, status string
 	repo               *ansiblerepo.Repo
@@ -195,6 +196,7 @@ func newInfraEnv(t *testing.T, admins ...string) *infraEnv {
 		a.SetBearer(testBearer{})
 		o.Auth, o.Now = a, func() time.Time { return e.now }
 		o.Infra = &api.InfraOptions{Repo: repo, Admins: ia, StatusFile: e.status}
+		e.infra = o.Infra
 		o.MCP = mcpserver.Handler(mcpserver.New(o.Store.Ledger, "test"), false)
 	}, "")
 	return e
@@ -328,6 +330,15 @@ func TestInfraHostsJoinTheHubStatus(t *testing.T) {
 	if body["repo"].(map[string]any)["head"] != head {
 		t.Fatalf("repo: %v", body["repo"])
 	}
+	for _, h := range hosts {
+		h := h.(map[string]any)
+		if want := strings.Contains(fmt.Sprint(h["groups"]), "managed"); h["managed"] != want {
+			t.Fatalf("managed is not %t: %v", want, h)
+		}
+	}
+	if _, set := hub["unconfigured"]; set {
+		t.Fatalf("hub with a status file: %v", hub)
+	}
 
 	// the host applied an older commit: behind main
 	e.writeStatus(t, e.now, "0123456789abcdef0123456789abcdef01234567")
@@ -340,6 +351,18 @@ func TestInfraHostsJoinTheHubStatus(t *testing.T) {
 	_, body, _ = e.do(t, "GET", "/api/infra/hosts", nil, admin)
 	if arr(t, body["hosts"])[0].(map[string]any)["behind"] != false {
 		t.Fatalf("short hash behind: %v", body["hosts"])
+	}
+}
+
+func TestInfraWithoutStatusFileSaysSo(t *testing.T) {
+	t.Parallel()
+	e := newInfraEnv(t, "me@kazuha.org")
+	e.infra.StatusFile = ""
+	for _, p := range []string{"/api/infra/hosts", "/api/infra/certs"} {
+		_, body, _ := e.do(t, "GET", p, nil, map[string]string{"X-User": "me@kazuha.org"})
+		if hub := body["hub"].(map[string]any); hub["state"] != "missing" || hub["unconfigured"] != true {
+			t.Errorf("%s: %v", p, hub)
+		}
 	}
 }
 

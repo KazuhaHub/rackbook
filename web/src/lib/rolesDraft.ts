@@ -179,3 +179,91 @@ export function rolesBody(version: string, d: Draft, message?: string) {
     ...(message?.trim() ? { message: message.trim() } : {}),
   }
 }
+
+export type RoleName = (typeof ROLE_LISTS)[number]
+export type Person = { id: string; method?: string; role: string; auditor?: boolean }
+
+/** 3 for admin down to 0 for no role. */
+export const roleRank = (role: string | null | undefined) => {
+  const i = ROLE_LISTS.indexOf(role as RoleName)
+  return i < 0 ? 0 : ROLE_LISTS.length - i
+}
+
+/** Can an entry name this person? */
+export function canName(p: Person): boolean {
+  const k = kindOf(p.id)
+  return (k === 'identity' || k === 'oidc' || k === 'local') && !p.id.includes('*') && (k === 'local') === (p.method === 'local')
+}
+
+/** The person's own entry and the highest role list that has it. */
+export function ownEntry(d: Draft, id: string): { role: RoleName | null; value: string } {
+  const key = entryKey(id)
+  for (const role of ROLE_LISTS) {
+    const value = d[role].find((e) => entryKey(e) === key)
+    if (value !== undefined) return { role, value }
+  }
+  return { role: null, value: id }
+}
+
+/** legacy: the entry is in auth.editors, which the role editor cannot change. */
+export type WiderEntry = { role: RoleName; value: string; legacy?: true }
+
+/** The highest wider entry (*, *@domain, local:*, legacy editors) that matches. */
+export function widerEntry(d: Draft, editors: string[], id: string): WiderEntry | null {
+  const me = entryKey(id)
+  const wider = (e: string) => {
+    if (me.startsWith('local:')) return entryKey(e) === 'local:*'
+    if (me.startsWith('oidc:')) return false
+    const k = kindOf(e)
+    return k === 'any' || (k === 'domain' && me.endsWith(entryKey(e).slice(1)))
+  }
+  for (const role of ROLE_LISTS) {
+    const value = d[role].find(wider)
+    if (value !== undefined) return { role, value }
+    if (role !== 'editor') continue
+    // a legacy editor entry counts even when it names the person: it is not in the lists
+    const old = editors.find((e) => wider(e) || (!/^(local|oidc):/.test(me) && kindOf(e) === 'identity' && entryKey(e) === me))
+    if (old !== undefined) return { role, value: old, legacy: true }
+  }
+  return null
+}
+
+/** The lists with the person in this role list only (null: in none). */
+export function withPersonRole(d: Draft, id: string, role: RoleName | null): Draft {
+  const key = entryKey(id)
+  const value = ownEntry(d, id).value
+  const out = cloneDraft(d)
+  for (const list of ROLE_LISTS) {
+    if (list !== role) out[list] = out[list].filter((e) => entryKey(e) !== key)
+  }
+  return role ? addEntry(out, role, value) : out
+}
+
+export type RoleOutcome = {
+  role: RoleName | 'none'
+  /** set when it keeps them above the choice */
+  wider: WiderEntry | null
+  /** the shown role is not explained by the lists */
+  outside: boolean
+  /** a higher list has a group or app-role entry */
+  maybeClaims: boolean
+}
+
+/** What the person's role will be once their own entry is the choice (the server takes the highest list with any match). */
+export function roleOutcome(d: Draft, editors: string[], p: Person, choice: RoleName | null): RoleOutcome {
+  const wider = widerEntry(d, editors, p.id)
+  const floor = p.auditor ? 'viewer' : null
+  const outside = roleRank(p.role) > Math.max(roleRank(ownEntry(d, p.id).role), roleRank(wider?.role), roleRank(floor))
+  const candidates: (RoleName | null | undefined)[] = [choice, wider?.role, floor, outside ? (p.role as RoleName) : null]
+  const best = candidates.reduce<RoleName | null>((a, b) => (roleRank(b) > roleRank(a) ? (b ?? null) : a), null)
+  const role = best ?? 'none'
+  const maybeClaims =
+    !outside && (!p.method || p.method === 'oidc') && ROLE_LISTS.some((l) => roleRank(l) > roleRank(role) && d[l].some((e) => ['group', 'app-role'].includes(kindOf(e))))
+  return { role, wider: wider && roleRank(wider.role) > roleRank(choice) ? wider : null, outside, maybeClaims }
+}
+
+/** The people matching the text (account or name) and the role ('' = any). */
+export function filterPeople<T extends { id: string; name?: string; role: string }>(users: T[], text: string, role: string): T[] {
+  const q = text.trim().toLowerCase()
+  return users.filter((u) => (!role || u.role === role) && (!q || u.id.toLowerCase().includes(q) || !!u.name?.toLowerCase().includes(q)))
+}

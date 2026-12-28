@@ -10,7 +10,7 @@ export default function InfraIPLists() {
   const { meta } = useMeta()
   const q = useInfraIPLists(!!meta.user?.canInfra)
   return (
-    <InfraFrame>
+    <InfraFrame page="iplists">
       <HubBanner hub={q.data?.hub} />
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />

@@ -153,14 +153,8 @@ func (r *Repo) secretsPathLocked(host string) (string, error) {
 			continue
 		}
 		found = true
-		if g := r.o.Rules.ManagedGroup; g != "" {
-			managed := false
-			for _, hg := range h.Groups {
-				managed = managed || hg == g
-			}
-			if !managed {
-				return "", &EditError{Err: errors.New(host + " is not a managed host")}
-			}
+		if !r.Managed(h) {
+			return "", &EditError{Err: errors.New(host + " is not a managed host")}
 		}
 	}
 	if !found {

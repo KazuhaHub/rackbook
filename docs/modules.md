@@ -103,7 +103,8 @@ A new tool family `expiry` (scope `rackbook:read`, see
 
 - **到期** in the navigation: expired, expiring within 30 / 60 / 90 / 365
   days, and (in its own section) unknown dates, each linking to the record.
-- The dashboard shows how many records are expired or expiring within 30 days.
+- The home page lists the records that are expired or expiring within 30 days
+  among what needs attention.
 - A record shows its source (手动 or the module name). Editing a record that a
   module maintains shows which fields the module owns and that changes to
   them are overwritten on the next sync.

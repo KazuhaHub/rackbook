@@ -70,12 +70,13 @@ export function useVersionDetail(collection: string, id: string, commit: string,
 }
 
 /** The deleted records of a collection; while the server is still reading the history the list is asked for again. */
-export function useDeleted(collection: string) {
+export function useDeleted(collection: string, rereadOnOpen = false) {
   return useQuery({
     queryKey: ['rb', 'deleted', collection],
     queryFn: () => apiFetch<DeletedPage>(`/c/${seg(collection)}/deleted`),
     refetchInterval: (q) => (q.state.data && !q.state.data.complete ? 1500 : false),
     staleTime: 10_000,
+    refetchOnMount: rereadOnOpen ? 'always' : true,
     retry: false,
   })
 }

@@ -1,4 +1,13 @@
-import { bound, type Bounds, type SecretIntent, type SignInSettings } from '@/lib/signinApi'
+import type { Bounds, SecretIntent, SignInSettings } from '@/lib/signinApi'
+
+/** The min and max of a bound by key ("throttle.max"); durations in seconds. */
+export function bound(bounds: Bounds | undefined, key: string): { min: number; max: number } | undefined {
+  const b = bounds?.[key]
+  if (!b) return undefined
+  const min = b.Min ?? b.min
+  const max = b.Max ?? b.max
+  return min === undefined || max === undefined ? undefined : { min, max }
+}
 
 /** Seconds of a duration such as 90m, 24h, 7d or 1h30m (the server's syntax), or undefined. */
 export function parseDuration(s: string): number | undefined {
@@ -66,6 +75,32 @@ export function sameSettings(a: SignInSettings, b: SignInSettings): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
+/** The settings that differ, by key ("throttle.max"). */
+export function changedKeys(a: SignInSettings, b: SignInSettings): string[] {
+  const out: string[] = []
+  const walk = (x: unknown, y: unknown, key: string) => {
+    if (x && typeof x === 'object' && !Array.isArray(x)) {
+      for (const k of Object.keys(x)) walk((x as Record<string, unknown>)[k], (y as Record<string, unknown> | undefined)?.[k], key ? `${key}.${k}` : k)
+    } else if (JSON.stringify(x) !== JSON.stringify(y)) out.push(key)
+  }
+  walk(a, b, '')
+  return out
+}
+
+/** The settings each folded block of the page holds. */
+export const FOLDS = {
+  local: ['local.password_min_length', 'local.invite_ttl', 'local.reset_ttl', 'local.reauth_window'],
+  throttle: ['throttle.max', 'throttle.window'],
+  lock: ['lock.enabled', 'lock.duration', 'lock.scope'],
+  limits: ['nist_cap', 'twofa_limits.totp_per_day', 'twofa_limits.passkey_path_per_hour'],
+  sso: ['oidc.scopes', 'oidc.allowed_tenants', 'oidc.identity_claim', 'oidc.identity', 'oidc.name_claim', 'oidc.label'],
+} as const
+
+/** A fold must be open: one of its settings is changed, wrong, or was refused by the server. */
+export function mustOpen(keys: readonly string[], changed: string[], problems: Problems, refused: string[]): boolean {
+  return keys.some((k) => changed.includes(k) || k in problems || refused.includes(k))
+}
+
 export const noSecrets = (): SecretIntent => ({ set: {}, clear: [] })
 
 export const secretsEmpty = (s: SecretIntent) => Object.keys(s.set).length === 0 && s.clear.length === 0
@@ -109,3 +144,6 @@ export function dropDraft() {
     // nothing to remove
   }
 }
+
+/** Is the setting or secret (as the server names it) on the single sign-on tab? */
+export const isSSOKey = (key: string) => /^oidc[._]/.test(key)

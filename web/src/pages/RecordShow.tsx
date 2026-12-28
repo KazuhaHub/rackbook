@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useDelete, useOne } from '@refinedev/core'
 import { toast } from 'sonner'
 import { ChevronRight, Pencil, Trash2 } from 'lucide-react'
@@ -19,18 +19,23 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { BackrefTable } from '@/components/BackrefTable'
 import { CollectionIcon } from '@/components/CollectionIcon'
+import { CappedList } from '@/components/CappedList'
 import { CellValue } from '@/components/CellValue'
 import { NotFound, PageHeader } from '@/components/common'
-import { RecordHistory } from '@/components/RecordHistory'
+import { HistoryCard } from '@/components/HistoryCard'
+import { RecordIssues } from '@/components/RecordIssues'
 import { t } from '@/i18n'
 import { ApiError, errorMessage } from '@/lib/api'
 import { pickTab, splitGeneric, tabHash, type GenericRule } from '@/lib/backrefs'
 import { useRefLookups } from '@/lib/hooks'
+import { issueTarget, issueText, placeOf } from '@/lib/issues'
 import { canEdit, fieldTitle, idFromPath, recordHref, recordLabel, schemaProps, sourceLabel, str } from '@/lib/ledger'
 import { backrefTitle, collectionTitle, collectionTitleOf, fieldDescription } from '@/lib/labels'
 import { displayId } from '@/lib/recordId'
+import { pointerSegments } from '@/lib/versionValue'
+import { cn } from '@/lib/utils'
 import type { Backref, Collection, LedgerRecord, RecordWithBackrefs } from '@/lib/types'
-import { useAfterWrite, useCollection, useMeta } from '@/providers/meta'
+import { useAfterWrite, useCollection, useMeta, useRecordIssues } from '@/providers/meta'
 
 type BackTab = { key: string; col: Collection; backrefs: Backref[]; records: LedgerRecord[]; label: string; generic: boolean }
 
@@ -66,6 +71,20 @@ function Show({ col, id }: { col: Collection; id: string }) {
     const el = box?.querySelector<HTMLElement>('[role="tab"][data-active]')
     if (box && el) box.scrollLeft = Math.max(0, el.offsetLeft - (box.clientWidth - el.offsetWidth) / 2)
   }, [hash, query.isLoading])
+
+  const { issues, settled } = useRecordIssues(col.name, id)
+  // ?field=<JSON pointer> comes from the problems page: go to that field, or to the list of problems
+  const [sp] = useSearchParams()
+  const wanted = pointerSegments(sp.get('field') ?? '')[0]
+  const focused = useRef<string>(undefined)
+  const alertRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!wanted || !settled || query.isLoading || focused.current === wanted) return
+    focused.current = wanted
+    const el = document.getElementById(`rb-field-${wanted}`) ?? alertRef.current
+    el?.scrollIntoView({ block: 'center' })
+    el?.focus({ preventScroll: true })
+  }, [wanted, settled, query.isLoading])
 
   const base = `/c/${encodeURIComponent(col.name)}`
   if (query.isLoading) {
@@ -119,6 +138,26 @@ function Show({ col, id }: { col: Collection; id: string }) {
   const tabs = [...own, ...general]
   const active = tabs[pickTab(hash, tabs.map((x) => ({ collection: x.col.name, generic: x.generic })))]
 
+  /** The value of one field, marked and followed by its messages when it has problems. */
+  const value = (field: string, shown: ReactNode) => {
+    const own = issues.filter((e) => issueTarget(e)[0] === field)
+    return (
+      <dd id={`rb-field-${field}`} tabIndex={-1} className={cn('min-w-0 scroll-mt-20 rounded-sm text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50', own.length > 0 && 'border-l-2 border-destructive pl-3')}>
+        {shown}
+        {own.length > 0 && (
+          <CappedList
+            className="mt-1 space-y-1 text-xs font-medium break-words text-destructive"
+            items={own.map((e) => {
+              // where inside the field, for a nested one
+              const place = placeOf(issueTarget(e), col.schema, 1)
+              return `${place ? place + t.common.colon : ''}${issueText(e, meta.collections)}`
+            })}
+          />
+        )}
+      </dd>
+    )
+  }
+
   const doDelete = (clearReferences = false) => {
     setDeleteError(null)
     del.mutate(
@@ -126,8 +165,20 @@ function Show({ col, id }: { col: Collection; id: string }) {
       {
         onSuccess: (res) => {
           setConfirm(false)
-          toast.success(t.show.deleted((res.data as any)?.commit ?? ''))
           void afterWrite()
+          const r = res.data as { commit?: string; pullRequest?: boolean }
+          if (r.pullRequest) {
+            // the record is still there until the pull request is merged
+            toast.info(t.inline.pr)
+            return
+          }
+          // a collection without a key cannot list its deleted records
+          const restorable = !!r.commit && !!col.key?.length
+          toast.success(t.show.deleted(r.commit ?? ''), {
+            duration: 10_000,
+            description: clearReferences ? t.show.refsStayCleared : undefined,
+            action: restorable ? { label: t.history.deleted.restore, onClick: () => void navigate(`${base}/-/deleted`, { state: { restore: id } }) } : undefined,
+          })
           navigate(base)
         },
         onError: (e) => {
@@ -158,7 +209,15 @@ function Show({ col, id }: { col: Collection; id: string }) {
               <Button variant="outline" render={<Link to={`${base}/${encodeURIComponent(id)}/edit`} />}>
                 <Pencil /> {t.show.edit}
               </Button>
-              <Button variant="destructive" onClick={() => setConfirm(true)}>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  // what an earlier attempt found is not carried into this one
+                  setBlockedBy([])
+                  setDeleteError(null)
+                  setConfirm(true)
+                }}
+              >
                 <Trash2 /> {t.show.delete}
               </Button>
             </>
@@ -166,102 +225,95 @@ function Show({ col, id }: { col: Collection; id: string }) {
         }
       />
 
+      <RecordIssues col={col} issues={issues} linked={editable} alertRef={alertRef} />
+
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="min-w-0 space-y-5">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.show.fields}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-[minmax(7rem,12rem)_minmax(0,1fr)]">
-                {props.map(([field, schema]) => (
-                  <div key={field} className="contents">
-                    <dt className="text-sm text-muted-foreground" title={fieldDescription(schema) || field}>
-                      {fieldTitle(col, field)}
-                    </dt>
-                    <dd className="min-w-0 text-sm">
-                      <CellValue value={rec.data[field]} lookup={lookups[field]} variant="detail" schema={schema} />
-                    </dd>
-                  </div>
-                ))}
-                {extra.map((field) => (
-                  <div key={field} className="contents">
-                    <dt className="font-mono text-xs text-muted-foreground" title={t.show.extraFields}>
-                      {field}
-                    </dt>
-                    <dd className="min-w-0 text-sm">
-                      <CellValue value={rec.data[field]} variant="detail" />
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t.show.historyRecord}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <RecordHistory col={col} id={id} hash={rec.hash} editable={editable} onRestored={() => void query.refetch()} />
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="space-y-5">
-          <div className="rounded-xl border p-4 text-xs text-muted-foreground">
-            {showSource && (
-              <div className="flex items-center justify-between gap-3 py-0.5">
-                <span>{t.expiring.source}</span>
-                <Badge variant="outline">{sourceLabel(rec.data.source)}</Badge>
-              </div>
-            )}
-            <div className="flex justify-between gap-3 py-0.5">
-              <span>{t.show.id}</span>
-              <span className="min-w-0 truncate font-mono" title={displayId(rec.id)}>{displayId(rec.id)}</span>
-            </div>
-            <div className="flex justify-between gap-3 py-0.5">
-              <span>{t.show.hash}</span>
-              <span className="font-mono">{rec.hash}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {active && (
-        <Card className="mt-5">
+        <Card className="min-w-0">
+          <CardHeader>
+            <CardTitle>{t.show.fields}</CardTitle>
+          </CardHeader>
           <CardContent>
-            <Tabs value={active.key} onValueChange={(v) => navigate({ hash: '#' + String(v) }, { replace: true })}>
-              <div ref={tabScroller} className="-mx-1 overflow-x-auto px-1 pb-1">
-                <TabsList className="w-max">
-                  <TabsIndicator />
-                  {tabs.map((x) => (
-                    <TabsTrigger key={x.key} value={x.key}>
-                      {!x.generic && <CollectionIcon col={x.col} className="size-4 text-muted-foreground" />}
-                      {x.label}
-                      <Badge variant="secondary" className="px-1.5 tabular-nums">
-                        {x.records.length}
-                      </Badge>
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </div>
-              <TabsContent value={active.key}>
-                <BackrefTable
-                  key={active.key}
-                  col={active.col}
-                  backrefs={active.backrefs}
-                  records={active.records}
-                  parent={rec}
-                  editable={editable}
-                  generic={active.generic}
-                  onChanged={() => void query.refetch()}
-                />
-              </TabsContent>
-            </Tabs>
+            <dl className="grid gap-x-8 gap-y-5 sm:grid-cols-[minmax(7rem,12rem)_minmax(0,1fr)]">
+              {props.map(([field, schema]) => (
+                <div key={field} className="contents">
+                  <dt className="text-sm text-muted-foreground" title={fieldDescription(schema) || field}>
+                    {fieldTitle(col, field)}
+                  </dt>
+                  {value(field, <CellValue value={rec.data[field]} lookup={lookups[field]} variant="detail" schema={schema} />)}
+                </div>
+              ))}
+              {extra.map((field) => (
+                <div key={field} className="contents">
+                  <dt className="font-mono text-xs text-muted-foreground" title={t.show.extraFields}>
+                    {field}
+                  </dt>
+                  {value(field, <CellValue value={rec.data[field]} variant="detail" />)}
+                </div>
+              ))}
+            </dl>
           </CardContent>
         </Card>
-      )}
+
+        {/* beside the fields on a wide screen, last on a narrow one, so that the related records follow the fields */}
+        <div className="order-last self-start rounded-xl border p-4 text-xs text-muted-foreground xl:order-none">
+          {showSource && (
+            <div className="flex items-center justify-between gap-3 py-0.5">
+              <span>{t.expiring.source}</span>
+              <Badge variant="outline">{sourceLabel(rec.data.source)}</Badge>
+            </div>
+          )}
+          <div className="flex justify-between gap-3 py-0.5">
+            <span>{t.show.id}</span>
+            <span className="min-w-0 truncate font-mono" title={displayId(rec.id)}>{displayId(rec.id)}</span>
+          </div>
+          <div className="flex justify-between gap-3 py-0.5">
+            <span>{t.show.hash}</span>
+            <span className="font-mono">{rec.hash}</span>
+          </div>
+        </div>
+
+        {active && (
+          <section aria-label={t.show.backrefs} className="min-w-0 xl:col-span-2">
+            <Card>
+              <CardContent>
+                <Tabs value={active.key} onValueChange={(v) => navigate({ hash: '#' + String(v) }, { replace: true })}>
+                  <div ref={tabScroller} className="-mx-1 overflow-x-auto px-1 pb-1">
+                    <TabsList className="w-max">
+                      <TabsIndicator />
+                      {tabs.map((x) => (
+                        <TabsTrigger key={x.key} value={x.key}>
+                          {!x.generic && <CollectionIcon col={x.col} className="size-4 text-muted-foreground" />}
+                          {x.label}
+                          <Badge variant="secondary" className="px-1.5 tabular-nums">
+                            {x.records.length}
+                          </Badge>
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </div>
+                  <TabsContent value={active.key}>
+                    <BackrefTable
+                      key={active.key}
+                      col={active.col}
+                      backrefs={active.backrefs}
+                      records={active.records}
+                      parent={rec}
+                      editable={editable}
+                      generic={active.generic}
+                      returnTo={`${recordHref(col.name, rec.id)}#${active.key}`}
+                      onChanged={() => void query.refetch()}
+                    />
+                  </TabsContent>
+                </Tabs>
+              </CardContent>
+            </Card>
+          </section>
+        )}
+
+        <div className="min-w-0 xl:col-span-2">
+          <HistoryCard col={col} id={id} hash={rec.hash} editable={editable} onRestored={() => void query.refetch()} />
+        </div>
+      </div>
 
       <AlertDialog
         open={confirm}

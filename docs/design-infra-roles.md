@@ -75,7 +75,7 @@ There is no `--infra-admins` or `--infra-auditors` any more.
 
 One check, fixed in code: a sign-in made in the last 12 hours (once a working day). Every method can give one:
 
-- single sign-on: sent to the provider with `prompt=login` and `max_age=0`, as today;
+- single sign-on: sent to the provider with `prompt=login` and `max_age=600`, as today;
 - passkey: a new WebAuthn assertion with user verification (today a passkey session is never asked again; that
   exception goes);
 - local account: the password and the second factor again.

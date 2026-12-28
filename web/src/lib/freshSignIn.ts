@@ -41,7 +41,23 @@ export function onFreshNeeded(cb: (need: FreshNeed) => void): () => void {
   return () => window.removeEventListener(FRESH_EVENT, h)
 }
 
+const leaving = new Set<(asked: boolean) => void>()
+
+/**
+ * Runs fn just before the page leaves to sign in again, so an editor can keep its unsaved changes; returns the way to stop. asked: the
+ * person chose to renew, rather than a request finding the session over.
+ */
+export function beforeRenew(fn: (asked: boolean) => void): () => void {
+  leaving.add(fn)
+  return () => void leaving.delete(fn)
+}
+
+export function runBeforeRenew(asked: boolean): void {
+  leaving.forEach((fn) => fn(asked))
+}
+
 /** Goes to renew the sign-in (single sign-on, or a local account's password and second factor) and comes back to this page. */
 export function goRenew(need: FreshNeed, returnTo = currentPage()): void {
+  runBeforeRenew(true)
   window.location.assign(freshUrl(need, returnTo))
 }

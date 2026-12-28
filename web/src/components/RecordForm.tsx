@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Form, { generateTemplates } from '@rjsf/shadcn'
 import { customizeValidator } from '@rjsf/validator-ajv8'
 import { TranslatableString, type ErrorSchema, type FieldTemplateProps, type RJSFSchema, type RJSFValidationError, type UiSchema } from '@rjsf/utils'
@@ -10,9 +10,9 @@ import { locale, t, type Messages } from '@/i18n'
 import { useAllRecords } from '@/lib/hooks'
 import { enumForm, fieldKind, suggestValues, type Prop } from '@/lib/fieldKind'
 import { enumChoices, fieldDescription, fieldTitle, propAt } from '@/lib/labels'
-import { pointerToPath, str } from '@/lib/ledger'
+import { str } from '@/lib/ledger'
 import type { CheckError, Collection } from '@/lib/types'
-import { issueText } from '@/lib/issues'
+import { formIssues, issueTarget, ofSibling, toErrorSchema } from '@/lib/issues'
 import { customFormats, formatHint } from '@/lib/formats'
 import { CountryWidget, DateWidget, EnumWidget, ListWidget, RefManyWidget, RowsWidget, RefWidget, SuggestWidget, SwitchWidget, TagsWidget, type RefItem } from './form-widgets'
 
@@ -42,19 +42,32 @@ function FieldTemplate(props: FieldTemplateProps) {
 }
 const templates = { FieldTemplate }
 
-/** Server errors (JSON pointers) -> rjsf ErrorSchema so they show under the matching field. */
-export function toErrorSchema(errors: CheckError[], schema: RJSFSchema, collection: string): ErrorSchema {
-  const root: any = {}
-  for (const e of errors) {
-    // errors about other collections (e.g. a rename that breaks references) only go to the summary
-    if (e.collection && e.collection !== collection) continue
-    const path = pointerToPath(e.path)
-    if (!path.length || !schema.properties?.[path[0]]) continue
-    let node = root
-    for (const seg of path) node = node[seg] ??= {}
-    ;(node.__errors ??= []).push(issueText(e, [{ name: collection, schema: schema as Prop }]))
+/** The widgets that edit a whole field: they only show the errors of that field. */
+const WHOLE_FIELD = new Set(['RowsWidget', 'ListWidget', 'TagsWidget', 'RefManyWidget'])
+
+const FOCUSABLE = 'input:not([type="hidden"]), select, textarea, button, [tabindex]'
+
+/** The control to focus for an element: a switch keeps its id on a hidden input after what is seen. */
+function control(el: Element | null): HTMLElement | null {
+  const seen = el?.matches('[aria-hidden="true"]') ? el.previousElementSibling : el
+  return seen instanceof HTMLElement && seen.matches(FOCUSABLE) && !seen.matches(':disabled') ? seen : null
+}
+
+/** The control of a field path in the form, else of the nearest thing that holds it. */
+function findControl(formId: string, path: string[], schema: Prop): HTMLElement | null {
+  const form = document.getElementById(formId)
+  // a field the schema does not declare has no control
+  if (!form || !Object.hasOwn(schema.properties ?? {}, path[0])) return null
+  for (let n = path.length; n > 0; n--) {
+    const id = `root_${path.slice(0, n).join('_')}`
+    const exact = control(form.querySelector(`[id="${CSS.escape(id)}"]`))
+    if (exact) return exact
+    for (const el of form.querySelectorAll(`[id^="${CSS.escape(id + '_')}"]`)) {
+      const found = ofSibling(el.id, path.slice(0, n), schema) ? null : control(el)
+      if (found) return found
+    }
   }
-  return root
+  return null
 }
 
 function transformErrors(errors: RJSFValidationError[], root: Prop): RJSFValidationError[] {
@@ -148,6 +161,8 @@ function translateString(str: TranslatableString, params: string[] = []): string
   return typeof m === 'function' ? (m as (...a: string[]) => string)(...params) : m
 }
 
+const NO_ISSUES: CheckError[] = []
+
 function useRefItems(col: Collection) {
   const refs = useMemo(() => col.refs ?? [], [col])
   const results = useAllRecords(
@@ -179,15 +194,27 @@ export function RecordForm({
   serverErrors,
   disabled,
   onInvalid,
+  checkIssues = NO_ISSUES,
+  focusPath,
+  onFocusMissing,
+  onPending,
 }: {
   col: Collection
   formId: string
   formData: Record<string, unknown>
-  onChange: (d: Record<string, unknown>) => void
+  /** byUser: the change came from a field, not from the form filling in defaults */
+  onChange: (d: Record<string, unknown>, byUser: boolean) => void
   onSubmit: (d: Record<string, unknown>) => void
   serverErrors: CheckError[]
   disabled?: boolean
   onInvalid?: (messages: string[]) => void
+  /** problems the check reports for the record being edited, shown at their fields from the start */
+  checkIssues?: CheckError[]
+  /** the field to scroll to and focus, once, when the form is ready */
+  focusPath?: string[]
+  onFocusMissing?: () => void
+  /** whether a list field holds text that was typed and not added */
+  onPending?: (pending: boolean) => void
 }) {
   const refItems = useRefItems(col)
   const own = useAllRecords([col.name], true)[0]
@@ -197,7 +224,8 @@ export function RecordForm({
   const pending = useRef<Record<string, string>>({})
   const setPending = useCallback((field: string, text: string) => {
     pending.current[field] = text
-  }, [])
+    onPending?.(Object.values(pending.current).some(Boolean))
+  }, [onPending])
   const touch = (id: string) => id && setTouched((x) => (x.includes(id) ? x : [...x, id]))
 
   const { schema, uiSchema } = useMemo(() => {
@@ -254,7 +282,35 @@ export function RecordForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [col, refItems, own?.dataUpdatedAt, locale])
 
-  const extraErrors = useMemo(() => toErrorSchema(serverErrors, schema, col.name), [serverErrors, schema, col.name])
+  const whole = useMemo(() => new Set(Object.keys(uiSchema).filter((k) => WHOLE_FIELD.has(uiSchema[k]?.['ui:widget']))), [uiSchema])
+  // set by the first change or save, from then on the form shows what its own validation finds
+  const [validated, setValidated] = useState(false)
+  const extraErrors = useMemo(
+    () => toErrorSchema([...serverErrors, ...formIssues(checkIssues, validated, whole)], schema, col.name, whole) as ErrorSchema,
+    [serverErrors, checkIssues, validated, schema, col.name, whole],
+  )
+  // fields with a problem show their messages before they were visited
+  const problemIds = checkIssues.flatMap((e) => issueTarget(e).map((_, i, path) => `root_${path.slice(0, i + 1).join('_')}`))
+
+  const focused = useRef(false)
+  const userChanged = useRef(false)
+  const ready = !!own?.isFetched
+  useEffect(() => {
+    if (focused.current || !ready || !focusPath?.length) return
+    // after the next paint: the form library renders its own state a step behind its props
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        focused.current = true
+        // the person is already at work in the form: leave the focus where it is
+        if (userChanged.current || document.getElementById(formId)?.contains(document.activeElement)) return
+        const el = findControl(formId, focusPath, col.schema as Prop)
+        if (!el) return onFocusMissing?.()
+        el.scrollIntoView({ block: 'center' })
+        el.focus({ preventScroll: true })
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [ready, focusPath, formId, onFocusMissing, col])
 
   return (
     <div
@@ -273,7 +329,7 @@ export function RecordForm({
       validator={validator}
       widgets={widgets}
       templates={templates}
-      formContext={{ touched, all: tried || serverErrors.length > 0, setPending } satisfies FormCtx}
+      formContext={{ touched: [...touched, ...problemIds], all: tried || serverErrors.length > 0, setPending } satisfies FormCtx}
       customValidate={(_data, errors) => {
         // text typed into a list field but not added would be lost on save
         for (const [name, text] of Object.entries(pending.current)) {
@@ -291,13 +347,18 @@ export function RecordForm({
       experimental_defaultFormStateBehavior={{ emptyObjectFields: 'populateRequiredDefaults' }}
       onChange={(e, id) => {
         touch(id ?? '')
-        onChange((e.formData ?? {}) as Record<string, unknown>)
+        if (id !== undefined) {
+          userChanged.current = true
+          setValidated(true)
+        }
+        onChange((e.formData ?? {}) as Record<string, unknown>, id !== undefined)
       }}
       onSubmit={(e) => {
         setTried(true)
+        setValidated(true)
         onSubmit((e.formData ?? {}) as Record<string, unknown>)
       }}
-      onError={(errs) => { setTried(true); onInvalid?.(errs.map((e) => (e.property && e.property !== '.' ? `${e.property.replace(/^\./, '')}${t.common.colon}` : '') + (e.message ?? e.stack ?? '')))}}
+      onError={(errs) => { setTried(true); setValidated(true); onInvalid?.(errs.map((e) => (e.property && e.property !== '.' ? `${e.property.replace(/^\./, '')}${t.common.colon}` : '') + (e.message ?? e.stack ?? '')))}}
     />
     </div>
   )

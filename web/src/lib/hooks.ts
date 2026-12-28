@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { dataProvider } from '@/providers/dataProvider'
-import type { Collection, Commit, ExpiringResult, LedgerRecord } from './types'
+import type { Collection, Commit, ExpiringResult, LedgerRecord, Watch } from './types'
 import { str } from './ledger'
 
 const recordsQuery = (name: string) => ({
@@ -61,7 +61,7 @@ export function useFirstRender(ready: boolean, ms = 900) {
 }
 
 /** Expired and expiring records (GET /api/expiring). */
-export function useExpiring(days: number, unknown: boolean, enabled = true) {
+export function useExpiring(days: number, unknown: boolean, enabled = true, watch?: Watch) {
   return useQuery({
     queryKey: ['rb', 'expiring', days, unknown],
     queryFn: async () =>
@@ -69,5 +69,6 @@ export function useExpiring(days: number, unknown: boolean, enabled = true) {
         .data as ExpiringResult,
     staleTime: 30_000,
     enabled,
+    ...watch,
   })
 }

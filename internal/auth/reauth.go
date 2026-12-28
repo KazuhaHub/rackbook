@@ -102,7 +102,7 @@ const FreshSignInWindow = 12 * time.Hour
 // The ways a person renews a sign-in, as the "method" of a fresh_signin_required answer. The web client uses it to know which
 // prompt to show.
 const (
-	// FreshSSO: go through the single sign-on provider again (prompt=login, max_age=0, checked against auth_time).
+	// FreshSSO: go through the single sign-on provider again (prompt=login, then checked against auth_time).
 	FreshSSO = "sso"
 	// FreshPasskey: answer a new WebAuthn assertion with user verification (PasskeyFreshPath).
 	FreshPasskey = "passkey"
@@ -111,7 +111,7 @@ const (
 )
 
 // FreshSignInPath is where a person from single sign-on is sent to sign in again at the provider and be asked for their
-// credentials: it adds prompt=login and max_age=0 and the callback checks the provider's auth_time. The client replaces the
+// credentials: it adds prompt=login and max_age=600 and the callback checks the provider's auth_time. The client replaces the
 // return path with the page it is on, because the browser sends no Referer.
 const FreshSignInPath = OIDCReauthPath + "?fresh=1&return=/"
 

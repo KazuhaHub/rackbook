@@ -24,6 +24,30 @@ func (m memTree) List(dir string) []string {
 	return out
 }
 
+// A file deeper below dir stands for a subdirectory.
+func (m memTree) HasOddEntries(dir string) bool {
+	for p := range m {
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok && strings.Contains(rest, "/") {
+			if oddEntry(rest[:strings.Index(rest, "/")], entryDir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m memTree) Kind(rel string) entryKind {
+	if _, ok := m[rel]; ok {
+		return entryFile
+	}
+	for p := range m {
+		if strings.HasPrefix(p, rel+"/") {
+			return entryDir
+		}
+	}
+	return entryNone
+}
+
 const featSpec = `name: demo
 description: demo feature
 type: package
@@ -183,6 +207,9 @@ func TestValidateTable(t *testing.T) {
 		{"infra_agent_ upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "INFRA_AGENT_token: x\n" }, []string{"vars.infra_key"}, ""},
 		{"infra_console", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console: {}\n" }, []string{"vars.infra_key"}, ""},
 		{"infra_console_hub", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_console_hub: x\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh_admin_keys", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_ssh_admin_keys: []\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh_ upper case", func(m memTree) { m["inventory/host_vars/b.yaml"] = "INFRA_SSH_admin_hosts: [b]\n" }, []string{"vars.infra_key"}, ""},
+		{"infra_ssh nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  infra_ssh_admin_keys: 1\n" }, nil, ""},
 		{"infra_agent_ nested is only text", func(m memTree) { m["inventory/host_vars/b.yaml"] = "x:\n  infra_agent_mode: 1\n" }, nil, ""},
 		{"infra_hub_release is not an agent or console variable", func(m memTree) { m["inventory/host_vars/b.yaml"] = "infra_hub_release: v1\n" }, nil, ""},
 		{"infra_agent_ and infra_console in group_vars", func(m memTree) {
@@ -379,7 +406,7 @@ func TestUnifiedDiff(t *testing.T) {
 	pemA := "k: |\n  -----BEGIN OPENSSH PRIVATE KEY-----\n  AAAAB3NzaC1yc2EAAAADAQABAAAB\n  -----END OPENSSH PRIVATE KEY-----\nip: 1\n"
 	pemB := strings.Replace(pemA, "AAAAB3Nz", "BBBBZZZZ", 1)
 	d = unifiedDiff("p.yml", []byte(pemA), []byte(pemB))
-	if strings.Contains(d.Diff, "AAAAB3") || strings.Contains(d.Diff, "BBBBZZ") || strings.Contains(d.Diff, "BEGIN") || strings.Contains(d.Diff, "END OPENSSH") || !strings.Contains(d.Diff, "-  (hidden):") || !strings.Contains(d.Diff, "+  (hidden):") {
+	if strings.Contains(d.Diff, "AAAAB3") || strings.Contains(d.Diff, "BBBBZZ") || strings.Contains(d.Diff, "BEGIN") || strings.Contains(d.Diff, "END OPENSSH") || !strings.Contains(d.Diff, "-k: (hidden):") || !strings.Contains(d.Diff, "+k: (hidden):") {
 		t.Fatalf("%s", d.Diff)
 	}
 	// secret-looking values never appear in a diff

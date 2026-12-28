@@ -16,7 +16,8 @@ files in a Git repository. It gives you:
   detail pages with everything that references the record in tabs, rows you
   can open with the keyboard, in-place editing of enum / boolean / date cells,
   schema-driven create/edit/delete forms with searchable selects, tags and
-  suggestions; see [docs/design.md](docs/design.md) section 6). Every save is a Git commit with the editor's
+  suggestions, a question before unsaved changes are left behind, and
+  validation problems that lead to the field that is wrong; see [docs/design.md](docs/design.md) section 6). Every save is a Git commit with the editor's
   identity, pushed to your repository. Records live only in Git; what the
   server keeps for itself (local accounts, the audit log, preferences) is in
   `--state-dir`.
@@ -286,6 +287,11 @@ server's parser, the one `rackbook check` uses, decides on preview and save), re
 unified diff of `rackbook.yml`, what **you** would be afterwards (*Admin (by name)*), and warnings; **Save**
 then makes the change, with an optional commit message. The page is for administrators on a console session
 only: it is hidden for anyone else and the server answers `403` regardless (an auditor or an editor included).
+
+**Change role** on a row of the **Sign-ins** tab does the same for one person: pick Admin, Editor, Viewer or no entry of their own, see what
+they will be and what changes in `rackbook.yml`, and save. It only changes the entry that names the person, and the highest list with any
+match wins: an own entry never lowers a role that a group, an app role, `*@domain`, `*`, `local:*` or the legacy `auth.editors` gives, and
+the dialog says so. Above 8 people the list has a search box and role filters.
 
 - **One commit, as any other edit.** Saving is a single commit to `rackbook.yml` through the normal write path,
   with the `Edited-by` and `Edited-via` trailers and the audit `commit` event; the subject is
@@ -761,12 +767,12 @@ rackbook serve --auth oidc … \
 | `--infra-branch` | The branch followed, and the branch the editors commit to (default `main`) |
 | `--infra-ssh-key` | (Or use the [GitHub App](#github-app-instead-of-deploy-keys): its token for this clone is `contents: read`, and `contents: write` only for an edit.) The private key (give it a read-only deploy key) used to fetch this clone, and only this clone. It cannot be combined with `--infra-write`. It reaches git in `GIT_SSH_COMMAND` in the environment of the git process, not on a command line; a `known_hosts` file beside the key is used with strict host key checking when it exists |
 | `--infra-admins` | Comma-separated exact identities (no wildcards) who may use `/infra`, and optionally **one** `group:<id>` or `app-role:<value>` entry (see *Infra administrators by one group or app role*). This is **not** `auth.roles`, and it is never read from `rackbook.yml`, so nobody can grant it by editing the ledger. Needs `--auth oidc`: only a person who signed in with the console's OIDC login counts. API tokens (also the token of a listed person), MCP clients, OAuth access tokens, MCPHub, local accounts, passkey and Cloudflare Access identities are answered `403 forbidden`. Any other kind of entry (`*`, `*@domain`, `oauth:`, `mcphub:`, `local:`), a second claim entry, and a claim entry without the issuer, client and tenant pins are refused when the server starts |
-| `--infra-auditors` | Optional. Comma-separated exact identities who may **read** `/infra` but nothing more (needs `--infra-admins`). Same rules as `--infra-admins`: OIDC login sessions only (never a token, MCP client, OAuth token, passkey or Cloudflare Access identity), the identity provider pinned by the `--infra-oidc-*` flags below, never read from `rackbook.yml`. They read hosts, groups, certificates, IP lists, commits, the diffs of infra commits and the infra audit events. They get `403 forbidden` on the secrets (the list of key names, reveal, set, unset, re-encrypt), on the raw `host_vars` editor file (kept admin-only as defence in depth: it sends no content when the hide scan finds anything), and on every edit and revert. The boundary for plaintext in `host_vars` is that scan: a secret it does not recognise reaches an infra auditor through the host page (`GET /api/infra/hosts/{name}`) and through infra commit diffs, exactly as it reaches infra administrators A person on both lists is an administrator. Deploy it by adding the flag to the service's command line next to `--infra-admins`. It takes the same entries as `--infra-admins`, with its own single `group:`/`app-role:` entry; the two claim entries are independent of each other (one may be set without the other, and they may name different groups or roles) |
+| `--infra-auditors` | Optional. Comma-separated exact identities who may **read** `/infra` but nothing more (needs `--infra-admins`). Same rules as `--infra-admins`: OIDC login sessions only (never a token, MCP client, OAuth token, passkey or Cloudflare Access identity), the identity provider pinned by the `--infra-oidc-*` flags below, never read from `rackbook.yml`. They read hosts, groups, certificates, IP lists, commits, the diffs of infra commits and the infra audit events. They get `403 forbidden` on the secrets (the list of key names, reveal, set, unset, re-encrypt), on the raw `host_vars` editor file (kept admin-only as defence in depth: what the hide scan finds is masked or the content left out), and on every edit and revert. The boundary for plaintext in `host_vars` is that scan: a secret it does not recognise reaches an infra auditor through the host page (`GET /api/infra/hosts/{name}`) and through infra commit diffs, exactly as it reaches infra administrators A person on both lists is an administrator. Deploy it by adding the flag to the service's command line next to `--infra-admins`. It takes the same entries as `--infra-admins`, with its own single `group:`/`app-role:` entry; the two claim entries are independent of each other (one may be set without the other, and they may name different groups or roles) |
 | `--infra-oidc-issuer`, `--infra-oidc-client-id` | **Required** with `--infra-repo`. The identity provider (issuer URL) and the application (client ID) that infra administrators sign in with. A session counts only if it was issued under exactly this issuer **and** this client ID (and the claim and tenant below); anything else is `403`, however it was obtained. See *Why the identity provider is pinned* |
 | `--infra-oidc-identity-claim` | The ID token claim the administrators' identities are taken from (default `preferred_username`; `sub` for subject identities, which are then listed as `oidc:<sub>`). A session whose identity came from another claim is refused, so `auth.oidc.identity_claim` in the ledger cannot change who counts as an administrator |
 | `--infra-oidc-tenant` | The tenant (the `tid` claim) the administrators sign in from. **Required for an Entra issuer**, and a tenant GUID in `--infra-oidc-issuer` must equal it; optional for other providers (then a session without a tenant is expected). A session from another tenant is refused; `allowed_tenants` in the ledger is not trusted |
 | `--infra-write` | Turn on the editors. Needs `--github-app-id` (the App must have `Contents: read and write` on the infra repository) and cannot be combined with `--infra-ssh-key`; on a `--read-only` server the editors stay off |
-| `--sops-age-key-file` | The age identity file Rackbook edits the infra repository's SOPS secrets with (see *Editing secrets*); empty = the secrets editor is off. Needs `--infra-write`, `--state-dir` (the reveal limits are kept there) and the `sops` and `age-keygen` binaries (the container image has them, pinned and checksummed). Mount the file read-only; it is Rackbook's own key, generated on the host, never an administrator's key. Rackbook shows its public key on the secrets page, to be added as a recipient of every **host** rule in `.sops.yaml` (never the `secrets/admin.sops.yaml` rule) |
+| `--sops-age-key-file` | The age identity file Rackbook edits the infra repository's SOPS secrets with (see *Editing secrets*); empty = the secrets editor is off. Needs `--infra-write`, `--state-dir` (the reveal limits are kept there) and the `sops` and `age-keygen` binaries (the container image has them, pinned and checksummed). Mount the file read-only; it is Rackbook's own key, generated on the host, never an administrator's key. Rackbook shows its public key on a host's *Secrets* tab, to be added as a recipient of every **host** rule in `.sops.yaml` (never the `secrets/admin.sops.yaml` rule) |
 | `--infra-claims-absolute` | How long after a sign-in the `group:` or `app-role:` entry of `--infra-admins` or `--infra-auditors` counts (default and longest `24h`, shortest `1h`; anything else stops the server at start). It is set here, never read from `rackbook.yml`, so nobody who can edit the ledger can lengthen it |
 | `--infra-write-max-age` | How recent a person's sign-in must be for a write (default `12h`). An older session can still read; a write answers `403 reauth_required` and the console offers *Sign in again* |
 | `--infra-managed-group`, `--infra-agent-group` | The inventory group whose hosts must each have host_vars and a SOPS file and that must contain every host of every group (default `managed`), and the group that must list exactly the managed hosts (default `infra_agent`). A group the inventory does not have switches its rule off; `""` disables the rule |
@@ -779,10 +785,13 @@ What the pages show:
   whether `inventory/host_vars/<host>.yml` exists, joined with the hub's latest report per host
   (result, applied commit, time, message). A host whose applied commit is not the commit of the
   followed branch is marked *Behind main* (with `--infra-dir`: whose applied commit has a different
-  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page adds that host's `host_vars` file, copied
-  as read-only YAML (comments kept; values under secret-looking keys such as `token` or
-  `password`, and private keys, are replaced by `(hidden)`; SOPS files are never opened), and the
-  switches under `features:`.
+  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page has four
+  tabs: *Overview* (report and groups), *Configuration*, *Secrets* (infrastructure administrators, not auditors) and
+  *Console* (with `--infra-console`). With write access *Configuration* is the editor (see *Editing the infra
+  repository*). Without it the tab is read only: the switches under `features:` and, under *Advanced*, that host's
+  `host_vars` file, copied as YAML (comments kept; what the editor hides, such as values under keys like `token` or
+  `password` and private keys, is replaced by `(hidden)`, and a file the editor withholds is not shown; SOPS files are
+  never opened).
 - **Certificates** and **IP lists**: the hub's certificate names (owner, expiry, failing, last error) and
   lists (version, entry count, warnings).
 - **Commits**: the last 50 commits of the followed branch (with *Revert* when editing is on).
@@ -980,7 +989,7 @@ made by an older version carry no client ID and need one new sign-in after the u
 
 ### The remote console
 
-The console runs a short, fixed list of actions **on one machine**, through the infra hub, from the host's page under `/infra`:
+The console runs a short, fixed list of actions **on one machine**, through the infra hub, from the *Console* tab of a host's page under `/infra`:
 the status of a service, its last journal lines, the packages that can be upgraded, restart a service, update the package
 lists, upgrade the packages, repair an interrupted package install, and reboot. There is no shell and nothing else can be asked
 for. It is off unless `--infra-console` is given.
@@ -1010,7 +1019,11 @@ if Rackbook is killed or crashes does the audit log have the start and not the e
    that holds this key.
 3. Give each host its `age_public_key` in `inventory/host_vars/<host>.yml`, and make that key a recipient of the host's rule in
    `.sops.yaml`. Rackbook refuses a host whose key is missing, is not in the rule, or is also another host's `age_public_key`
-   (`host_key`).
+   (`host_key`). To check that no other host holds the key, Rackbook reads every host's `host_vars` files, in any form Ansible
+   loads (not group_vars or inline inventory variables). One host whose `host_vars` it cannot read as plain YAML (an Ansible Vault
+   file, a symlink, a subdirectory, a merge key, a repeated key), or one inventory host name it cannot map to a file (a range
+   such as `web[01:02]`, a `:port`), turns the console off for every host until it is fixed; the layout
+   `host_vars/<host>/vault` does this.
 4. Start Rackbook with `--infra-console --infra-console-socket <the hub's console socket> --infra-console-key-file <the key>`.
 
 ### Editing the infra repository
@@ -1020,7 +1033,19 @@ commit straight to the followed branch** (no pull request): the branch is applie
 so Rackbook checks the change itself first (below). No CI gate is assumed.
 
 - **Variables**: the raw YAML of `inventory/host_vars/<host>.yml`, with a diff to review before
-  anything is committed. A file that holds secret-looking values is never shown or edited here.
+  anything is committed (see *How an editor saves* below). In a file that holds secret-looking values, each hidden part is shown
+  as one line such as `api_token: (hidden-1)` (or `- (hidden-2)`, or `# (hidden-3)` for comments). Keep those lines as they are,
+  where they are, and edit the rest: a save puts the hidden lines back byte for byte. A save that would remove, move or change a
+  hidden part, or add a new value or comment that looks like a secret, is refused; make such changes in Git. A comment at the end
+  of a hidden list or mapping is hidden with it when it is indented deeper than the key or stands where the list's dashes are. A
+  plain `true`, `false` or empty value is never hidden for its key's name alone. The feature
+  switches work the same way (a feature that holds a hidden value cannot be turned off here). A file with something hidden whose
+  hidden parts cannot be told apart with certainty (for example one written as a single `{...}` mapping, with repeated keys, that is
+  not valid YAML, is not a mapping or has more than one document, in which a hidden value also appears elsewhere, or that is larger than 512 KiB) is neither
+  shown nor edited here. When a file is not one valid YAML mapping, every document and every line of it is searched; if nothing in it
+  looks like a secret, it is shown and edited as it is, so that it can be repaired. A save is not refused because text you typed
+  equals a hidden value (a refusal would confirm a guess); the file then holds that value in a visible place and, from the
+  next load on, is neither shown nor edited here until that is changed in Git.
 - **Feature switches**: a form generated from `features/<name>/feature.yml` (setting types, enum
   values, patterns, ranges, defaults, `required` and `required_when`; the format is the infra
   repository's `docs/feature-spec.md`). Saving a feature rewrites only its `features.<name>` entry; the
@@ -1029,11 +1054,53 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   without `--sops-age-key-file` they are refused.
 - **Groups**: a host × group table that adds or removes hosts under `all.children.<group>.hosts` in
   `inventory/hosts.yml`, again changing only those lines.
+- **SSH keys** (`/infra/ssh-keys`): the fleet's root SSH key list. It edits `infra_ssh_admin_keys` and
+  `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`, which the infra repository's role `ssh_admin_keys` writes into a
+  managed block of root's `authorized_keys` on the listed hosts. The page lists each key with its name, short type, `from` and
+  options (*Details* adds the SHA256 fingerprint, the full key, comment and exact type), adds a key from a pasted `.pub` line in a
+  dialog opened by *Add a key* (the type and fingerprint are shown before the key goes into the list; closing the dialog keeps what
+  was typed), removes a key, and ticks the managed hosts the list applies to. Beside a ticked host it says *Not saved* when the tick
+  differs from the saved list, else *Applied*, *Waiting*, *Failed* or, when it is not known which commit failed, *Last run failed*, from the
+  host's last report and the followed branch, or nothing when that does not tell: the hub or the repository is not current, the
+  branch has moved since the list was read, the host is not managed, or its applied commit is unknown. A list that names no host is not written anywhere, and the page says so. Only those
+  two variables change: every other value of `all.yml` is kept, and so are the other lines, comments and the text of every
+  entry that did not change, when the lists are in block form (a one-line `[..]` list becomes block form). A layout the editor cannot edit that
+  way, which would need the whole file re-encoded, is refused: edit it in Git. The checks are the role's own (`roles/ssh_admin_keys/filter_plugins/ssh_admin_keys.py`, `docs/ssh-admin-keys.md`
+  section 1), run on the whole tree before the commit: the list is never empty (an empty list would lock everyone out), names are
+  `[a-z0-9][a-z0-9-]{0,63}` and unique, a key is one `type base64 [comment]` line of type `ssh-ed25519`,
+  `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256` or `sk-ecdsa-sha2-nistp256@openssh.com` that decodes (no RSA, no options in the
+  line), no key twice, `options` only `no-touch-required` and `verify-required` and only on `sk-` keys, `from` only IP addresses and
+  CIDRs with no host bits set, and every host is a managed host and listed once. The commit subject names what changed
+  (`infra(group_vars/all): ssh admin keys +alice-laptop -old-key; hosts +beta`), never a key. `all.yml` can be written only
+  by this editor, and `infra_ssh_*` stays refused in `host_vars`, `hosts.yml` and every other `group_vars` file (`vars.infra_key`,
+  `ssh.location`), because the role reads them only from `all.yml`. Names, hosts and `from` are written double-quoted (an unquoted `yes` or `1:2:3:4:5:6:7:8` would not be text for Ansible, and one already in the
+  file is refused, `ssh.plain_scalar`); a comment in a pasted key line is dropped, since the role writes the entry's name as the comment. Host
+  names are checked against the group named `managed`, as the role does. Only the secret findings under `infra_ssh_*` count as this edit's own: other
+  findings already in `all.yml` stay warnings, so a save needs no secret-scan confirmation for them. Infra auditors see the list read-only.
+  A commit of this editor is not offered a *Revert* button. Removing
+  a host from the list removes the managed block on it at the agent's next run: keep another way in.
 - **History**: each commit that only touched files these editors own gets a *Revert* button, which
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
 
-Only `inventory/hosts.yml`, `inventory/host_vars/*.yml` and (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` can be written. `group_vars` are shown but never
+**How an editor saves.** On the SSH keys and groups pages and a host's *Configuration* tab nothing is committed while you edit: a bar at the bottom counts the
+unsaved changes and offers *Discard* and *Check and save*. The diff, the checks, the statement that the save is one commit straight
+to the branch, the secret-scan confirmation and the final commit
+button (also for a revert) open in a dialog, so the form cannot change between the review and the commit. On the *Configuration* tab
+`host_vars` (under *Advanced*) and the feature switches write one file, so only one of them holds unsaved changes at a time. After a save the page
+says which commit it made and, for each host it affects, whether the hub has heard that it applied it (*Waiting*, *Applied*,
+*Failed*, *No report* or *Status unavailable*); hosts usually apply a change within a few minutes. A revert links to the hosts page
+instead. A host's *Secrets* tab shows the result next to the control used.
+
+Leaving a page or a host's tab with unsaved changes (also a secret value typed but not saved), or closing or reloading the tab, asks first.
+Signing in again by single sign-on or with a local account leaves the page, whether you choose to or the session has run out:
+the unsaved changes are kept in the tab's `sessionStorage` for up to 30 minutes and restored for the same person on the same
+page, with the file version they were made on, so a file changed in between is a conflict and is not overwritten. Secrets are
+never stored: not a value from the *Secrets* tab, not a secret feature setting, and not a `host_vars` text that looks secret (the
+page says so before you sign in again, and asks before it leaves). Signing out from the user menu does not keep anything.
+
+Only `inventory/hosts.yml`, `inventory/host_vars/*.yml`, (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` and, through the SSH keys editor
+alone, the two `infra_ssh_admin_*` variables of `inventory/group_vars/all.yml` can be written. `group_vars` are otherwise shown but never
 edited here: they legitimately hold templating and connection variables (`ansible_connection`), which the
 rules below refuse in a file Rackbook writes.
 
@@ -1046,9 +1113,11 @@ identity provider: a fresh sign-in is the second factor.
 **Fresh sign-in.** Some actions on /infra will need more than a recent session: a *fresh sign-in*, which means the identity
 provider itself authenticated the person within the last 12 hours, by the `auth_time` claim of the ID token. Any sign-in counts
 when its `auth_time` says so, including one the provider renewed silently from its own session, so signing in once in the morning is
-enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=0` to the request, then reads the
+enough; to renew it, sign in again through the link below (`?fresh=1`), which forces the provider to ask. The sign-in link is `/auth/oidc/start?fresh=1`. Rackbook adds `prompt=login` and `max_age=600` to the request (and, when the current session is a single sign-on one whose
+identity claim is `preferred_username`, `upn` or `email`, `login_hint` with that name (not the `#EXT#` name of an Entra guest), so the provider can fill it in; it does not bind who signs in), then reads the
 `auth_time` claim of the ID token and refuses the sign-in (`not_fresh`; the session the person already had stays as it is) unless
-that time is recent. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:
+that time is no earlier than a minute before the attempt began. `max_age` is not 0 because Microsoft Entra likely (not confirmed
+on a tenant) ends the ID token's life at about `auth_time` plus `max_age`, which would make the token expired on arrival. So **the identity provider must return `auth_time`**. For Microsoft Entra it is an optional ID token claim:
 add `auth_time` under *Token configuration* of the app registration; without it every fresh sign-in is refused. Whether a second
 factor is asked again depends on the provider's own policy (for example Conditional Access); `prompt=login` makes it ask for the
 first factor again, nothing more. What counts is whatever the provider counts as an authentication: device single sign-on or a
@@ -1058,13 +1127,13 @@ identity (a local account, a token). Nothing uses the fresh sign-in yet, so this
 
 #### Editing secrets
 
-With `--sops-age-key-file` the infra administrators also get a **Secrets** page per host
-(`/infra/hosts/<host>/secrets`), which edits `secrets/<host>.sops.yaml` with SOPS. Rackbook has **its own
+The **Secrets** tab of a host's page (`/infra/hosts/<host>/secrets`, infra administrators only) edits
+`secrets/<host>.sops.yaml` with SOPS when `--sops-age-key-file` is set; without it the tab says so. Rackbook has **its own
 age key**, generated on the host and mounted read-only; it is not the administrators' key. The
-coordinator adds the public key (shown on the page, and logged at start) as a recipient of every
+coordinator adds the public key (shown on the tab, and logged at start) as a recipient of every
 **host** rule of `.sops.yaml` and runs `sops updatekeys` on those files. It never goes into the
 `secrets/admin.sops.yaml` rule: that file (the CI signing key backup) is admin-only, and Rackbook refuses
-the name `admin` outright; until then the page says the file cannot be
+the name `admin` outright; until then the tab says the file cannot be
 decrypted and offers nothing but the key names.
 
 - **Which files.** Only `secrets/<host>.sops.yaml` of a host that is in the inventory **and** in the managed
@@ -1127,23 +1196,30 @@ console in the current language and nothing is committed):
 - every managed host has a `host_vars` file and `secrets/<host>.sops.yaml`;
 - **host_vars are evaluated by Ansible as root on every machine, so**: no key or string value at any depth
   (block scalars included) contains `{{`, `{%` or `{#`, and no top-level key starts with `ansible_`
-  (connection, privilege and interpreter variables), no top-level key starts with `infra_agent_`, `infra_console` or
-  `infra_hub_` (the agent, the remote console and the hub are set in `group_vars`; only `infra_hub_release`, which pins a release, may
+  (connection, privilege and interpreter variables), no top-level key starts with `infra_agent_`, `infra_console`,
+  `infra_hub_` or `infra_ssh_` (the agent, the remote console and the hub are set by a PR in `group_vars`, the admin SSH keys on the SSH keys page; only `infra_hub_release`, which pins a release, may
   be set per host; refused as `vars.infra_key`);
 - the same variable checks apply to every variable `inventory/hosts.yml` carries (`all.vars`, the `vars:` of every group at any
   depth, and every host entry that is a mapping), where what was already committed stays a warning and what an edit adds is refused,
-  a revert included; a host is not added to a group whose `group_vars` set `infra_agent_*` or `infra_console*` variables
+  a revert included; a host is not added to a group whose `group_vars` set `infra_agent_*`, `infra_console*` or `infra_ssh_*` variables
   (`inventory.switch_group`);
 - no anchors, aliases, merge keys (`<<`) or explicit YAML tags in a file Rackbook writes (they would hide
   values from the checks below);
 - each `features.<name>` entry exists in `features/` and its settings fit `feature.yml`: known keys,
   types, enum values, whole-string patterns, `min`/`max`, 512 characters at most, no control
   characters, no `{{`, `{%` or `{#`, required settings (also `required_when`), no secret settings;
-- Rackbook's secret scan on `host_vars` and `group_vars` (a heuristic finding may be confirmed by the editor).
+- `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`, when either is set, follow the role's rules
+  (`ssh.*` codes: see the API reference), and `infra_ssh_*` in any other `group_vars` file is an error (`ssh.location`);
+- Rackbook's secret scan on `host_vars` and `group_vars` (a heuristic finding may be confirmed by the editor; the `key` of an SSH admin
+  key entry that is a plain public key line is not taken for a token).
 
 What an edit writes must pass every check, whatever state the file was in. Problems the repository
 already had in files the edit does not write are shown as warnings and do not block it. Diffs and revert
-previews hide secret-looking values and whole PEM blocks, and a revert is refused for files that hold such values.
+previews hide secret-looking values and whole PEM blocks (a `host_vars` or `group_vars` file is hidden at least as much as its editor
+hides it, as are `inventory/hosts.yml` and `group_vars/all.yml`, and one that cannot be masked shows only that it changed; so does a
+change between a version that is not valid YAML and one with hidden values, and, when both versions come from Git, one where a hidden
+text of 4 characters or more in one version is visible only in the other), and a revert of a file that holds such values is refused unless it leaves every hidden part exactly as it
+is. A secret scan finding inside a hidden part that the edit leaves unchanged, at the same place as before, is a warning.
 
 **Conflicts.** The editor sends the version of each file it loaded. Rackbook fetches, resets its
 clone to the branch, and refuses the edit with `409 conflict` and a diff when a file changed since.
@@ -1543,10 +1619,10 @@ invite). There is no e-mail and no "forgot password": a lost factor is an admini
 
 **Re-authentication.** `/auth/local/reauth` is the same one-step form for a person who is signed in; three failures end every
 session of the account. A local account that did not fully authenticate within `auth.local.reauth_window` is answered `403
-reauth_required` when it creates an API token, saves roles or the sign-in settings, changes its own account or an account in
-**Users**, or approves an OAuth/MCP client; the console opens the page and comes back. A single sign-on session is asked the same,
-at the provider, when it creates an API token, saves roles or the sign-in settings, runs the OIDC test sign-in or changes an
-account in **Users**.
+reauth_required` when it creates an API token, changes its own account or approves an OAuth/MCP client; a single sign-on session is
+asked the same, at the provider, when it creates an API token or runs the OIDC test sign-in. Saving roles or the sign-in settings and
+changing an account in **Users** need a fresh sign-in instead (`403 fresh_signin_required`). In **Tokens**, **Users** and **Sign-in &
+security** the prompt is next to the button and opens a new tab; **My account** and the MCP approval go to the page and come back.
 
 **Revocation.** Disabling, removing or resetting an account (any scope), and `recover`, revoke every API token it created and
 every OAuth/MCP grant it approved. The block is the account store's own revocation list, written in the same audited change and
@@ -1628,7 +1704,7 @@ rules only remove the first guesses ([docs/design-local-accounts.md](docs/design
 
 ### The Sign-in & security page
 
-**Sign-in & security** in the admin menu (`/admin/signin`, administrators only: an auditor with no admin role, a viewer or an editor gets `403`;
+**Sign-in & security** under Settings in the sidebar (`/admin/signin`, administrators only: an auditor with no admin role, a viewer or an editor gets `403`;
 an API token and an OAuth or MCP access token never reach it) edits everything above and the single sign-on provider, with no
 restart. Its two tabs follow the design (docs/design-local-accounts.md, section 9):
 
@@ -1642,8 +1718,12 @@ restart. Its two tabs follow the design (docs/design-local-accounts.md, section 
 **Saving** is a commit to `rackbook.yml` through the same path as the role editor (`yamledit`: comments, key order and layout stay; only the
 lines of the keys that change are touched), after a diff of the file and the list of keys that change. With `write.mode: pr` it opens a
 pull request, and nothing changes until it is merged. A stale draft is a conflict (reload and make the change again), a `rackbook.yml`
-that does not load pauses the page, and saving needs a **recent authentication** (`403 reauth_required`; a person from single
-sign-on signs in at the provider again). Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
+that does not load pauses the page, and saving needs a **fresh sign-in** (`403 fresh_signin_required`).
+While there are unsaved changes a bar with **Check and save** stays at the bottom of the page; the diff and the keys that change are
+reviewed in a dialog. Rarely used settings are folded; a block with a changed, wrong or refused setting, or a warning, stays open.
+When a sign-in is too old (here, in **Tokens** and in **Users**), the prompt is next to the button pressed and opens the sign-in page in a new
+tab: what was typed stays, and the person presses the button again. **My account** and the approval of an MCP client go to the page and
+come back. Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
 
@@ -1706,8 +1786,8 @@ an administrator can do is what `rackbook accounts` does, by the same code, with
   with *Retry now*, is retried every minute and at start, and keeps the account from being enabled until it is done.
 - **What it refuses.** Disabling, removing or resetting **yourself**, and disabling, removing or resetting the **last active local administrator** while local accounts are the
   only way in as an administrator (`sso_only` in force, or no single sign-on), are refused (`not_yourself`, `last_local_admin`); the command line is the way out of a lockout
-  (`rackbook accounts recover`). Every change needs a **recent authentication** (`403 reauth_required`: a local account re-authenticates with its password and second factor;
-  a person from single sign-on signs in at the provider again, within `auth.local.reauth_window`; the same holds for saving roles, the sign-in settings and creating API tokens; approving an MCP client is the one exception) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
+  (`rackbook accounts recover`). Every change needs a **fresh sign-in** (`403 fresh_signin_required`, the same as saving roles and the sign-in settings; creating an API token
+  needs one within `auth.local.reauth_window`, `403 reauth_required`) and fails closed (`503 audit_unavailable`) while the audit log cannot be written.
   The API is in [docs/api.md](docs/api.md#local-accounts-users-and-my-account-apiadminaccounts-apiaccountlocal).
 
 ### My account (a local account)
@@ -1928,7 +2008,7 @@ them, `audit/index.json`, is updated as the log grows; it can be deleted at any 
 |---|---|
 | `GET /api/activity` | `since`, `until` (RFC 3339 or `YYYY-MM-DD`; a date for `until` includes that whole day, UTC), `identity`, `area` (`ledger`, `infra`, `audit`; repeat it or separate with commas), `collection`, `id` (needs `collection`; commits with that exact `Record` trailer), `limit` (default 50, at most 200), `cursor`. Answers `{"items": [...], "cursor": "...", "areas": [...], "audit": true}`; `cursor` is absent on the last page. `collection` leaves out infra and audit rows, which belong to no collection. |
 | `GET /api/activity?format=jsonl` | Admins and auditors. The same filters, no cursor: every match, one JSON object per line, as `application/x-ndjson` with `Content-Disposition: attachment`. It stops at 50 000 rows, or when its work budget is spent, with a last line `{"truncated":true}`. |
-| `GET /api/activity/commit/{area}/{hash}` | What a commit changed (`ledger` or `infra`): the files with status and unified patch. The patches together are capped at 256 KiB (a file that crosses it says `truncated`), at most 200 files. Files under `.rackbook/` are left out for everyone but admins and auditors, and a commit with nothing else is a `404`. In the infra repository SOPS and vault files, and anything under `secrets/`, are listed as changed without a patch, and values that look like secrets are hidden in the others. |
+| `GET /api/activity/commit/{area}/{hash}` | What a commit changed (`ledger` or `infra`): the files with status and unified patch. The patches together are capped at 256 KiB (a file that crosses it says `truncated`), at most 200 files. Files under `.rackbook/` are left out for everyone but admins and auditors, and a commit with nothing else is a `404`. In the infra repository SOPS and vault files, and anything under `secrets/`, are listed as changed without a patch, and values that look like secrets are hidden in the others. A `.yml`, `.yaml` or `.json` file anywhere, any file in `inventory/host_vars/` or `inventory/group_vars/`, and a file with exactly the content of one of these in the same commit (a rename) is judged as a whole, before and after the commit, by the rule of the editor. With something hidden on either side, its patch is made with the masking of the editor, so a value that spans lines stays hidden; it is listed without its patch (`hidden`) when it cannot be masked (a playbook or JSON file that holds something secret-looking, for example), when a text of 4 characters or more hidden on one side is visible only on the other (a renamed key), or when it is larger than 1 MiB before or after. With nothing hidden it gets git's patch. At most about 8 MiB of such files are read for one commit; the rest say `truncated`. In every other file the hiding works line by line |
 | `GET /api/audit/status` | Admins and auditors: `{"enabled", "ok", "problems": [...], "lastSeq"}`: the recorded chain problems nobody has acknowledged. |
 | `POST /api/audit/ack` | Admins only (an auditor gets `403`), signed in (not with an API token), not on a read-only server: `{"through": <seq>}` acknowledges the recorded problems whose `chain_problem` line has that seq or a lower one. `409` when there is no audit log or nothing waits to be acknowledged. |
 
@@ -1961,7 +2041,7 @@ keeping its month from the retention.
 
 ## Record history, restore and deleted records
 
-On a record page, **History** is the version timeline of that record: one entry for each commit that changed
+On a record page, **History** (folded until opened) is the version timeline of that record: one entry for each commit that changed
 it, newest first, with the time, the person, the commit subject, and the change **field by field** against the
 commit's parent: fields added, removed and changed, with the old and the new value (nested fields are named by
 path, such as `ports[2].proto`; a long value is collapsed). A commit that created the record, deleted it or renamed it
@@ -2019,7 +2099,8 @@ current record's hash, so a change made in the meantime is the usual conflict.
 
 **Deleted records.** On a collection's page, *Deleted records* lists the records whose last change removed them: the
 id (redacted if needed), when, by whom (verified or not), a few fields of the last version, and *Restore*, which
-brings the record back as an add with `Restored-from`. A record that was deleted and added again is not listed; a
+brings the record back as an add with `Restored-from`. The notice shown after deleting a record offers the same
+*Restore*. A record that was deleted and added again is not listed; a
 rename is not a deletion. Finding them reads the collection file's whole history, so the result is kept, with the
 summary fields already hidden and redacted in each entry, so that serving the list reads nothing from Git except
 checking, once per commit, that the commits it names are on the tracked branch (an entry that is not drops the cache and
@@ -2617,7 +2698,8 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
 - `rackbook serve`：网页控制台（简体中文、繁体中文、英文），可搜索、筛选、排序；设备详情页用标签页列出它的内网地址和
   服务端口等相关记录（带数量、搜索、分页，适用于所有记录的“通用”条目单独一页）；列表里的枚举、
   布尔、日期、标签单元格可直接修改；新增 / 编辑 / 删除表单按 Schema 校验（可搜索下拉、标签多选、
-  已有值提示、端口列表），保存即提交到 Git（作者为编辑者）并推送。
+  已有值提示、端口列表），保存即提交到 Git（作者为编辑者）并推送；有未保存的改动时离开会先询问，
+  “校验问题”可直接定位到出错的字段。
 - `rackbook mcp`：MCP 服务，让 AI 读取台账。工具名统一为 `<族>_<动作>`（`ledger_info`、`collections_list`、
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
   `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
@@ -2705,7 +2787,7 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 固定的那一个（签发方、客户端 ID、身份声明 `--infra-oidc-identity-claim` 和租户 `--infra-oidc-tenant` 都来自命令行，不来自台账里可被改动的 `auth.oidc`）；API 令牌、MCP、OAuth 令牌一律 `403`。`--infra-admins`（以及各自独立的 `--infra-auditors`）除了具体身份，还可以再带**最多一个** `group:<id>` 或 `app-role:<值>`：在 Entra 里改这个用户组或应用角色就能增减管理员，不必重新部署；它要求签发方、客户端和租户都已固定，只对 OIDC 浏览器会话有效（令牌、OAuth、MCPHub、本地账号永远不行），用户组或应用角色被截断时视为不匹配；仅靠它得到的权限在登录后 `--infra-claims-absolute`（默认且最长 24 小时，最短 1 小时，只在命令行设置、不读 `rackbook.yml`）失效，需重新登录。代价是：谁能改这个 Entra 用户组或应用角色的分配，谁就能让任何人成为每台主机的 root，所以应使用只有指定负责人能修改的专用用户组，或由指定 Entra 管理员分配的应用角色（详见上文 *Infra administrators by one group or app role*）。
 加上 `--infra-write` 后，管理员还能编辑 host_vars、按 `feature.yml` 生成的功能开关表单和主机分组，并在提交历史里还原某次提交：
 每次保存就是一个直接提交到主分支的提交（作者是登录的人，带 `Edited-by`、`Edited-via`、`Files` 尾注），提交前由
-Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*`、`infra_agent_*`、`infra_console*`、`infra_hub_*`（`infra_hub_release` 除外）变量（`vars.infra_key`），`inventory/hosts.yml` 里的 `vars:` 与主机条目同样检查（回退也一样），不能把主机加入 group_vars 设有 `infra_agent_*`/`infra_console*` 的组，不许有锚点、别名、合并键；group_vars 不可编辑），写入需要最近
+Rackbook 自己检查（YAML、重复键、清单形状、受管主机的 host_vars 与 SOPS 文件、功能设置、密钥扫描；host_vars 里不许有模板语法和 `ansible_*`、`infra_agent_*`、`infra_console*`、`infra_hub_*`（`infra_hub_release` 除外）、`infra_ssh_*` 变量（`vars.infra_key`），`inventory/hosts.yml` 里的 `vars:` 与主机条目同样检查（回退也一样），不能把主机加入 group_vars 设有 `infra_agent_*`/`infra_console*`/`infra_ssh_*` 的组，不许有锚点、别名、合并键；group_vars 除 `all.yml` 里的 `infra_ssh_admin_keys`/`infra_ssh_admin_hosts`（只能在“SSH 公钥”页编辑）外不可编辑），写入需要最近
 `--infra-write-max-age`（默认 12 小时）内登录过。密钥（SOPS）的编辑见 v0.7.4：加上 `--sops-age-key-file`（Rackbook 自己的 age 密钥，镜像里自带固定版本的 `sops` 与 `age`）后，每台主机多一个“密钥”页，只列键名；“查看”单独请求、不缓存、限速并写审计（不含值）；设置、删除各是一次提交；功能里 `secret: true` 的设置写入 `feature_<功能>_<设置>`。状态文件（`--hub-status-file`）超过 3 分钟
 没更新时显示“状态不可用”。详见上面的 *Infrastructure view and editors*。
 

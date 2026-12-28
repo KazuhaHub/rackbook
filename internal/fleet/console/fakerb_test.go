@@ -12,13 +12,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -169,36 +167,19 @@ func (s *rbSide) sendRaw(b []byte) {
 	}
 }
 
-// peerGone reports whether err is what a write or a read gets when the other end has legitimately gone away: the agent ended
-// the session and closed the stream (an HTTP/2 stream says "client disconnected", a pipe is closed). Nothing else counts.
-func peerGone(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
-		return true
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "client disconnected") || strings.Contains(msg, "stream closed") ||
-		strings.Contains(msg, "broken pipe") || strings.Contains(msg, "connection reset")
-}
-
-// sendEnd writes the end message of a session whose work is done. The agent may have ended the session already (after a fault,
-// the agent's own limits and so on), and a stream that the agent has closed refuses the write: that is not a failure of the
-// test, the end is only a courtesy and what follows (expectEOF) is the proof that the connection ends. Any other error fails it.
-func (s *rbSide) sendEnd(reason string) {
+// sendEnd ends the session. The agent hangs up as soon as it has read the line, which can be before the flush of it has returned: that
+// failure is not one. The caller checks that the agent did read it (waitEnded).
+func (s *rbSide) sendEnd(fields map[string]any) {
 	s.t.Helper()
-	m := map[string]any{"type": "end"}
-	if reason != "" {
-		m["reason"] = reason
-	}
-	b, err := json.Marshal(m)
+	msg := map[string]any{"type": "end"}
+	maps.Copy(msg, fields)
+	b, err := json.Marshal(msg)
 	if err != nil {
 		s.t.Fatal(err)
 	}
 	s.tc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if _, err := s.tc.Write(append(b, '\n')); err != nil && !peerGone(err) {
-		s.t.Fatalf("fake rackbook: write: %v", err)
+	if _, err := s.tc.Write(append(b, '\n')); err != nil {
+		s.t.Logf("fake rackbook: write of the end: %v", err)
 	}
 }
 

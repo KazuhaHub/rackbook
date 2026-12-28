@@ -631,8 +631,9 @@ Public endpoints (no session):
     ends every session of the account and clears the cookie), `401 login_required` without a local session.
   - **`403 reauth_required`** `{"error", "message", "reauth": "/auth/local/reauth?return=<path>"}` is what a local session whose
     last full authentication is older than `auth.local.reauth_window` (default 10 minutes) gets from `POST /api/admin/tokens`,
-    `POST /api/admin/roles`, `POST /api/admin/signin`, `POST /api/admin/signin/sso/test` and `POST /api/oauth/consent` with `approve: true` (the consent request is not used up). The console goes
-    to `reauth` and comes back to `return`.
+    `POST /api/admin/signin/sso/test` and `POST /api/oauth/consent` with `approve: true` (the consent request is not used up). The console sets
+    `return` itself: in Tokens and Sign-in & security it offers the page in a new tab next to the button, elsewhere it goes there and comes back.
+    Saving roles and the sign-in settings answers `403 fresh_signin_required` instead.
 - `GET /branding/logo`, `GET /branding/favicon` — the images of `branding.logo` and
   `branding.favicon` (also public; GET and HEAD only). They carry the exact
   `Content-Type`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-cache`, an
@@ -642,10 +643,10 @@ Public endpoints (no session):
   `/branding/logo` answers `404` (the console then shows its default mark).
 - `GET /auth/oidc/start[?return=<path>]` — redirects to the IdP and sets the
   `__Host-rackbook_login` binding cookie. `return` must be a same-origin path.
-  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=0`); the callback then needs the ID
-  token's `auth_time` to be recent, else it redirects to `/auth/login?error=not_fresh` (and writes `login_refused` with reason
+  With `fresh=1` it asks the provider to sign the person in again (`prompt=login`, `max_age=600`, and `login_hint` with the name of the current single sign-on session when its identity claim is `preferred_username`, `upn` or `email`, except the `#EXT#` name of an Entra guest); the callback then needs the ID
+  token's `auth_time` to be no earlier than a minute before the attempt began and no more than a minute in the future, else it redirects to `/auth/login?error=not_fresh` (and writes `login_refused` with reason
   `not_fresh`) and leaves the session the person had as it is. A fresh sign-in puts `auth_time` in the session (`fsh`) and its `login`
-  event carries the detail `fresh`; an ordinary sign-in carries the ID token's `auth_time` the same way when it is sane (not in the future, not after the token's own `iat`), and none without it. Its `login` event then carries the detail `auth_time:<unix seconds>` instead of `fresh`, so the audit trail shows the provider's own authentication time; it gives a fresh sign-in only while that time is within the window (12 hours). A gate that needs one answers `403 fresh_signin_required`
+  event carries the detail `fresh`; an ordinary sign-in carries the ID token's `auth_time` the same way when it is not more than a minute in the future (the token's `iat` is not compared with it), and none without it. Its `login` event then carries the detail `auth_time:<unix seconds>` instead of `fresh`, so the audit trail shows the provider's own authentication time; it gives a fresh sign-in only while that time is less than the window (12 hours) old. A gate that needs one answers `403 fresh_signin_required`
   `{"message", "signin": "/auth/oidc/start?fresh=1&return=/", "maxAgeSeconds": 43200, "signedInAt"?}` (not `reauth_required`: the console
   does not redirect by itself); for an identity that is not a single sign-on session (a local account, a token) it answers
   `403 fresh_signin_unavailable` `{"message"}` with no `signin` link, because no sign-in at the provider can make it fresh.
@@ -788,7 +789,7 @@ area is decided in one place (`canSee` in `internal/api/activity.go`):
 
 - `GET /api/activity?since&until&identity&area&collection&id&limit&cursor` → `{items, cursor?, areas, audit, scanned}`. `areas` lists what the caller may name; another area is `403 forbidden`.
 - `GET /api/activity?format=jsonl` → every match as `application/x-ndjson`. Admins and auditors; `403` for everyone else.
-- `GET /api/activity/commit/{area}/{hash}` → `{area, hash, files, moreFiles}`. `ledger`: `.rackbook/` files only for admins and auditors. `infra`: infra administrators and infra auditors (secret files are listed without a patch).
+- `GET /api/activity/commit/{area}/{hash}` → `{area, hash, files, moreFiles}`. `ledger`: `.rackbook/` files only for admins and auditors. `infra`: infra administrators and infra auditors. A file is `{path, status, patch?, truncated?, hidden?}`; `hidden: true` says the patch is left out on purpose: secret files, and a file judged as a whole that may hold a secret and cannot be masked, that hides on one side of the commit a text of 4 characters or more visible only on the other, or that is larger than 1 MiB before or after. Judged as a whole are `.yml`, `.yaml` and `.json` files anywhere, every file in `inventory/host_vars/` or `inventory/group_vars/`, and a file with the same content as one of these in the commit (a rename). With something hidden before or after, the patch is made with the masking of `GET /api/infra/hosts/{name}/vars`: a hidden part is one `(hidden):<mark>` line. The mark changes when the part does; it is different in every answer, so marks of two answers cannot be compared. With nothing hidden the patch is git's own. At most about 8 MiB of these files are read for one commit; those after it are `truncated` without a patch. In other files secret-looking values are hidden line by line.
 - `GET /api/audit/status` → `{enabled, ok, problems, lastSeq, failed?}`. Admins and auditors. A problem is `{kind, seq, file?, detail?, recordedAt}`; `kind` is `edited`, `missing`, `reordered`, `cut_from_end`, `head_mismatch`, `first_file_mismatch` or, with the optional daily anchor (README, *The daily anchor*), `anchor_mismatch`, `anchor_ahead`, `anchor_invalid`, `anchor_rewritten` (`detail` names the commit), `anchor_unreadable` (the anchors could not be read or checked; `detail` gives the reason) or `anchor_more` (`seq` is the anchored seq and `detail` names its day).
 - A daily anchor is an ordinary Activity row in the `ledger` area: `subject` `audit: anchor seq <N>`, `identity` `rackbook-audit-anchor`, `method` `system`, `state` `only`, so it follows the same visibility as any `.rackbook/` commit (admins and auditors) in every list, history and diff.
 - `GET /api/audit/identities` → `{enabled, max, identities: [{identity, name?, role, auditor?, lastSignIn, method}]}`, the content of `audit/identities.json`, most recent sign-in first (`max` is the cap, 5 000: past it the oldest sign-ins are dropped). `role` is the effective role the last time Rackbook looked (`none`, `viewer`, `editor`, `admin`), `auditor` is the `auth.auditors` flag then. No groups and no claims. **Admins and auditors**, like the sign-in events it summarises (`seeAudit`); every other role, and a token, gets `403 forbidden`. `enabled: false` and no entries without `--state-dir`.
@@ -823,18 +824,18 @@ listed person included, gets `403 forbidden`. None is on `/mcp`. `/api/meta` tel
 Every route is in one of three classes:
 
 - **read**: infra administrators and infra auditors (`--infra-auditors`, the same pinned provider and OIDC sessions only): `GET /api/infra/hosts`, `…/hosts/{name}`, `…/certs`, `…/iplists`, `…/commits`, `…/groups`, `…/features`, `…/write`, and `GET /api/activity/commit/infra/{hash}`. For an infra auditor `GET /api/infra/write` answers `{enabled: false, secrets: false, fresh: false, auditor: true}` and `canRevert` in the commits is false; `user.infraAuditor: true` marks them in `/api/meta`.
-- **secret**: infra administrators only; an infra auditor gets `403 forbidden`: `GET …/hosts/{name}/secrets`, `POST …/secrets/reveal|set|unset|reencrypt`, and `GET …/hosts/{name}/vars` (the editor's raw host_vars file; it sends no content when the hide scan finds anything, and is admin-only as defence in depth). The hide scan is the boundary: a plaintext secret it does not recognise reaches an infra auditor through `GET /api/infra/hosts/{name}` (`vars`) and infra commit diffs, as it reaches infra administrators.
+- **secret**: infra administrators only; an infra auditor gets `403 forbidden`: `GET …/hosts/{name}/secrets`, `POST …/secrets/reveal|set|unset|reencrypt`, and `GET …/hosts/{name}/vars` (the editor's raw host_vars file; what the hide scan finds is masked or the content left out, and is admin-only as defence in depth). The hide scan is the boundary: a plaintext secret it does not recognise reaches an infra auditor through `GET /api/infra/hosts/{name}` (`vars`) and infra commit diffs, as it reaches infra administrators.
 - **write**: infra administrators only (with a recent sign-in): every other `POST` (`…/vars`, `…/features/{feature}`, `…/groups`, `…/commits/{hash}/revert`). A refused attempt is audited.
 
-`hub` is `{state: ok|stale|missing|invalid, error?, time?, ageSeconds}`, the state of the hub's
+`hub` is `{state: ok|stale|missing|invalid, error?, time?, ageSeconds, unconfigured?}` (`unconfigured`: no `--hub-status-file`, the state is then `missing`), the state of the hub's
 status file. Anything but `ok` means its data is not current: `report` is left out and `certs`
 and `lists` are empty. `repo` is `{branch, head?, syncedAt, error?}`: the commit the clone is at
 and the last successful and failed refresh.
 
 | Request | Answer |
 |---|---|
-| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind, commitUnknown?}]}`. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` (with `--infra-dir`: when its `infra/` tree differs from the tip's; `commitUnknown` is then true when the applied commit is not in the clone at all) |
-| `GET /api/infra/hosts/{name}` | `{repo, hub, host: {name, groups, hasVars, vars?, features: [{name, enabled, settings?}], hidden}, report?, behind, commitUnknown?}`. `vars` is the host_vars file as YAML with secret-looking values replaced by `(hidden)` (`hidden` counts them). `404` for a name that is not in the inventory |
+| `GET /api/infra/hosts` | `{repo, hub, hosts: [{name, groups, hasVars, features, report?, behind, commitUnknown?, managed}]}`. `managed`: in the managed group (`--infra-managed-group`; every host when that is `""`), so expected to report. `features` are the enabled names under `features:`; `report` is the hub's latest `{appliedCommit?, result, message?, time, receivedAt?, features?}`; `behind` is true when the applied commit is not `repo.head` (with `--infra-dir`: when its `infra/` tree differs from the tip's; `commitUnknown` is then true when the applied commit is not in the clone at all) |
+| `GET /api/infra/hosts/{name}` | `{repo, hub, host: {name, groups, hasVars, vars?, features: [{name, enabled, settings?}], hidden}, report?, behind, commitUnknown?}`. `vars` is the host_vars file as YAML with `(hidden)` for each part that `GET …/vars` hides (`hidden` is the same number there); the features' `settings` have it in the same places. A file that `GET …/vars` withholds (`hidden > 0` and no `masked`) comes without `vars` and `settings`. A feature inside a hidden part or a withheld file keeps `name` and `enabled`, unless its name is not a valid feature name or contains a hidden text. `404` for a name that is not in the inventory |
 | `GET /api/infra/certs` | `{hub, certs: [{name, owner, notAfter?, failing, lastError?}]}` |
 | `GET /api/infra/iplists` | `{hub, lists: [{name, version?, entries, warnings}]}` |
 | `GET /api/infra/commits` | `{repo, canRevert, commits: [{hash, author, time, subject, files, revertible, reason?, later?}]}`: the last 50, newest first. `reason` (when not revertible): `merge`, `root`, `not_editable`, `later_commits` (`later` lists them), `empty`, `not_on_branch` |
@@ -853,11 +854,14 @@ sign-in). `base` is the object ID the `GET` returned for the file; a file that c
 |---|---|
 | `GET /api/infra/write` | `{enabled, secrets, fresh, signedInAt?, maxAgeSeconds}`; `secrets` is true when `--sops-age-key-file` is set |
 | `GET /api/infra/features` | `{features: [{name, description?, type?, settings: [{name, type: string\|int\|bool\|enum, description?, enum?, default?, required?, requiredWhen?, secret?, pattern?, min?, max?}]}], invalid: [name]}` |
-| `GET /api/infra/hosts/{name}/vars` | `{path, exists, base, content, hidden}`. A file with secret-looking values (`hidden > 0`) comes without `content` |
-| `POST /api/infra/hosts/{name}/vars` | `{base, content, preview?, confirmSecretScan?}`: replaces the file. Answer `{commit?, diffs: [{path, status, diff}], issues, blocked}` |
+| `GET /api/infra/hosts/{name}/vars` | `{path, exists, base, content, hidden, masked?}`. In a file with secret-looking values (`hidden > 0`), `masked: true` says `content` has one `(hidden-N)` line (`key: (hidden-N)`, `- (hidden-N)` or `# (hidden-N)`) in place of each hidden part; a file that cannot be masked with certainty (also one larger than 512 KiB, and one that is not one valid YAML mapping and has anything that looks like a secret in any document or line) comes with `content: ""` and no `masked`, and edits of it are `422 edit_failed`. With `hidden: 0` the content is the file as it is, valid YAML or not |
+| `POST /api/infra/hosts/{name}/vars` | `{base, content, preview?, confirmSecretScan?}`: replaces the file. For a masked file, `content` must keep every `(hidden-N)` line unchanged, once and in order; the original lines are put back, and `422 edit_failed` refuses an edit that would change what is hidden. The answer does not depend on whether typed text equals a hidden value; once such text is committed, the file can no longer be masked. Answer `{commit?, diffs: [{path, status, diff}], issues, blocked}` |
 | `POST /api/infra/hosts/{name}/features/{feature}` | `{base, enabled, settings: {name: value}, preview?, confirmSecretScan?}`: `enabled: false` removes `features.<feature>`; otherwise the settings listed (empty or omitted = default) replace those of the feature and nothing else changes. A `secret: true` setting with a non-empty value is stored in the host's SOPS file under `feature_<feature>_<setting>` in the same commit (empty or omitted = keep it; `secretsBase` optionally names the object ID of the SOPS file as the editor saw it); `422 invalid` `feature.secret_unavailable` without `--sops-age-key-file`, `feature.bad_value` for a value its definition refuses. `base` is the one of the host's `vars` |
 | `GET /api/infra/groups` | `{base, membership: {groups, hosts, direct: {host: [group]}}}`: who `inventory/hosts.yml` lists directly in each group of `all.children` |
 | `POST /api/infra/groups` | `{base, changes: [{host, group, member}], preview?}` |
+| `GET /api/infra/ssh-keys` | Readable by infra auditors too (public keys are not secret). `{base, configured, keys: [{name, key, options?, from?, type, fingerprint, comment?}], hosts: [name], managed: [name], problems: [issue]}` for `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`. `base` is the object ID of that file (`""` = it does not exist yet); `configured` is true when either variable is set; `fingerprint` is `SHA256:...` as `ssh-keygen -l` prints it; `managed` are the hosts the list may name; `problems` are what the checks find in the list now |
+| `POST /api/infra/ssh-keys/inspect` | `{key}` (a pasted public key line, administrators only, no fresh sign-in needed, changes nothing): `{key, type, fingerprint, comment?}` with the line normalised to single spaces; `422 invalid` `{issues: [{code: ssh.key_format\|ssh.key_rsa\|ssh.key_decode, ...}]}` when the role would not take it |
+| `POST /api/infra/ssh-keys` | `{base, keys: [{name, key, options?, from?}], hosts: [name], preview?, confirmSecretScan?}`: replaces `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` and nothing else in `inventory/group_vars/all.yml` (the only call that can write that file); an unknown field is `400 bad_request`. The commit subject names what changed (`infra(group_vars/all): ssh admin keys +a -b; hosts +h`). Answer as for the other editors |
 | `POST /api/infra/commits/{hash}/revert` | `{preview?}`: commits the files that commit touched back to how they were before it |
 
 Errors of a write: `409 conflict` `{reason: changed|later_commits, files, later, diffs}` (diffs: the
@@ -866,13 +870,26 @@ attempts); `422 invalid` `{issues: [{code, severity: error|confirm|warning, file
 (the checks refused it: `code` and `params` are translated by the console, `message` is English);
 `422 no_change`; `422 edit_failed` (the change cannot be made to the file); `403 forbidden` for
 anyone else. Issues with severity `confirm` (a heuristic secret finding) are let through when
-`confirmSecretScan` is true. Issue codes: `yaml.invalid`, `yaml.multi_document`, `yaml.not_mapping`,
+`confirmSecretScan` is true. Issue codes: `yaml.invalid` (its message has at most the line, never text of the file), `yaml.multi_document`, `yaml.not_mapping`,
 `yaml.duplicate_key`, `inventory.missing`, `inventory.shape`, `inventory.not_managed`,
-`inventory.no_host_vars`, `inventory.no_secrets`, `inventory.agent_missing`, `inventory.agent_extra`, `inventory.switch_group`, `yaml.anchor`, `yaml.tag`, `vars.template`, `vars.ansible_key`, `vars.infra_key`,
+`inventory.no_host_vars`, `inventory.no_secrets`, `inventory.agent_missing`, `inventory.agent_extra`, `inventory.switch_group`, `yaml.anchor`, `yaml.tag`, `vars.template`, `vars.ansible_key`, `vars.infra_key`, `vars.unreadable`, `vars.root_dir`, `inventory.bad_host_name`, `inventory.bad_group_name`, `inventory.host_name_clash`,
 `feature.unknown`, `feature.not_mapping`, `feature.settings_not_mapping`, `feature.unknown_setting`,
 `feature.secret_in_vars`, `feature.secret_unavailable`, `feature.hidden_value`, `feature.bad_value`,
 `feature.missing_required`, `secret.found`, `secrets.invalid`, `secrets.no_metadata`, `secrets.not_encrypted`,
 `secrets.recipients`, `secrets.no_rule`.
+
+`feature.hidden_value`: a setting was sent as `(hidden)` but the file hides no value there. Where it does, `(hidden)` means
+"keep it as it is". A feature edit that would remove or rewrite a hidden value is `422 edit_failed`. A secret scan finding
+inside a hidden part (a value, or anything below a mapping or list hidden as a whole) is a `warning` and needs no
+`confirmSecretScan` when the edit leaves the hidden parts unchanged and the same rule reported the same place before.
+
+SSH admin key codes (the rules of the infra repository's role `ssh_admin_keys`, `422 invalid` unless a warning; `params` carry `entry`
+(the 1-based position), `name`, `host` and so on): `ssh.empty` (the list is empty: it would lock everyone out), `ssh.list_type`,
+`ssh.entry_type`, `ssh.unknown_field`, `ssh.name`, `ssh.name_dup`, `ssh.key_format`, `ssh.key_rsa` (inspect only), `ssh.key_decode`,
+`ssh.key_dup`, `ssh.options_type`, `ssh.options_bad`, `ssh.options_dup`, `ssh.options_not_sk`, `ssh.from_format`, `ssh.from_item`,
+`ssh.hosts_type`, `ssh.hosts_dup`, `ssh.host_unmanaged` (against the group named `managed`, as the role does), `ssh.plain_scalar` (a name, key, `from` or host written unquoted as something YAML 1.1 reads as a non-string, such as `yes` or `1:2:3:4:5:6:7:8`; the editor always writes them double-quoted), `ssh.location` (`infra_ssh_*` in a `group_vars` file other than `all.yml`), and the
+warning `ssh.no_hosts` (no host is listed, so the keys are written nowhere). `infra_ssh_*` in `host_vars` or `hosts.yml` is `vars.infra_key`,
+whose message points at the SSH keys page.
 
 ### Secrets (`--sops-age-key-file`)
 

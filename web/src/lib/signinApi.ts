@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 
+export { bound } from '@/lib/signinDraft'
+
 /** The non-secret sign-in settings, shaped like auth.* in rackbook.yml (docs/design-local-accounts.md, 9.2). */
 export type SignInSettings = {
   login: { mode: string; sso_only: boolean }
@@ -148,12 +150,3 @@ export const startTrial = (settings: SignInSettings, secret: string) =>
   })
 
 export const getTrial = (id: string) => apiFetch<Trial>(`/admin/signin/sso/test/${encodeURIComponent(id)}`)
-
-/** The min and max of a bound by key ("throttle.max"); durations in seconds. */
-export function bound(bounds: Bounds | undefined, key: string): { min: number; max: number } | undefined {
-  const b = bounds?.[key]
-  if (!b) return undefined
-  const min = b.Min ?? b.min
-  const max = b.Max ?? b.max
-  return min === undefined || max === undefined ? undefined : { min, max }
-}

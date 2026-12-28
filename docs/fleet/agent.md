@@ -271,7 +271,8 @@ A host that is already on the tailnet is installed with one command (the pin and
 token is the `ih1.` line of `infra-hub token`):
 
 ```
-curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z [--hub] [--force]
+curl -fsSk --pinnedpubkey 'sha256//<pin>' https://<hub>:11883/install | sudo sh -s -- <ih1 token> <inventory-host-name> --release=vX.Y.Z \
+  --sigstore-repo-id=<id> --sigstore-owner-id=<id> [--floor='<commit> <unix time>'] [--hub] [--force] [--new-age-key]
 ```
 
 `--release` is required: the tag the infra repository pins (`infra_hub_release`), so the new host starts on the
@@ -285,29 +286,44 @@ Ubuntu (apt) with x86_64 or aarch64:
    apt (the same set as the infra repository's `infra_agent` role), and `sops` from its GitHub release (version 3.13.3,
    keep it in step with infra's `sops_version`), checked against the `sops-v3.13.3.checksums.txt` of that release;
 2. creates `/etc/infra` (0700) and, if missing, `/etc/infra/age.key` (`age-keygen`), and prints the age **public** key;
-3. writes `/etc/infra/agent.env` (0600) with the token, the host name and `INFRA_AGENT_MODE=apply`;
+3. writes `/etc/infra/agent.env` (0600) with the token, the host name, `INFRA_AGENT_MODE=apply` and the Sigstore identity
+   (`INFRA_AGENT_SIGNATURE=sigstore`, `INFRA_AGENT_SIGSTORE_REPO_ID`, `INFRA_AGENT_SIGSTORE_OWNER_ID`), in the order of the
+   infra repository's `agent.env` template; with `--floor`, also writes `/var/lib/infra/applied` (below);
 4. downloads `infra-agent-linux-<arch>` of the release named by `--release` (a Rackbook release, v0.16.0 or later),
    checks it against the release's `SHA256SUMS`, runs `version` on it, installs it as
    `/usr/local/lib/infra-agent/<tag>/infra-agent` and moves the stable symlink `/usr/local/lib/infra-agent/infra-agent`;
 5. writes `/etc/systemd/system/infra-agent.service` (the text of [infra-agent.service](infra-agent.service), with
    `ExecStart` at the stable symlink) and does **not** start it;
-6. prints the next steps: register the host in the infra repository with the printed age public key and merge; put
-   `INFRA_AGENT_SIGSTORE_REPO_ID` and `INFRA_AGENT_SIGSTORE_OWNER_ID` into `/etc/infra/agent.env`; then
-   `infra-agent check-config` and `systemctl enable --now infra-agent`.
+6. prints the next steps: register the host in the infra repository with the printed age public key and merge; then
+   `infra-agent check-config` and `infra-agent run --once` (that run applies the configuration, and the infra
+   repository's `infra_agent` role takes over the unit and starts the agent).
 
 The Sigstore IDs are not taken from the hub: the bundle is verified against them, so they have to come from the
-administrator, not from the thing whose bundle they check. A fresh host has no applied record, so the first bundle it accepts is any
-validly signed one, however old (the guard that infra's `bootstrap-host.sh` offers, `INFRA_FLOOR`, is not part of this
-script).
+administrator, not from the thing whose bundle they check; that is why they are required arguments of the command
+(`gh api repos/<owner>/<repo> -q .id` and `gh api users/<owner> -q .id`; the script refuses to run without both).
 
-`--hub` is for hub hosts: it also creates `/etc/infra/deploy_key` (ed25519, no passphrase), prints its public key (add it
-as a read-only deploy key of the infra repository on GitHub), writes `/etc/infra/github_known_hosts` with GitHub's
-published ed25519 host key (the same constant as `bootstrap-host.sh`), and adds `INFRA_AGENT_GITHUB_REPO` to
-`agent.env`.
+A fresh host has no applied record, so the first bundle it accepts is any validly signed one, however old. `--floor='<commit>
+<unix time>'` closes that: when `/var/lib/infra/applied` is missing it writes the line there (the record of the first-floor
+rule below; the commit is 40 lower-case hex and the time is 1 or more, as the agent requires), and the agent then accepts
+no bundle whose statement time is earlier. Take the commit and time from the statement of the bundle that is current now
+(the `commit` and `time` lines of `bundle` on the signing branch, see [bundle.md](bundle.md)): the host then accepts that
+bundle at once. A floor at the current clock time is safe but makes the host refuse the bundle the hub serves now until the
+next signing (for the KazuhaHub infra repository a merge to `main` or the twelve-hourly run of the signing workflow), so
+the first `run --once` reports `unchanged` (nothing to apply, exit 0: the bundle is older than the floor) until then. Without `--floor` the script prints a note, unless the agent has
+run on the host before.
 
-It can be run again. An existing `age.key` is kept; an existing `agent.env` that differs from what the run would write
-stops the run, and an existing unit that differs is left alone, unless `--force` is given, which keeps the old file as
-`<file>.bak-<time>` and writes the new one (`--force` also replaces the age key, which then needs a new registration).
+`--hub` is for hub hosts: it also writes `/etc/infra/github_known_hosts` with GitHub's published ed25519 host key. It creates
+no deploy key (the infra repository retired them on 2026-11-21) and puts no GitHub setting into `agent.env`: the GitHub
+fallback uses the infra-hub GitHub App, and the infra repository's first agent run writes `INFRA_AGENT_GITHUB_REPO` and the
+App settings into `agent.env`, and the App's private key from the host's SOPS file. Until then the fallback is off and
+`check-config` says so.
+
+It can be run again. An existing `age.key` is always kept, also with `--force`; `--new-age-key` replaces it (the old one is kept
+as `age.key.bak-<time>`, and the new public key has to be registered again). An existing `agent.env` that differs from what
+the run would write stops the run, and an existing unit that differs is left alone, unless `--force` is given, which keeps
+the old file as `<file>.bak-<time>` and writes the new one. On a hub, a rerun after the infra repository's role has written
+the GitHub App lines into `agent.env` stops on "differs", and with `--force` the GitHub fallback is off until the role runs
+again (with the next commit, or within 24 hours).
 Everything that could refuse is checked before anything is changed. The script is one function called on its last line,
 and every command that might read standard input gets `/dev/null`, so nothing can swallow the rest of a script that is
 piped in.

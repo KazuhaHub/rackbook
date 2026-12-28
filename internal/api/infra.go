@@ -179,11 +179,13 @@ type hubOut struct {
 	Error      string `json:"error,omitempty"`
 	Time       string `json:"time,omitempty"`
 	AgeSeconds int64  `json:"ageSeconds"`
+	// Unconfigured: no --hub-status-file, so "missing" is how this deployment is meant to be.
+	Unconfigured bool `json:"unconfigured,omitempty"`
 }
 
 func (s *server) hubSnapshot() (hubstatus.Snapshot, hubOut) {
 	if s.o.Infra.StatusFile == "" {
-		return hubstatus.Snapshot{State: hubstatus.StateMissing}, hubOut{State: hubstatus.StateMissing}
+		return hubstatus.Snapshot{State: hubstatus.StateMissing}, hubOut{State: hubstatus.StateMissing, Unconfigured: true}
 	}
 	snap := hubstatus.Load(s.o.Infra.StatusFile, s.now())
 	out := hubOut{State: snap.State, Error: snap.Error, AgeSeconds: snap.AgeSeconds}
@@ -242,6 +244,8 @@ type infraHostOut struct {
 	Behind   bool              `json:"behind"`
 	// CommitUnknown: Behind is true only because the applied commit is not in the clone (--infra-dir).
 	CommitUnknown bool `json:"commitUnknown,omitempty"`
+	// Managed: the host is in the managed group (--infra-managed-group), so it should report.
+	Managed bool `json:"managed"`
 }
 
 func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +268,7 @@ func (s *server) infraHosts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]infraHostOut, 0, len(hosts))
 	for _, h := range hosts {
-		o := infraHostOut{Host: h.Host, Features: []string{}}
+		o := infraHostOut{Host: h.Host, Features: []string{}, Managed: s.o.Infra.Repo.Managed(h.Host)}
 		for _, f := range h.Features {
 			if f.Enabled {
 				o.Features = append(o.Features, f.Name)

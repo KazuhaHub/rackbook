@@ -1,66 +1,73 @@
 import { useMemo, useState } from 'react'
-import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
+import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
-import { EditResult, ReauthNotice } from '@/components/infra/EditReview'
+import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
+import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
+import { useHostFilter, useScrollTop } from '@/hooks/use-host-filter'
 import { t } from '@/i18n'
+import { parseGroups, type GroupChange } from '@/lib/draftStore'
 import { useEditFlow, writeNeed, useInfraGroups, useWriteState, type InventoryFile } from '@/lib/infraEdit'
 import { useMeta } from '@/providers/meta'
 
 const k = (host: string, group: string) => `${host}\u0000${group}`
 
-function GroupsEditor({ data, onReload }: { data: InventoryFile; onReload: () => void }) {
-  const flow = useEditFlow()
+function GroupsTable({ data, now, changes, onToggle }: { data: InventoryFile; now: Set<string>; changes: GroupChange[]; onToggle: (host: string, group: string, member: boolean) => void }) {
   const m = data.membership
-  const initial = useMemo(() => {
-    const s = new Set<string>()
-    for (const [h, gs] of Object.entries(m.direct)) for (const g of gs) s.add(k(h, g))
-    return s
-  }, [m])
-  const [now, setNow] = useState<Set<string>>(() => new Set(initial))
-  const changes = useMemo(() => {
-    const out: { host: string; group: string; member: boolean }[] = []
-    for (const h of m.hosts) for (const g of m.groups) if (initial.has(k(h, g)) !== now.has(k(h, g))) out.push({ host: h, group: g, member: now.has(k(h, g)) })
-    return out
-  }, [m, initial, now])
-  const busy = flow.state.phase === 'checking' || flow.state.phase === 'committing'
+  const changed = new Set(changes.map((c) => c.host))
+  const filter = useHostFilter(
+    m.hosts.map((h) => ({ name: h, groups: m.groups.filter((g) => now.has(k(h, g))) })),
+    [{ key: 'unsaved', label: t.infra.hostFilter.status.unsaved, optional: true, is: (h) => changed.has(h) }],
+  )
+  const box = useScrollTop(filter.choiceKey)
+  if (m.groups.length === 0) return <EmptyState title={t.infra.edit.groups.none} />
   return (
     <>
-      {m.groups.length === 0 ? (
-        <EmptyState title={t.infra.edit.groups.none} />
+      <HostToolbar filter={filter} />
+      {filter.shown.length === 0 && filter.active ? (
+        <NoHostMatch filter={filter} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                <th className="h-10 px-4 font-semibold">{t.infra.edit.groups.host}</th>
+        <div
+          ref={box}
+          role="group"
+          aria-label={t.infra.edit.groups.title}
+          tabIndex={filter.toolbar ? 0 : undefined}
+          // the padding keeps a focused box clear of the heading row and the host column, which stay put
+          className={`scroll-pt-10 scroll-pl-48 overflow-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${filter.toolbar ? 'max-h-[min(32rem,65dvh)]' : ''}`}
+        >
+          {/* separate borders: collapsed ones do not stay with a sticky cell */}
+          <table className="w-full border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="sticky top-0 left-0 z-20 h-10 border-r border-b bg-muted px-4 font-semibold">{t.infra.edit.groups.host}</th>
                 {m.groups.map((g) => (
-                  <th key={g} className="h-10 px-3 text-center font-mono font-semibold whitespace-nowrap">
+                  <th key={g} className="sticky top-0 z-10 h-10 border-b bg-muted px-3 text-center font-mono font-semibold whitespace-nowrap">
                     {g}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {m.hosts.map((h) => (
-                <tr key={h} className="border-b last:border-0">
-                  <td className="px-4 py-2 font-mono text-xs break-all">{h}</td>
+              {filter.shown.map(({ name: h }) => (
+                <tr key={h} className="[&:last-child>td]:border-b-0">
+                  <td className="sticky left-0 z-[1] border-r border-b bg-card px-4 py-2 font-mono text-xs">
+                    <div className="w-max max-w-40 break-all">{h}</div>
+                  </td>
                   {m.groups.map((g) => (
-                    <td key={g} className="px-3 py-2 text-center">
-                      <Checkbox
-                        aria-label={`${h} / ${g}`}
-                        checked={now.has(k(h, g))}
-                        onCheckedChange={(v) =>
-                          setNow((s) => {
-                            const n = new Set(s)
-                            if (v) n.add(k(h, g))
-                            else n.delete(k(h, g))
-                            return n
-                          })
-                        }
-                      />
+                    <td key={g} className="border-b px-3 py-2 text-center">
+                      {/* the box is not inline: text-align does not move it under its heading */}
+                      <div className="flex justify-center">
+                        <Checkbox
+                          aria-label={`${h} / ${g}`}
+                          checked={now.has(k(h, g))}
+                          onCheckedChange={(v) => {
+                            filter.keep([h])
+                            onToggle(h, g, !!v)
+                          }}
+                        />
+                      </div>
                     </td>
                   ))}
                 </tr>
@@ -69,38 +76,78 @@ function GroupsEditor({ data, onReload }: { data: InventoryFile; onReload: () =>
           </table>
         </div>
       )}
-      <div className="mt-3 flex items-center gap-3">
-        <Button disabled={busy || changes.length === 0} onClick={() => flow.review('groups', '/infra/groups', { base: data.base, changes })}>
-          {t.infra.edit.review}
-        </Button>
-        <span className="text-xs text-muted-foreground">{t.infra.edit.groups.changed(changes.length)}</span>
-      </div>
-      <EditResult flow={flow.state} mine={flow.state.key === 'groups'} onCommit={flow.commit} onReload={onReload} onCancel={flow.reset} />
     </>
   )
 }
 
+type Draft = { base: string; changes: GroupChange[] }
+
 export default function InfraGroups() {
   const { meta } = useMeta()
   const canWrite = !!meta.user?.canInfraWrite
+  const user = meta.user?.id ?? ''
   const q = useInfraGroups(canWrite)
   const write = useWriteState(canWrite)
+  const flow = useEditFlow()
+  const data = q.data
+  const stored = useStoredDraft(user, !!data)
+  const restored = useMemo<Draft | null>(() => {
+    const changes = stored && data ? parseGroups(stored, data.membership.groups, data.membership.hosts) : null
+    return stored && changes ? { base: stored.base, changes } : null
+  }, [stored, data])
+  const [edited, setEdited] = useState<Draft | null>()
+  const [noteClosed, setNoteClosed] = useState(false)
+  const draft = edited === undefined ? restored : edited
+  const initial = useMemo(() => new Set(Object.entries(data?.membership.direct ?? {}).flatMap(([h, gs]) => gs.map((g) => k(h, g)))), [data])
+  const changes = draft?.changes ?? []
+  const now = new Set(initial)
+  for (const c of changes) {
+    if (c.member) now.add(k(c.host, c.group))
+    else now.delete(k(c.host, c.group))
+  }
+  const dirty = changes.length > 0
+
+  const toggle = (host: string, group: string, member: boolean) =>
+    setEdited((prev) => {
+      const d = prev === undefined ? restored : prev
+      const rest = (d?.changes ?? []).filter((c) => c.host !== host || c.group !== group)
+      const next = member === initial.has(k(host, group)) ? rest : [...rest, { host, group, member }]
+      // the base is that of the first change
+      return next.length ? { base: d?.changes.length ? d.base : data!.base, changes: next } : null
+    })
+  const discard = () => {
+    setEdited(null)
+    setNoteClosed(true)
+  }
+  const save = () => {
+    if (!draft) return
+    void flow.review('groups', '/infra/groups', { base: draft.base, changes }, { hosts: [...new Set(changes.map((c) => c.host))], onSaved: discard })
+  }
+  const reload = () => {
+    discard()
+    void q.refetch()
+  }
+  const keep = dirty ? 'kept' : undefined
+  const onRenew = () => writeStoredDraft(user, draft?.base ?? '', dirty ? { changes } : null)
   return (
-    <InfraFrame>
+    <InfraFrame page="groups">
       {!canWrite ? (
         <EmptyState title={t.infra.edit.writeOff} />
       ) : q.isPending ? (
         <Skeleton className="h-40 w-full" />
-      ) : q.isError ? (
+      ) : !data ? (
         <LoadError error={q.error} />
       ) : (
         <>
-          <p className="mb-1 text-sm text-muted-foreground">{t.infra.edit.groups.hint}</p>
-          <p className="mb-4 text-xs text-muted-foreground">{t.infra.edit.commitNote}</p>
-          {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} />}
-          <GroupsEditor key={q.data.base} data={q.data} onReload={() => void q.refetch()} />
+          {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
+          {restored && dirty && !noteClosed && <RestoredNote onDismiss={() => setNoteClosed(true)} />}
+          {write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
+          <GroupsTable data={data} now={now} changes={changes} onToggle={toggle} />
+          {dirty && <SaveBar text={t.infra.edit.bar.unsaved(changes.length)} onDiscard={discard} onSave={save} canSave />}
+          <ReviewDialog flow={flow} title={t.infra.edit.reviewTitle} keep={keep} onReload={reload} />
         </>
       )}
+      <UnsavedGuard dirty={dirty} committing={flow.state.phase === 'committing'} onRenew={onRenew} />
     </InfraFrame>
   )
 }

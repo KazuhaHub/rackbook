@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { ArchiveRestore, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -103,17 +103,33 @@ function Row({ col, item, audit, editable, onRestore }: { col: Collection; item:
 export default function DeletedRecords() {
   const { collection } = useParams()
   const col = useCollection(collection)
+  const location = useLocation()
+  const wanted = (location.state as { restore?: string } | null)?.restore
   if (!col) return <NotFound />
-  return <Deleted col={col} />
+  // each request to restore mounts anew: the list is read again on mount
+  return <Deleted key={wanted === undefined ? col.name : `${col.name} ${location.key}`} col={col} />
 }
 
 function Deleted({ col }: { col: Collection }) {
   const { meta } = useMeta()
   const editable = canEdit(meta)
-  const q = useDeleted(col.name)
   const [restoring, setRestoring] = useState<DeletedItem | null>(null)
   const base = `/c/${encodeURIComponent(col.name)}`
+  // the delete notice leads here with the id to restore; only a freshly read list is picked from, as a cached
+  // one may hold an older deletion of the same id
+  const location = useLocation()
+  const navigate = useNavigate()
+  const wanted = (location.state as { restore?: string } | null)?.restore
+  const q = useDeleted(col.name, wanted !== undefined)
   const records = q.data?.records ?? []
+  const [openedFor, setOpenedFor] = useState<string | null>(null)
+  const waiting = wanted !== undefined && openedFor !== location.key && q.isSuccess && q.isFetchedAfterMount && !q.isFetching
+  const found = waiting ? records.find((r) => r.id === wanted) : undefined
+  if (found) {
+    setOpenedFor(location.key)
+    setRestoring(found)
+  }
+  const missing = waiting && !found && q.data.complete
   return (
     <div>
       <PageHeader
@@ -135,6 +151,11 @@ function Deleted({ col }: { col: Collection }) {
         }
       />
       {q.data && !q.data.complete && <p className="mb-4 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">{t.history.deleted.incomplete}</p>}
+      {missing && (
+        <p role="status" className="mb-4 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+          {t.history.deleted.notFound}
+        </p>
+      )}
       {q.isPending ? (
         <Skeleton className="h-32 w-full" />
       ) : q.isError ? (
@@ -156,7 +177,11 @@ function Deleted({ col }: { col: Collection }) {
           commit={restoring.last}
           time={restoring.deletedAt}
           hash=""
-          onClose={() => setRestoring(null)}
+          onClose={() => {
+            setRestoring(null)
+            // so that a reload does not open the dialog again
+            if (wanted !== undefined) void navigate(location.pathname, { replace: true, state: null })
+          }}
           onRestored={() => void q.refetch()}
         />
       )}

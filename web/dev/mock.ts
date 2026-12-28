@@ -1,7 +1,12 @@
 // Dev-only mock of docs/api.md, served from the example ledger YAML.
 // Enabled by `npm run dev:mock` (vite --mode mock); never imported by a production build.
 // Writes are kept in memory and are lost on restart. MOCK_READONLY=1 simulates read-only mode,
-// MOCK_PROBLEMS=1 seeds records that fail validation. MOCK_ROLE=admin|editor|viewer|auditor|auditor-editor
+// MOCK_PROBLEMS=1 seeds records that fail validation: broken records, a firewall collection with a bad port in the second
+// row and an unknown device (rows and many-reference fields), a problem with a redacted id and a managed device the
+// inventory does not have (a problem without an id). MOCK_PROBLEMS=<n> with n above 1 adds up to n problems in all.
+// MOCK_BAD_ROWS=<n> with MOCK_PROBLEMS adds a firewall record with n bad rows. MOCK_RELATED=<n> gives the first device n more services. MOCK_WRITE_MODE=pr makes adding, editing and deleting a
+// record answer with a pull request and change nothing. A deleted record is listed first under Deleted records.
+// Records can be seen as a viewer with MOCK_ROLE=viewer. MOCK_ROLE=admin|editor|viewer|auditor|auditor-editor
 // picks whose view the demo shows (auditor = viewer plus the auditor capability, auditor-editor = editor plus it);
 // MOCK_INFRA_AUDITOR=1 makes the user an infra auditor (read-only /infra, no secrets) instead of an infra admin.
 // MOCK_LOGIN=1 with MOCK_INFRA_VIA=group|app-role makes the account page show /infra access (administrator, or auditor
@@ -15,6 +20,8 @@
 // save a version conflict (so does a commit message with the word "conflict"). Removing the last admin or the
 // caller's own admin entry is refused as the server refuses it. MOCK_AUTH_MODE=none shows the no-sign-in banner and
 // MOCK_LEGACY_EDITORS=a@x,b@x the read-only note about the legacy auth.editors list.
+// The people of Users (MOCK_LOGIN=1) get their role from those lists: by their own entry, *@example.com, a group, an app role, as auditor
+// only, a local account and one with no role; MOCK_PEOPLE=<n> adds people up to n in all, to see the list when it is long.
 // MOCK_SIGNIN=<scenarios> picks what the Sign-in & security page (/admin/signin, with MOCK_LOGIN=1) shows: the secrets set or not, the
 // deployment's environment override, the pins, the banners, a conflict, a pull request, a refused change, ... (list in dev/mockSignIn.ts).
 // MOCK_ACCOUNTS=<scenarios> picks what My account of a local account (/account, with MOCK_ACCOUNT_KIND=local, or any page with ?as=local) and
@@ -25,20 +32,25 @@
 // widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
 // (default) or after_failures (the CAPTCHA appears after three failed sign-ins); the user "outage" gets the answer of an
 // unreachable provider.
-// MOCK_CONSOLE=<scenario>[,<scenario>] shows the remote console panel on /infra/hosts/alpha-host (the mock infra admin; nothing else is needed,
+// MOCK_CONSOLE=<scenario>[,<scenario>] shows the Console tab at /infra/hosts/alpha-host/console (the mock infra admin; nothing else is needed,
 // no hub or agent), with the actions streamed as the server streams them (dev/mockConsole.ts). listening (the default): everything works, a
 // restart or an upgrade answers; notlistening: the machine is not listening (also for 20 s after a reboot); hubdown: the hub cannot be
 // reached; stale: the sign-in is not fresh, the prompt's link comes back signed in; locked: the actions that take the infra lock are refused
 // because a configuration run is in progress; cooldown: the same, with the lock let go a moment ago; busy: another session is open; toomany: Rackbook's own limit of sessions is reached; lost:
 // the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
-// ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
-// Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
+// ("and more"); off: the console is not switched on (no tab). Scenarios can be combined: MOCK_CONSOLE=stale,more.
+// Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host/console (the server prints its port).
+// MOCK_VARS_UNMASKED=1 makes a host_vars file with a hidden value (beta-host) one that is neither shown nor edited.
+// MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
+// MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
+// Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
 // with fresh_signin_required for that method (the session starts stale), or with fresh_signin_unavailable for unavailable (a token or grant) and
 // nofactor (a local account with no second factor, reason no_second_factor). Renewing makes it fresh for 12 hours: the sso link
 // (/auth/oidc/start?fresh=1) and the local page (/auth/local/reauth, demo / demo-password-1 / 123456) do it; passkey cannot be renewed
-// (the demo has no authenticator: the prompt ends in its failure line). Add MOCK_LOGIN=1 for the account page and the roles and sign-in
+// (the demo has no authenticator: the prompt ends in its failure line). Creating a token and the test sign-in answer reauth_required for
+// sso and local until any sign-in at the provider or on that page (then for 10 minutes); passkey is never asked. Add MOCK_LOGIN=1 for the account page and the roles and sign-in
 // editors (/admin/users, /admin/signin), and ?as=local (MOCK_ACCOUNTS) for the local account and the accounts editor.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -51,6 +63,7 @@ import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
 import { createConsoleMock } from './mockConsole.ts'
+import { createInfraMock } from './mockInfra.ts'
 import { freshMock } from './mockFresh.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
@@ -214,16 +227,57 @@ export function mockApi(root: string): Plugin {
   const expiryFields: Record<string, { expiryField: string; revokedField: string }> = {
     credentials: { expiryField: 'expires', revokedField: 'revoked' },
   }
-  const infraHead = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0, process.env.MOCK_VARS_UNMASKED === '1')
   const modules = [
     { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]
 
-  // MOCK_PROBLEMS=1 seeds broken records so the problems page has something to show.
-  if (process.env.MOCK_PROBLEMS === '1') {
+  // MOCK_PROBLEMS seeds broken records so the problems page has something to show.
+  const problems = Number(process.env.MOCK_PROBLEMS) || 0
+  if (problems > 0) {
+    const devices = colls.get('devices')!
+    const managed = devices.rows.find((d) => d.managed === true)
     colls.get('services')!.rows.push({ device: 'ghost-host', service: 'Demo', port: 'TCP 1' })
-    colls.get('devices')!.rows.push({ name: 'broken-device' })
+    devices.rows.push({ name: 'broken-device' })
+    if (managed) devices.rows.push({ ...structuredClone(managed), name: 'spare-host' })
+    const i18n = (tw: string, en: string) => ({ 'x-rackbook-i18n': { 'zh-TW': { title: tw }, 'en-US': { title: en } } })
+    const firewallSchema = {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      required: ['name'],
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', title: '名称', ...i18n('名稱', 'Name') },
+        ports: {
+          type: 'array',
+          title: '端口',
+          ...i18n('連接埠', 'Ports'),
+          items: {
+            type: 'object',
+            required: ['protocol', 'port'],
+            properties: {
+              protocol: { type: 'string', title: '协议', enum: ['tcp', 'udp'], ...i18n('協定', 'Protocol') },
+              port: { type: 'integer', title: '端口号', minimum: 1, maximum: 65535, ...i18n('連接埠號', 'Port') },
+            },
+          },
+        },
+        devices: { type: 'array', title: '设备', ...i18n('裝置', 'Devices'), items: { type: 'string' } },
+      },
+    }
+    colls.set('firewall', {
+      name: 'firewall',
+      cfg: { title: '防火墙', i18n: { 'en-US': { title: 'Firewall' }, 'zh-TW': { title: '防火牆' } }, key: ['name'], label: 'name', list: ['name', 'ports', 'devices'] },
+      schema: firewallSchema,
+      rows: [{ name: 'edge', ports: [{ protocol: 'tcp', port: 443 }, { protocol: 'icmp', port: 70000 }], devices: [String(devices.rows[0].name), 'ghost-router'] }],
+      validate: ajv.compile(firewallSchema) as any,
+      validateFn: ajv.compile(firewallSchema),
+    })
   }
+  const badRows = Number(process.env.MOCK_BAD_ROWS) || 0
+  if (badRows > 0) colls.get('firewall')?.rows.push({ name: 'bulk', ports: Array.from({ length: badRows }, () => ({ protocol: 'tcp', port: 70000 })) })
+  const related = Number(process.env.MOCK_RELATED) || 0
+  const first = colls.get('devices')!.rows[0]
+  for (let i = 1; i <= related; i++) colls.get('services')!.rows.push({ device: first.name, service: `Demo ${i}`, port: `TCP ${2000 + i}` })
 
   const refRules: RefRule[] = (cfg.rules ?? [])
     .filter((r: any) => r.ref)
@@ -242,6 +296,7 @@ export function mockApi(root: string): Plugin {
         i18n: tagsOnly(r.ref.i18n),
       }
     })
+  if (colls.has('firewall')) refRules.push({ collection: 'firewall', field: 'devices', to: 'devices', toField: 'name', allow: [], many: true, title: undefined, message: undefined, i18n: undefined })
 
   const idOf = (c: Coll, d: Data, index: number) =>
     c.cfg.key?.length ? c.cfg.key.map((k: string) => escId(String(d[k] ?? ''))).join('/') : `#${index}`
@@ -260,19 +315,28 @@ export function mockApi(root: string): Plugin {
       records(c).forEach((r) => {
         if (!c.validateFn(r.data)) {
           // a oneOf enum reports one issue per const; keep a single enum-level message instead
+          // missing and undeclared fields are reported once on the object that holds them, as the server does
+          const named = new Map<string, CheckErr & { names: string[] }>()
           for (const e of (c.validateFn.errors ?? []).filter((x: any) => !/\/oneOf\/\d+\//.test(x.schemaPath))) {
-            const p =
-              e.keyword === 'additionalProperties'
-                ? `${e.instancePath}/${e.params.additionalProperty}`
-                : e.keyword === 'required'
-                  ? `${e.instancePath}/${e.params.missingProperty}`
-                  : e.instancePath
+            if (e.keyword === 'required' || e.keyword === 'additionalProperties') {
+              const name = String(e.keyword === 'required' ? e.params.missingProperty : e.params.additionalProperty)
+              const key = `${e.keyword} ${e.instancePath}`
+              const found = named.get(key) ?? { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: '', keyword: e.keyword, names: [] as string[] }
+              found.names.push(name)
+              named.set(key, found)
+              continue
+            }
             const en = enumIssue(e)
+            const params = { limit: e.params?.limit, pattern: e.params?.pattern, format: e.params?.format, ...(e.keyword === 'type' ? { want: [String(e.params.type)] } : {}) }
             errs.push(
               en
-                ? { collection: c.name, id: r.id, path: p, rule: 'schema', message: en.message, keyword: 'enum', params: en.params }
-                : { collection: c.name, id: r.id, path: p, rule: 'schema', message: e.message ?? 'invalid' },
+                ? { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: en.message, keyword: 'enum', params: en.params }
+                : { collection: c.name, id: r.id, path: e.instancePath, rule: 'schema', message: e.message ?? 'invalid', keyword: e.keyword, params },
             )
+          }
+          for (const { names, ...e } of named.values()) {
+            const missing = e.keyword === 'required'
+            errs.push({ ...e, message: `${missing ? 'missing' : 'unknown'} properties: ${names.join(', ')}`, params: missing ? { missing: names } : { properties: names } })
           }
         }
         if (c.cfg.key?.length) {
@@ -285,13 +349,13 @@ export function mockApi(root: string): Plugin {
       const from = colls.get(rr.collection)!
       const targets = new Set(colls.get(rr.to)!.rows.map((d) => String(d[rr.toField])))
       records(from).forEach((r) => {
-        const vals = rr.many ? [].concat(r.data[rr.field] ?? []) : r.data[rr.field] === undefined ? [] : [r.data[rr.field]]
-        for (const v of vals) {
+        const vals: unknown[] = rr.many ? ([] as unknown[]).concat(r.data[rr.field] ?? []) : r.data[rr.field] === undefined ? [] : [r.data[rr.field]]
+        for (const [n, v] of vals.entries()) {
           if (!targets.has(String(v)) && !rr.allow.includes(String(v)))
             errs.push({
               collection: rr.collection,
               id: r.id,
-              path: `/${rr.field}`,
+              path: rr.many ? `/${rr.field}/${n}` : `/${rr.field}`,
               rule: 'ref',
               message: (rr.message ? `${rr.message}: ` : '') + `unknown ${rr.to}.${rr.toField} "${v}"`,
               keyword: 'ref',
@@ -311,8 +375,11 @@ export function mockApi(root: string): Plugin {
       const diff = [...lset].filter((x) => !rset.has(x)).concat([...rset].filter((x) => !lset.has(x)))
       if (diff.length) errs.push({ collection: left.collection, id: '', path: '', rule: 'same_set', message: `${message}: ${diff.join(', ')}` })
     }
+    // an id that holds a secret is shown redacted
+    if (problems > 0) errs.push({ collection: 'todo', id: 'demo…~1a2b3c4d', path: '/notes', rule: 'secret', message: 'looks like a secret' })
     return errs
   }
+  for (let i = check().length; problems > 1 && i < problems; i++) colls.get('services')!.rows.push({ device: 'ghost-host', service: `Demo ${i}`, port: `TCP ${3000 + i}` })
   const errKey = (e: CheckErr) => `${e.collection}|${e.id}|${e.path}|${e.rule}|${e.message}`
   let baseline = new Set(check().map(errKey))
 
@@ -456,6 +523,8 @@ export function mockApi(root: string): Plugin {
     return deleted.get(c.name)!
   }
 
+  const writeModePR = process.env.MOCK_WRITE_MODE === 'pr'
+
   function meta(req: IncomingMessage) {
     return {
       locale: matchLocale(req.headers['accept-language']),
@@ -464,7 +533,7 @@ export function mockApi(root: string): Plugin {
       description: cfg.description ?? '',
       ...(tagsOnly(cfg.i18n) ? { i18n: pickKeys(tagsOnly(cfg.i18n), 'title', 'description') } : {}),
       readOnly,
-      writeMode: cfg.write?.mode ?? 'push',
+      writeMode: writeModePR ? 'pr' : (cfg.write?.mode ?? 'push'),
       user: { ...user, ...(asLocal(req.headers.referer) ? { id: 'local:alice', name: 'Alice Admin', email: '', authMethod: 'local', role: 'admin', canAdmin: true, canEdit: true } : {}), ...(userLocale ? { locale: userLocale } : {}) },
       ...(alert ? { alert } : {}),
       ...(auditProblem && seesAudit ? { auditAlert: { problems: 1, firstSeq: 41 } } : {}),
@@ -500,14 +569,13 @@ export function mockApi(root: string): Plugin {
   const mockGroup = '5a3b9c1e-2d4f-4a6b-8c7d-0e1f2a3b4c5d'
   const callerGroups = roleFrom.includes('group') ? [mockGroup] : []
   const callerAppRoles = roleFrom.includes('app-role') ? ['Rackbook.Admin'] : []
-  const writeModePR = process.env.MOCK_WRITE_MODE === 'pr'
   let rolesConflictLeft = process.env.MOCK_ROLES_CONFLICT === '1' ? 1 : 0
   const rolesDegraded = process.env.MOCK_ROLES_DEGRADED === '1'
   let roleLists: RoleLists = {
     admin: [...(roleFrom.includes('identity') ? [user.id] : []), 'owner@example.com', `group:${mockGroup}`],
     editor: ['*@example.com', 'app-role:Rackbook.Editor', 'local:bob'],
     viewer: ['guest@example.com', 'oauth:partner:*', 'oidc:00000000-1111-2222-3333-444444444444', 'local:ghost'],
-    auditors: ['audie@example.com', 'app-role:Rackbook.Auditor', 'local:erin'],
+    auditors: ['audie@example.org', 'app-role:Rackbook.Auditor', 'local:erin'],
   }
   // the local accounts of the mock: bob can sign in, erin is disabled, and nobody is called ghost
   const localAccounts = [
@@ -516,10 +584,14 @@ export function mockApi(root: string): Plugin {
   ]
   const rolesVersion = (l: RoleLists) => createHash('sha256').update(JSON.stringify(l)).digest('hex').slice(0, 16)
   const fold = (x: string) => x.replace(/[A-Z]/g, (c) => c.toLowerCase())
-  const rolesMatch = (e: string, identityOnly: boolean) => {
+  type Subject = { id: string; groups: string[]; appRoles: string[] }
+  const caller = (): Subject => ({ id: user.id, groups: callerGroups, appRoles: callerAppRoles })
+  const rolesMatch = (who: Subject, e: string, identityOnly: boolean) => {
     const k = kindOf(e)
-    const me = fold(user.id)
+    const me = fold(who.id)
     const s = fold(e.trim())
+    // a local account is matched by local: entries alone
+    if (me.startsWith('local:')) return k === 'local' && (s === 'local:*' || s === me)
     switch (k) {
       case 'any':
         return true
@@ -528,30 +600,30 @@ export function mockApi(root: string): Plugin {
       case 'domain':
         return me.endsWith(s.slice(1))
       case 'group':
-        return !identityOnly && callerGroups.includes(s.slice(6).trim())
+        return !identityOnly && who.groups.includes(s.slice(6).trim())
       case 'app-role':
-        return !identityOnly && callerAppRoles.includes(e.trim().slice(9).trim())
+        return !identityOnly && who.appRoles.includes(e.trim().slice(9).trim())
       default:
         return false
     }
   }
-  /** The caller's role and auditor flag under some lists, as the server's evaluator gives them. */
-  const rolesCap = (l: RoleLists) => {
-    const roleIn = (identityOnly: boolean) => (['admin', 'editor', 'viewer'] as const).find((n) => l[n].some((e) => rolesMatch(e, identityOnly)))
+  /** A person's role and auditor flag (the caller's, if none is named) under some lists, as the server's evaluator gives them. */
+  const rolesCap = (l: RoleLists, who: Subject = caller()) => {
+    const roleIn = (identityOnly: boolean) => (['admin', 'editor', 'viewer'] as const).find((n) => l[n].some((e) => rolesMatch(who, e, identityOnly)))
     const full = roleIn(false)
-    const auditor = l.auditors.some((e) => rolesMatch(e, false))
+    const auditor = l.auditors.some((e) => rolesMatch(who, e, false))
     const from = new Set<string>()
-    for (const e of full ? l[full].filter((x) => rolesMatch(x, false)) : []) from.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
+    for (const e of full ? l[full].filter((x) => rolesMatch(who, x, false)) : []) from.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
     const aud = new Set<string>()
-    for (const e of l.auditors.filter((x) => rolesMatch(x, false))) aud.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
+    for (const e of l.auditors.filter((x) => rolesMatch(who, x, false))) aud.add(kindOf(e) === 'group' ? 'group' : kindOf(e) === 'app-role' ? 'app-role' : 'identity')
     const byId = roleIn(true)
     return {
       role: full ?? (auditor ? 'viewer' : 'none'),
       auditor,
       roleFrom: [...from].sort(),
       auditorFrom: [...aud].sort(),
-      byIdentity: byId ?? (l.auditors.some((e) => rolesMatch(e, true)) ? 'viewer' : 'none'),
-      auditorByIdentity: l.auditors.some((e) => rolesMatch(e, true)),
+      byIdentity: byId ?? (l.auditors.some((e) => rolesMatch(who, e, true)) ? 'viewer' : 'none'),
+      auditorByIdentity: l.auditors.some((e) => rolesMatch(who, e, true)),
     }
   }
   const rolesNotes = (e: string, list: string, l: RoleLists) => {
@@ -691,6 +763,15 @@ export function mockApi(root: string): Plugin {
     return introduced
   }
 
+  const pullRequest = { pullRequest: true, commit: 'https://example.org/pulls/1' }
+  /** In pull-request mode a write is checked and nothing changes. */
+  function writeRows(c: Coll, mutate: (rows: Data[]) => void): CheckErr[] {
+    const before = c.rows
+    const errors = tryWrite(c, mutate)
+    if (writeModePR) c.rows = before
+    return errors
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? '/', 'http://x')
     const p = url.pathname
@@ -713,6 +794,7 @@ export function mockApi(root: string): Plugin {
     }
     if (p.startsWith('/auth/local/') && method === 'POST') return localAuthDemo(p, await readBody(req), res), true
     if (p === '/auth/oidc/start' && method === 'GET') {
+      freshMock.signedIn()
       // the console's fresh sign-in (MOCK_CONSOLE=stale): the provider is not there, the person is simply back at the page they came from
       if (url.searchParams.get('fresh') === '1') {
         consoleMock.signedInAgain()
@@ -735,6 +817,8 @@ export function mockApi(root: string): Plugin {
       const refused = freshMock.refusal()
       if (refused) return send(res, 403, refused), true
     }
+    const stale = freshMock.recentRefusal(method, parts)
+    if (stale) return send(res, 403, stale), true
     if (head === 'meta' && method === 'GET') return send(res, 200, meta(req)), true
     if (head === 'account' && cname === 'preferences' && method === 'PUT') {
       const body = await readBody(req)
@@ -762,15 +846,29 @@ export function mockApi(root: string): Plugin {
       return send(res, 200, { ok: true }), true
     }
     if (login && head === 'admin' && cname === 'users' && method === 'GET') {
-      return send(res, 200, {
-        passkeysEnabled: false,
-        users: [
-          { id: user.id, name: user.name, method: 'oidc', role: user.role, ...('auditor' in user ? { auditor: true } : {}), seen: true, lastSeen: new Date().toISOString(), passkeys: [] },
-          { id: 'audie@example.com', name: 'Audie', method: 'oidc', role: 'viewer', auditor: true, seen: true, lastSeen: new Date(Date.now() - 7200000).toISOString(), passkeys: [] },
-          { id: 'ed@kazuha.org', name: 'Ed', method: 'oidc', role: 'editor', seen: true, lastSeen: new Date(Date.now() - 3600000).toISOString(), passkeys: [] },
-          { id: 'former@example.com', role: 'none', seen: false, passkeys: [] },
-        ],
-      }), true
+      // roles and the auditor flag follow the lists, so a change on the page shows
+      const person = (id: string, name: string | undefined, hours: number | undefined, more: { method?: string; groups?: string[]; appRoles?: string[] } = {}) => {
+        const cap = rolesCap(roleLists, { id, groups: more.groups ?? [], appRoles: more.appRoles ?? [] })
+        return {
+          id, ...(name ? { name } : {}), ...(hours === undefined ? { seen: false } : { method: more.method ?? 'oidc', seen: true, lastSeen: new Date(Date.now() - hours * 3600000).toISOString() }),
+          role: cap.role, ...(cap.auditor ? { auditor: true } : {}), passkeys: [],
+        }
+      }
+      const users = [
+        person(user.id, user.name, 0, { groups: callerGroups, appRoles: callerAppRoles }),
+        person('owner@example.com', 'Olive', 5),
+        person('sam@example.com', 'Sam', 1),
+        person('gail@example.org', 'Gail', 3, { groups: [mockGroup] }),
+        person('ann@example.org', 'Ann', 4, { appRoles: ['Rackbook.Editor'] }),
+        person('audie@example.org', 'Audie', 2),
+        person('local:bob', 'Bob', 6, { method: 'local' }),
+        person('former@example.org', undefined, undefined),
+      ]
+      for (let i = users.length; i < (Number(process.env.MOCK_PEOPLE) || 0); i++) {
+        const domain = i % 3 === 0 ? 'example.com' : 'example.org'
+        users.push(person(`person-${i}@${domain}`, `Person ${i}`, i, i % 7 === 0 ? { groups: [mockGroup] } : {}))
+      }
+      return send(res, 200, { passkeysEnabled: false, users }), true
     }
     if (head === 'admin' && cname === 'tokens') {
       // API tokens: kept in memory. A creator whose role comes only from groups or app roles is refused, as the server does.
@@ -864,54 +962,44 @@ export function mockApi(root: string): Plugin {
     }
     if (head === 'infra' && method === 'POST' && user.canInfra) {
       const body = await readBody(req)
-      const preview = body.preview === true
       if (cname === 'hosts' && rest[1] === 'secrets' && rest[2] === 'reveal') return send(res, 200, { key: body.key, value: 'mock-secret-value' }), true
-      const path = cname === 'groups' ? 'inventory/hosts.yml' : 'inventory/host_vars/alpha-host.yml'
-      return send(res, 200, {
-        ...(preview ? {} : { commit: infraHead }),
-        blocked: false,
-        diffs: [{ path, status: 'modified', diff: '--- a/' + path + '\n+++ b/' + path + '\n@@ -1,3 +1,3 @@\n tailscale_ip: 100.64.0.1\n-features: {}\n+features:\n+  beszel-agent: {}\n' }],
-        issues: [{ code: 'inventory.no_secrets', severity: 'warning', file: 'secrets/gamma-host.sops.yaml', params: { host: 'gamma-host' }, message: 'managed host gamma-host has no secrets file' }],
-      }), true
+      if (cname === 'ssh-keys' && rest[0] === 'inspect') {
+        const line = String(body.key ?? '').trim().split(/\s+/)
+        if (line[0] === 'ssh-rsa') return send(res, 422, { error: 'invalid', message: 'RSA keys are not accepted', issues: [{ code: 'ssh.key_rsa', severity: 'error', message: 'RSA keys are not accepted' }] }), true
+        if (!/^(ssh-ed25519|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/.test(line[0] ?? '') || !line[1]) {
+          return send(res, 422, { error: 'invalid', message: 'not a public key line', issues: [{ code: 'ssh.key_format', severity: 'error', message: 'not a public key line' }] }), true
+        }
+        return send(res, 200, { key: line.join(' '), type: line[0], fingerprint: 'SHA256:' + (line[1] + 'x'.repeat(43)).slice(-43), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }), true
+      }
+      const r = infraMock.post([cname, ...rest], body)
+      if (!r) return false
+      return send(res, r.status, r.body), true
     }
     if (head === 'infra' && method === 'GET' && user.canInfra) {
       const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString()
       const hub = { state: 'ok', ageSeconds: 12, time: ago(12) }
-      const repo = { branch: 'main', head: infraHead, syncedAt: ago(40) }
-      const report = (applied: string, result: string, message: string) => ({
-        appliedCommit: applied, result, message, time: ago(300), receivedAt: ago(299),
-        features: [{ name: 'beszel-agent', result: 'ok' }],
-      })
-      const hosts = [
-        { name: 'alpha-host', groups: ['hub', 'managed'], hasVars: true, features: ['beszel-agent'], report: report(infraHead, 'ok', 'applied'), behind: false },
-        { name: 'beta-host', groups: ['managed'], hasVars: true, features: [], report: report('0123456789abcdef0123456789abcdef01234567', 'failed', 'feature beszel-agent failed'), behind: true },
-        { name: 'gamma-host', groups: [], hasVars: false, features: [], behind: false },
-      ]
-      if (cname === 'hosts' && rest[1] === 'vars') return send(res, 200, { path: 'inventory/host_vars/' + rest[0] + '.yml', exists: true, base: 'a'.repeat(40), hidden: 0, content: 'tailscale_ip: 100.64.0.1\nfeatures: {}\n' }), true
+      const repo = infraMock.repo()
+      if (cname === 'hosts' && rest[1] === 'vars') {
+        const v = infraMock.vars(rest[0])
+        return v ? (send(res, 200, v), true) : (send(res, 404, { error: 'not_found', message: 'no such host' }), true)
+      }
       if (cname === 'hosts' && rest[1] === 'secrets') {
         const pub = 'age1nat457r4f36vu5h6v48g4t4g39lua8md7er754fzvnxxrmhdh6mzpwl58u'
+        const stored = infraMock.secrets(rest[0])
         return send(res, 200, {
           enabled: true, canWrite: true, publicKey: pub,
           file: {
-            host: rest[0], path: 'secrets/' + rest[0] + '.sops.yaml', exists: true, base: 'c'.repeat(40),
-            keys: [{ name: 'cloudflare_dns_token', editable: true }, { name: 'feature_beszel-agent_token', editable: true }, { name: 'Legacy_Key', editable: false }],
+            host: rest[0], path: 'secrets/' + rest[0] + '.sops.yaml', exists: true, base: stored.base,
+            keys: stored.keys,
             recipients: [pub, 'age1uyhyewqasw0dgv8zalj57qd3jq3r5s5dlzd5wnvquzrazsk2k5ms3qpjck'], rule: [pub, 'age1cpazu35npqzx56ky54mwlsq2xqc8z4fl9httz6cwtk9vkuqsga6dagg0zd'], canDecrypt: true, lastModified: ago(3600),
           },
         }), true
       }
-      if (cname === 'hosts' && rest[0] === undefined) return send(res, 200, { repo, hub, hosts }), true
+      if (cname === 'hosts' && rest[0] === undefined) return send(res, 200, { repo, hub, hosts: infraMock.hosts() }), true
       if (cname === 'hosts') {
-        const h = hosts.find((x) => x.name === rest[0])
+        const h = infraMock.host(rest[0])
         if (!h) return send(res, 404, { error: 'not_found', message: 'no such host' }), true
-        return send(res, 200, {
-          repo, hub, behind: h.behind, ...(h.report ? { report: h.report } : {}),
-          host: {
-            name: h.name, groups: h.groups, hasVars: h.hasVars,
-            vars: h.hasVars ? 'tailscale_ip: 100.64.0.1\nfeatures:\n  beszel-agent:\n    mode: websocket\n    token: (hidden)\n' : undefined,
-            hidden: h.hasVars ? 1 : 0,
-            features: h.features.map((n) => ({ name: n, enabled: true })).concat([{ name: 'old-feature', enabled: false }]),
-          },
-        }), true
+        return send(res, 200, { repo, hub, ...h }), true
       }
       if (cname === 'certs') return send(res, 200, { hub, certs: [
         { name: 'alpha.example.org', owner: 'alpha-host', notAfter: ago(-86400 * 60), failing: false },
@@ -930,12 +1018,18 @@ export function mockApi(root: string): Plugin {
         { name: 'docker_stats', type: 'bool', default: false },
         { name: 'token', type: 'string', secret: true },
       ] }] }), true
-      if (cname === 'groups') return send(res, 200, { base: 'b'.repeat(40), membership: { groups: ['hub', 'managed'], hosts: ['alpha-host', 'beta-host'], direct: { 'alpha-host': ['hub', 'managed'], 'beta-host': ['managed'] } } }), true
-      if (cname === 'hosts' && rest[1] === 'vars') return send(res, 200, { path: 'inventory/host_vars/' + rest[0] + '.yml', exists: true, base: 'a'.repeat(40), hidden: 0, content: 'tailscale_ip: 100.64.0.1\nfeatures: {}\n' }), true
-      if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: [
-        { hash: infraHead, author: 'Mock Editor', time: ago(3600), subject: 'infra(host_vars/alpha-host): enable beszel-agent', files: ['inventory/host_vars/alpha-host.yml'], revertible: true },
-        { hash: '0123456789abcdef0123456789abcdef01234567', author: 'Mock Editor', time: ago(86400 * 2), subject: 'certs: add beta.example.org', files: ['roles/hub/files/certs.yml'], revertible: false, reason: 'not_editable' },
-      ] }), true
+      if (cname === 'ssh-keys') return send(res, 200, infraMock.ssh()), true
+      if (cname === 'groups') return send(res, 200, infraMock.groups()), true
+      if (cname === 'commits') return send(res, 200, { repo, canRevert: !('infraAuditor' in user), commits: infraMock.commits() }), true
+    }
+    // the module list, its one module's last run failed (the demo runs no module)
+    if (head === 'modules' && !cname && method === 'GET' && user.canAdmin) {
+      const at = (minsAgo: number) => new Date(Date.now() - minsAgo * 60_000).toISOString()
+      const run = { started: at(61), finished: at(60), status: 'failed', counts: { created: 0, updated: 0, revoked: 0, sent: 0 }, error: 'the identity provider refused the request' }
+      return send(res, 200, { now: at(0), historyKept: true, modules: [{
+        ...modules[0], type: 'entra', token: 'entra', tokenStatus: 'active', readOnly: false, settings: {}, version: '1', paused: false, status: 'failed',
+        lastRun: run, lastOk: at(24 * 60), runs: [run], runRequest: null, schedule: { times: ['06:00'], timezone: 'UTC', default: true }, nextRun: null, due: false, keys: [],
+      }] }), true
     }
     if (head === 'expiring' && method === 'GET') {
       const days = Number(url.searchParams.get('days') ?? 30)
@@ -986,8 +1080,8 @@ export function mockApi(root: string): Plugin {
         enabled: true, max: 5000,
         identities: [
           { identity: user.id, name: user.name, role: user.role, ...('auditor' in user ? { auditor: true } : {}), lastSignIn: ago(2), method: 'oidc' },
-          { identity: 'ed@kazuha.org', name: 'Ed', role: 'viewer', lastSignIn: ago(60), method: 'oidc' },
-          { identity: 'audie@example.com', name: 'Audie', role: 'viewer', auditor: true, lastSignIn: ago(120), method: 'oidc' },
+          { identity: 'ann@example.org', name: 'Ann', role: 'editor', lastSignIn: ago(60), method: 'oidc' },
+          { identity: 'audie@example.org', name: 'Audie', role: 'viewer', auditor: true, lastSignIn: ago(120), method: 'oidc' },
         ],
       }), true
     }
@@ -1024,8 +1118,8 @@ export function mockApi(root: string): Plugin {
         { time: ago(2), area: 'audit', kind: 'login', seq: 51, identity: user.id, name: user.name, method: 'oidc', role: roleOf, addr: '203.0.113.0' },
         { time: ago(40), area: 'audit', kind: 'login_refused', seq: 50, identity: 'guest@example.com', reason: 'no_role', method: 'oidc' },
         // a role that changed after rackbook.yml did (seen lazily), one seen at sign-in, an auditor flag, and a sign-in whose groups were cut off
-        { time: ago(8), area: 'audit', kind: 'role_changed', seq: 53, identity: 'ed@kazuha.org', name: 'Ed', method: 'oidc', from: 'editor', to: 'viewer', auditor_from: false, auditor_to: false, cause: 'config' },
-        { time: ago(12), area: 'audit', kind: 'role_changed', seq: 52, identity: 'audie@example.com', name: 'Audie', method: 'oidc', from: 'viewer', to: 'viewer', auditor_from: false, auditor_to: true, cause: 'sign_in', addr: '203.0.113.0' },
+        { time: ago(8), area: 'audit', kind: 'role_changed', seq: 53, identity: 'ann@example.org', name: 'Ann', method: 'oidc', from: 'viewer', to: 'editor', auditor_from: false, auditor_to: false, cause: 'config' },
+        { time: ago(12), area: 'audit', kind: 'role_changed', seq: 52, identity: 'audie@example.org', name: 'Audie', method: 'oidc', from: 'viewer', to: 'viewer', auditor_from: false, auditor_to: true, cause: 'sign_in', addr: '203.0.113.0' },
         { time: ago(20), area: 'audit', kind: 'login', seq: 49, identity: 'big@example.com', name: 'Big Groups', method: 'oidc', role: 'viewer', groups: 'overage', addr: '203.0.113.0' },
         { time: ago(25), area: 'audit', kind: 'account_disabled', seq: 48, identity: 'cli', method: 'cli', target: 'local:erin' },
         { time: ago(26 * 60), area: 'audit', kind: 'chain_problem', seq: 44, code: 'cut_from_end', detail: ['seq=41'] },
@@ -1132,18 +1226,26 @@ export function mockApi(root: string): Plugin {
     if (readOnly || !user.canEdit) return send(res, 403, { error: 'read_only', message: 'read-only' }), true
     if (alert) return send(res, 503, { error: 'history_rewritten', message: 'writes are paused', lastGood: alert.lastGood, remote: alert.remote }), true
 
+    // a value like password=... is held until the editor says that it is not a secret
+    const looksSecret = (collection: string, data: Record<string, unknown>) => {
+      const field = Object.keys(data).find((k) => /(password|token)=\S/i.test(String(data[k])))
+      return field === undefined ? null : { error: 'secret_suspected', message: 'looks like a secret', findings: [{ collection, path: '/' + field, rule: 'secret-assignment', excerpt: 'pass…', tier: 'confirm' }] }
+    }
     if (method === 'POST' && rid === undefined) {
-      const { data } = await readBody(req)
+      const { data, confirm_not_secret } = await readBody(req)
+      const held = confirm_not_secret ? null : looksSecret(c.cfg.name, data)
+      if (held) return send(res, 422, held), true
       const id = idOf(c, data, c.rows.length)
       const dup = records(c).find((r) => r.id === id)
       if (dup && c.cfg.key?.length) return send(res, 409, { error: 'conflict', message: 'record exists', current: dup }), true
-      const errors = tryWrite(c, (rows) => rows.push(data))
+      const errors = writeRows(c, (rows) => rows.push(data))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid record', errors }), true
-      const sha = commit(c, 'add', id)
-      return send(res, 201, { id, hash: hashOf(data), data, commit: sha }), true
+      return send(res, 201, { id, hash: hashOf(data), data, ...(writeModePR ? pullRequest : { commit: commit(c, 'add', id) }) }), true
     }
     if (method === 'PUT' && rid !== undefined) {
-      const { data, hash } = await readBody(req)
+      const { data, hash, confirm_not_secret } = await readBody(req)
+      const held = confirm_not_secret ? null : looksSecret(c.cfg.name, data)
+      if (held) return send(res, 422, held), true
       const cur = records(c).find((r) => r.id === rid)
       if (!cur) return send(res, 409, { error: 'conflict', message: 'record was deleted', current: null }), true
       if (cur.hash !== hash) return send(res, 409, { error: 'conflict', message: 'record changed', current: cur }), true
@@ -1151,19 +1253,22 @@ export function mockApi(root: string): Plugin {
       const newId = idOf(c, data, idx)
       const clash = newId !== rid && records(c).find((r) => r.id === newId)
       if (clash) return send(res, 409, { error: 'conflict', message: 'record exists', current: clash }), true
-      const errors = tryWrite(c, (rows) => void (rows[idx] = data))
+      const errors = writeRows(c, (rows) => void (rows[idx] = data))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid record', errors }), true
-      const sha = commit(c, 'edit', rid)
-      return send(res, 200, { id: newId, hash: hashOf(data), data, commit: sha }), true
+      return send(res, 200, { id: newId, hash: hashOf(data), data, ...(writeModePR ? pullRequest : { commit: commit(c, 'edit', rid) }) }), true
     }
     if (method === 'DELETE' && rid !== undefined) {
       const cur = records(c).find((r) => r.id === rid)
       if (!cur) return send(res, 409, { error: 'conflict', message: 'record was deleted', current: null }), true
       if (cur.hash !== url.searchParams.get('hash')) return send(res, 409, { error: 'conflict', message: 'record changed', current: cur }), true
       const idx = c.rows.indexOf(cur.data)
-      const errors = tryWrite(c, (rows) => void rows.splice(idx, 1))
+      const gone = deletedOf(c) // read before the row goes: the made-up entries come from the rows
+      const errors = writeRows(c, (rows) => void rows.splice(idx, 1))
       if (errors.length) return send(res, 422, { error: 'invalid', message: 'invalid after delete', errors }), true
-      return send(res, 200, { commit: commit(c, 'delete', rid) }), true
+      if (writeModePR) return send(res, 200, pullRequest), true
+      const sha = commit(c, 'delete', rid)
+      deleted.set(c.name, [{ id: rid, data: structuredClone(cur.data), last: fakeHash(`${c.name}${rid}${sha}`), hash: fakeHash(`${sha}del`), minsAgo: 0, verified: true }, ...gone.filter((x) => x.id !== rid)])
+      return send(res, 200, { commit: sha }), true
     }
     return send(res, 404, { error: 'not_found', message: 'no such endpoint' }), true
   }

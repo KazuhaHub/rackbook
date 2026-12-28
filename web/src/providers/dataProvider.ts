@@ -22,21 +22,22 @@ export const dataProvider: DataProvider = {
     return { data: res as any }
   },
 
-  // variables: { data }
+  // variables: { data, confirm_not_secret? }
   create: async ({ resource, variables }) => {
+    const v = variables as { data: unknown; confirm_not_secret?: boolean }
     const res = await apiFetch<LedgerRecord & { commit: string }>(`/c/${seg(resource)}`, {
       method: 'POST',
-      body: JSON.stringify({ data: (variables as any).data }),
+      body: JSON.stringify({ data: v.data, confirm_not_secret: v.confirm_not_secret }),
     })
     return { data: res as any }
   },
 
-  // variables: { data, hash }
+  // variables: { data, hash, confirm_not_secret? }
   update: async ({ resource, id, variables }) => {
-    const v = variables as { data: unknown; hash: string }
+    const v = variables as { data: unknown; hash: string; confirm_not_secret?: boolean }
     const res = await apiFetch<LedgerRecord & { commit: string }>(`/c/${seg(resource)}/${seg(id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ data: v.data, hash: v.hash }),
+      body: JSON.stringify({ data: v.data, hash: v.hash, confirm_not_secret: v.confirm_not_secret }),
     })
     return { data: res as any }
   },

@@ -5,10 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
+import { ActionError } from '@/components/ActionError'
 import { roleLabel } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
 import type { SecretIntent, SignInSettings, SignInView, Trial } from '@/lib/signinApi'
-import { setAt, splitList, type Problems } from '@/lib/signinDraft'
+import { FOLDS, mustOpen, setAt, splitList, type Problems } from '@/lib/signinDraft'
 import { Field, SecretField, Section, problemText } from './fields'
 
 type Props = {
@@ -22,7 +23,11 @@ type Props = {
   /** the test sign-in */
   onTest: () => void
   testing: boolean
-  testError: string
+  testError: unknown
+  testText: (e: unknown) => string
+  /** the settings that differ from the saved ones, and those the last preview refused */
+  changed: string[]
+  refused: string[]
   trial: Trial | null
   /** fingerprint of the draft as the last preview computed it ('' = none yet) */
   fingerprint: string
@@ -32,7 +37,7 @@ type Props = {
 }
 
 /** The SSO tab: the OIDC provider (design-local-accounts.md, 9.4), its secret, its test sign-in and the trusted outside issuers. */
-export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSecrets, onTest, testing, testError, trial, fingerprint, tested, onDismissTrial }: Props) {
+export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSecrets, onTest, testing, testError, testText, changed, refused, trial, fingerprint, tested, onDismissTrial }: Props) {
   const L = t.signin.sso
   const set = (key: string, v: unknown) => onChange(setAt(draft, key, v))
   const pins = view.pins
@@ -72,6 +77,19 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
           </Field>
         </div>
         <SecretField name="oidc_client_secret" has={view.has_oidc_client_secret} view={view.secrets.oidc} available={view.secrets.available} intent={secrets} onIntent={onSecrets} disabled={locked} required={requiresSecret} />
+        <Alert>
+          <TriangleAlert />
+          <AlertDescription>{L.risk}</AlertDescription>
+        </Alert>
+      </Section>
+
+      <Section
+        title={L.more}
+        fold={{
+          summary: [L.scopes, L.tenants, L.identityClaim, L.identity, L.nameClaim, L.label].join(t.common.listSep),
+          force: !!view.oidcWarning || mustOpen(FOLDS.sso, changed, problems, refused),
+        }}
+      >
         <div className="grid gap-4 md:grid-cols-2">
           <Field label={L.scopes} htmlFor="si-scopes" help={L.scopesHelp}>
             <Textarea id="si-scopes" rows={3} value={o.scopes.join('\n')} disabled={locked || off} spellCheck={false} onChange={(e) => set('oidc.scopes', splitList(e.target.value))} className="font-mono" />
@@ -104,10 +122,6 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
             <span className="min-w-0 break-words">{L.identityClaimWarning(view.oidcWarning.params.claim)}</span>
           </p>
         )}
-        <Alert>
-          <TriangleAlert />
-          <AlertDescription>{L.risk}</AlertDescription>
-        </Alert>
       </Section>
 
       <Section title={t.signin.test.title}>
@@ -117,12 +131,7 @@ export function SSOTab({ view, draft, problems, secrets, locked, onChange, onSec
             <FlaskConical /> {testing ? t.signin.test.starting : t.signin.test.start}
           </Button>
         </div>
-        {testError && (
-          <Alert variant="destructive">
-            <CircleAlert />
-            <AlertDescription>{testError}</AlertDescription>
-          </Alert>
-        )}
+        <ActionError error={testError} again={t.signin.test.start} text={testText} />
         {trial && <TrialResult trial={trial} fingerprint={fingerprint} tested={tested} onDismiss={onDismissTrial} />}
       </Section>
 

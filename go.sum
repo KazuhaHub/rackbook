@@ -37,8 +37,8 @@ github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0 h1:nCYfg
 github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/internal v1.2.0/go.mod h1:ucUjca2JtSZboY8IoUqyQyuuXvwbMBVwFOm0vdQPNhA=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.7.0 h1:4iB+IesclUXdP0ICgAabvq2FYLXrJWKx1fJQ+GxSo3Y=
 github.com/AzureAD/microsoft-authentication-library-for-go v1.7.0/go.mod h1:HKpQxkWaGLJ+D/5H8QRpyQXA1eKjxkFlOMwck5+33Jk=
-github.com/KazuhaHub/authcore v0.6.3-0.20261129005549-252b06487329 h1:FeJsPX8kz+WH4ulbROLK1SzTyxLUEUlwMEGlIv0ixTU=
-github.com/KazuhaHub/authcore v0.6.3-0.20261129005549-252b06487329/go.mod h1:y6LOGK3EuDJngMjLMegakIi9uhJfhIpFlm+Ivlw1ENc=
+github.com/KazuhaHub/authcore v0.6.3-0.20261222020432-b07264db39a8 h1:MgEhGfFoI4I4+nTlKgGSFK7hOpFhKE96VwHS6JwHnjc=
+github.com/KazuhaHub/authcore v0.6.3-0.20261222020432-b07264db39a8/go.mod h1:WoyyXus+ZkqR50puW10jcS/GTjmHBo3KzM6VOwmvNxA=
 github.com/alessio/shellescape v1.4.1 h1:V7yhSDDn8LP4lc4jS8pFkt0zCnzVJlG5JXy9BVKJUX0=
 github.com/alessio/shellescape v1.4.1/go.mod h1:PZAiSCk0LJaZkiCSkPv8qIobYglO3FPpyFjDCtHLS30=
 github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 h1:DklsrG3dyBCFEj5IhUbnKptjxatkF07cF2ak3yi77so=

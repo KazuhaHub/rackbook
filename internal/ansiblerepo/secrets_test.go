@@ -111,3 +111,30 @@ func TestRekeyPlan(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyManagedHostsHaveSecrets(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	r, err := New(Options{Dir: f.work, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := r.Hosts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hosts {
+		want := h.Name == "alpha" || h.Name == "beta"
+		if r.Managed(h) != want {
+			t.Errorf("%s: managed is not %t", h.Name, want)
+		}
+		_, err := r.SecretsPath(h.Name)
+		if refused := err != nil && strings.Contains(err.Error(), "not a managed host"); refused == want {
+			t.Errorf("%s: SecretsPath: %v", h.Name, err)
+		}
+	}
+	r.o.Rules.ManagedGroup = ""
+	if !r.Managed(Host{Name: "direct"}) {
+		t.Error("without a managed group every host counts")
+	}
+}

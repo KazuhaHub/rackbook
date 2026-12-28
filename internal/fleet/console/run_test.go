@@ -187,6 +187,21 @@ func TestRunInvalidSettingsAreLoggedOncePerReason(t *testing.T) {
 	}
 }
 
+// waitEnded waits until n sessions have ended because the other side asked for it, not because the connection was lost. The audit line
+// is written after the stream is closed.
+func (e *runEnv) waitEnded(n int) {
+	e.t.Helper()
+	waitFor(e.t, 10*time.Second, "the audit line of a session that was ended", func() bool {
+		ended := 0
+		for _, l := range e.audit.events(e.t, "end") {
+			if l["reason"] == "ended by rackbook" {
+				ended++
+			}
+		}
+		return ended >= n
+	})
+}
+
 func TestRunSessionEndToEnd(t *testing.T) {
 	e := newRunEnv(t, true)
 	streams := e.hub.pairWith(strings.Repeat("0f", 16))
@@ -202,9 +217,10 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	if r := s.doAction(2, ActionJournalTail, map[string]any{"lines": 3}); r.Done["ok"] != true {
 		t.Errorf("%+v", r)
 	}
-	s.sendEnd("done")
+	s.sendEnd(map[string]any{"reason": "done"})
 	s.expectEOF()
 	ps.close()
+	e.waitEnded(1)
 
 	calls := e.st.calls()
 	// systemctl twice (the canonical name of the unit, then the restart), then journalctl.
@@ -221,9 +237,10 @@ func TestRunSessionEndToEnd(t *testing.T) {
 	// The agent listens again after the session.
 	s2, ps2 := e.nextSession(streams)
 	s2.open(testHost, "bob@example.org", "ref-2")
-	s2.sendEnd("")
+	s2.sendEnd(nil)
 	s2.expectEOF()
 	ps2.close()
+	e.waitEnded(2)
 	if l := e.audit.events(t, "start"); len(l) != 2 || l[1]["who"] != "bob@example.org" {
 		t.Errorf("start lines %v", l)
 	}
@@ -465,9 +482,10 @@ func TestRunPanicIsRecoveredAndTheLoopGoesOn(t *testing.T) {
 	if r := s2.doAction(1, ActionAptList, nil); r.Done["ok"] != true {
 		t.Errorf("%+v", r.Done)
 	}
-	s2.sendEnd("")
+	s2.sendEnd(nil)
 	s2.expectEOF()
 	ps2.close()
+	e.waitEnded(1)
 	if !strings.Contains(logs.text(), "console stopped by a fault") || !strings.Contains(logs.text(), "level=ERROR") {
 		t.Errorf("log: %s", logs.text())
 	}

@@ -25,11 +25,36 @@ func (r *Repo) ActivityWalk(ctx context.Context, q gitstore.ActivityQuery, onSta
 // CommitDiff shows what a commit of the branch changed, for the activity view.
 // A file the repository treats as secret (SOPS files, vault files, anything
 // under secrets/) is listed as changed without its patch, and what looks like
-// a secret in the other files is hidden the way the edit previews hide it.
+// a secret in the other files is hidden the way the edit previews hide it: the
+// patch of a YAML or JSON file with something to hide is built from the file
+// before and after the commit (a value can span lines, which the lines of a
+// patch alone do not tell), and left out when the file cannot be masked. Git's
+// patch of any other file is searched line by line.
 func (r *Repo) CommitDiff(ctx context.Context, hash string) (*gitstore.CommitDiff, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.mirror.CommitDiff(ctx, hash, gitstore.DiffOptions{HidePatch: IsSecretFile, Redact: redactPatch})
+	return r.mirror.CommitDiff(ctx, hash, gitstore.DiffOptions{HidePatch: IsSecretFile, Redact: redactPatch, Built: isDataFile, Build: maskedPatch})
+}
+
+// isDataFile reports whether p may be a YAML or JSON file: by its extension, or
+// as a host or group variables file, which needs none.
+func isDataFile(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".yml", ".yaml", ".json":
+		return true
+	}
+	return strings.HasPrefix(p, hostVarsDir+"/") || strings.HasPrefix(p, groupVarsDir+"/")
+}
+
+// maskedPatch is the patch of a file with something to hide; hidden when its
+// content must not be shown. ok is false when neither side has any.
+func maskedPatch(p string, before, after []byte) (patch string, hidden, ok bool) {
+	va, vb := viewFile(before, true), viewFile(after, true)
+	if va.hidden == 0 && vb.hidden == 0 {
+		return "", false, false
+	}
+	d, shown := compareViews(p, before, after, va, vb, true)
+	return d.Diff, !shown, true
 }
 
 // IsSecretFile reports whether the file at p (relative to the repository) holds
@@ -71,7 +96,7 @@ func redactPatch(patch string) string {
 			at, body = append(at, i), append(body, l[1:])
 		}
 	}
-	red := redactLines(body)
+	red := redactLines(body, newSalt())
 	for k, i := range at {
 		lines[i] = lines[i][:1] + red[k]
 	}

@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	filippo.io/age v1.3.2
-	github.com/KazuhaHub/authcore v0.6.3-0.20261129005549-252b06487329
+	github.com/KazuhaHub/authcore v0.6.3-0.20261222020432-b07264db39a8
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-acme/lego/v4 v4.35.2

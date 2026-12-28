@@ -1,6 +1,7 @@
 package ansiblerepo
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -55,6 +56,12 @@ func (f *FeatureSpec) setting(name string) *SettingSpec {
 	return nil
 }
 
+// IsPlainSetting reports whether name is a setting stored in host_vars.
+func (f *FeatureSpec) IsPlainSetting(name string) bool {
+	s := f.setting(name)
+	return s != nil && !s.Secret
+}
+
 var featureNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // ValidFeatureName reports whether s can be a directory name under features/.
@@ -64,7 +71,7 @@ func ValidFeatureName(s string) bool { return featureNameRe.MatchString(s) }
 func ParseFeatureSpec(b []byte) (*FeatureSpec, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("not valid YAML%s", yamlLine(err))
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("feature.yml is not a mapping")
@@ -105,7 +112,7 @@ func parseSetting(name string, n *yaml.Node) (*SettingSpec, error) {
 	}
 	raw := map[string]any{}
 	if err := n.Decode(&raw); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("not a plain mapping%s", yamlLine(err))
 	}
 	s := &SettingSpec{Name: name}
 	s.Type, _ = raw["type"].(string)
@@ -136,7 +143,7 @@ func parseSetting(name string, n *yaml.Node) (*SettingSpec, error) {
 	if s.Type == TypeString && s.Pattern != "" {
 		re, err := regexp.Compile("^(?:" + s.Pattern + ")$") // the whole string must match
 		if err != nil {
-			return nil, fmt.Errorf("pattern: %w", err)
+			return nil, errors.New("the pattern is not a valid regular expression")
 		}
 		s.re = re
 	}

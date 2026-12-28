@@ -17,11 +17,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/gitstore"
+	"github.com/kazuhahub/rackbook/internal/secretscan"
 )
 
 // maxAttempts is how often an edit is replayed on a moved branch.
@@ -84,6 +87,9 @@ type Edit struct {
 	Files         []FileEdit
 	// ConfirmSecretScan lets findings that may be false positives through.
 	ConfirmSecretScan bool
+	// sshAdmin lets the edit write inventory/group_vars/all.yml. Only SSHAdminEdit sets it: the file is
+	// otherwise not editable (it holds connection and templating variables the checks for edited files refuse).
+	sshAdmin bool
 }
 
 // Outcome is what an edit did or would do.
@@ -120,6 +126,7 @@ type plan struct {
 	files         map[string][]byte // new content; nil = removed
 	extra         []string          // trailers
 	confirm       bool
+	typed         bool // the new content has text the editor typed (see viewFile)
 }
 
 // planner computes a plan against the work tree it is given (reset to the branch tip).
@@ -370,12 +377,18 @@ func hasConfirm(is []Issue) bool {
 func (r *Repo) evaluate(p *plan) *Outcome {
 	cur := dirTree{r}
 	out := &Outcome{Diffs: []FileDiff{}}
+	keptSecrets := map[string]bool{}
 	for _, f := range filesOf(p) {
 		before, _ := cur.Read(f)
 		if isSecretsPath(f) {
 			out.Diffs = append(out.Diffs, secretsDiff(f, before, p.files[f]))
 		} else {
-			out.Diffs = append(out.Diffs, unifiedDiff(f, before, p.files[f]))
+			va, vb := viewFile(before, true), viewFile(p.files[f], !p.typed)
+			d, _ := compareViews(f, before, p.files[f], va, vb, !p.typed)
+			out.Diffs = append(out.Diffs, d)
+			if strings.HasPrefix(f, hostVarsDir+"/") && va.hidden > 0 && sameHidden(va.parts, vb.parts) {
+				maps.Copy(keptSecrets, r.keptSecretFindings(f, before, p.files[f], vb.parts.places))
+			}
 		}
 	}
 	before := Validate(cur, r.o.Rules, r.o.Scanner)
@@ -387,7 +400,7 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 	// legitimately carries older content (an ansible_host on a host), which an
 	// edit of its groups leaves alone; only what the edit adds blocks.
 	for i := range out.Issues {
-		if exemptFromRewrite(out.Issues[i]) {
+		if exemptFromRewrite(out.Issues[i]) || keptSecrets[out.Issues[i].key()] {
 			continue
 		}
 		if _, touched := p.files[out.Issues[i].File]; touched {
@@ -409,8 +422,55 @@ func (r *Repo) evaluate(p *plan) *Outcome {
 	return out
 }
 
+// keptSecretFindings are the keys of the secret scan issues that are only about
+// hidden parts an edit of f leaves as they were (places): nobody wrote them now,
+// so they stay warnings and ask for no confirmation.
+func (r *Repo) keptSecretFindings(f string, old, next []byte, places []string) map[string]bool {
+	out := map[string]bool{}
+	// in a hidden part: the finding is at the value a placeholder replaced, or below it
+	hidden := func(path string) bool {
+		return slices.ContainsFunc(places, func(at string) bool { return path == at || strings.HasPrefix(path, at+"/") })
+	}
+	key := func(fd secretscan.Finding) string { return fd.Rule + "\x00" + fd.In + "\x00" + fd.Path }
+	had := map[string]bool{}
+	for _, fd := range r.o.Scanner.ScanYAML(f, old) {
+		had[key(fd)] = true
+	}
+	// an issue names its place with dots, which two places can share: every finding behind it must be a kept one
+	for _, fd := range r.o.Scanner.ScanYAML(f, next) {
+		i := newIssue("secret.found", "", f, strings.TrimPrefix(strings.ReplaceAll(fd.Path, "/", "."), "."), "", "rule", fd.Rule)
+		kept := hidden(fd.Path) && had[key(fd)]
+		if v, seen := out[i.key()]; !seen || v {
+			out[i.key()] = kept
+		}
+	}
+	return out
+}
+
 func exemptFromRewrite(i Issue) bool {
-	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group")
+	// all.yml is written only by the SSH keys editor, which changes the two infra_ssh_admin_* variables: a secret
+	// finding anywhere else in the file is content the edit did not touch, so it stays what the repository already had
+	if i.File == allVarsFile && i.Code == "secret.found" && !strings.HasPrefix(i.Path, "infra_ssh_") {
+		return true
+	}
+	return i.File == inventoryFile && (strings.HasPrefix(i.Code, "vars.") || i.Code == "inventory.switch_group" ||
+		i.Code == "inventory.bad_host_name" || i.Code == "inventory.bad_group_name" || i.Code == "inventory.host_name_clash")
+}
+
+// hostVarsFileProblem refuses a write to a host's variables file when, in the
+// tree as it is now (after the reset to the branch tip), the host has them in a
+// form the editors do not write: the check made when the editor was opened may
+// have run on an older tree.
+func hostVarsFileProblem(cur Tree, p string) error {
+	dir, name := path.Split(p)
+	if strings.TrimSuffix(dir, "/") != hostVarsDir {
+		return nil
+	}
+	host := strings.TrimSuffix(strings.TrimSuffix(name, ".yml"), ".yaml")
+	if why := hostVarsEditProblem(cur, host, inventoryHostSet(cur)); why != "" {
+		return &EditError{Err: errors.New(why)}
+	}
+	return nil
 }
 
 // planEdit computes the plan of an Edit against the current tree.
@@ -418,13 +478,16 @@ func (r *Repo) planEdit(ctx context.Context, e Edit) (*plan, error) {
 	if len(e.Files) == 0 {
 		return nil, ErrNoChange
 	}
-	p := &plan{scope: e.Scope, action: e.Action, files: map[string][]byte{}}
+	p := &plan{scope: e.Scope, action: e.Action, files: map[string][]byte{}, typed: true}
 	var stale []string
 	var diffs []FileDiff
 	cur := dirTree{r}
 	for _, f := range e.Files {
-		if !editable(f.Path) && !isSecretsPath(f.Path) {
+		if !editable(f.Path) && !isSecretsPath(f.Path) && !(e.sshAdmin && f.Path == allVarsFile) {
 			return nil, fmt.Errorf("%s is not a file the editors may change", f.Path)
+		}
+		if err := hostVarsFileProblem(cur, f.Path); err != nil {
+			return nil, err
 		}
 		blob, err := r.mirror.BlobID(ctx, "HEAD", f.Path)
 		if err != nil {
@@ -435,7 +498,8 @@ func (r *Repo) planEdit(ctx context.Context, e Edit) (*plan, error) {
 		if blob != f.Base {
 			stale = append(stale, f.Path)
 			if err == nil {
-				diffs = append(diffs, unifiedDiff(f.Path, old, next))
+				d, _ := compareFiles(f.Path, old, next, false)
+				diffs = append(diffs, d)
 			}
 			continue
 		}
@@ -481,8 +545,15 @@ func (r *Repo) planRevert(ctx context.Context, commit string) (*plan, error) {
 				return nil, err
 			}
 		}
+		if content != nil { // deleting a file is how a shadowing one goes away
+			if err := hostVarsFileProblem(cur, c.Path); err != nil {
+				return nil, err
+			}
+		}
 		old, _ := cur.Read(c.Path)
-		if HiddenIn(content) > 0 || HiddenIn(old) > 0 {
+		// hidden values are not brought back, changed or removed here
+		was, now := viewFile(content, true), viewFile(old, true)
+		if (was.hidden > 0 || now.hidden > 0) && (was.withheld || !sameHidden(now.parts, was.parts)) {
 			return nil, &EditError{Err: errors.New(c.Path + " holds values that look like secrets and is not reverted here")}
 		}
 		if string(content) == string(old) && (content == nil) == (old == nil) {

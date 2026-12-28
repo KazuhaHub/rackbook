@@ -3,16 +3,41 @@
 From v0.16.0 the hub and the agent are released with Rackbook and carry its version; v0.15.0 and earlier are
 releases of KazuhaHub/infra-hub.
 
-## v0.16.2
+## v0.16.4
+
+### Changed
+
+- `GET /install` (install.sh): `--sigstore-repo-id` and `--sigstore-owner-id` are required and are written, with
+  `INFRA_AGENT_SIGNATURE=sigstore`, into `agent.env`, so the file is complete for a v0.16 agent (before, the agent refused to
+  start until the two IDs were added by hand, and running the script again then stopped on the edited file).
+  `--floor='<commit> <unix time>'` seeds `/var/lib/infra/applied`: 40 lower-case hex and a time of 1 to 8589934591, not
+  more than a day ahead (the script refuses a later one: a future floor would make the agent refuse every bundle).
+  `--hub` no longer creates a deploy key and no longer writes `INFRA_AGENT_GITHUB_REPO` (the infra repository's first
+  run writes the GitHub App settings). `--force` no longer replaces `age.key`; the new `--new-age-key` does. The next
+  steps end with `run --once` and name the real path of the binary. The script is served by the hub, so the new
+  arguments work once the hub runs v0.16.4.
+
+### Fixed
+
+- Hub: `serve` waits up to 5 seconds, after the HTTP server has shut down, for handlers that are still running. Under
+  HTTP/2 a stream the client reset or closed drops out of the server's own count while its handler keeps going, so a
+  handler could still write after `serve` had returned.
+
+## v0.16.3
+
+v0.16.2 was tagged but not published: its release run stopped at the test matrix. v0.16.3 is that release with the
+tests fixed, the order of console events before a reboot fixed, and Rackbook's side of the console.
 
 ### Added
 
-- The remote console, phase 1, the hub and agent side ([console.md](console.md)); Rackbook's side follows in a later
-  release. With both, an administrator can run a fixed list of actions on a machine through Rackbook: `unit.status`,
-  `unit.restart`, `journal.tail`, `apt.update`, `apt.upgradable`, `apt.upgrade`, `packages.repair` and `system.reboot`.
+- The remote console, phase 1 ([console.md](console.md)). An administrator can run a fixed list of actions on a machine
+  through Rackbook (`--infra-console`, see Rackbook's README): `unit.status`, `unit.restart`, `journal.tail`,
+  `apt.update`, `apt.upgradable`, `apt.upgrade`, `packages.repair` and `system.reboot`.
 - Agent: an optional `/etc/infra/console.json` (and the off switch `/etc/infra/console.off`). The agent holds a request open
   to the hub named in it, runs a TLS 1.3 session with Rackbook inside the relayed stream, pins Rackbook's key and writes
   every action to the journal as a `console` line. `check-config` prints a `console:` line. `run --once` does not start it.
+  Before `system.reboot` it gives every console event still on its way to the hubs, the session's `start` included, up
+  to 5 seconds in all, and a retry that is waiting goes at once; a hub that is down for that moment may miss them.
 - Hub: an optional `console` config block with a unix socket, `POST /v1/console/attach/<host>`, and `POST
   /v1/console/event` (always on) for the events that agents report. The newest 20 events per host show as
   `hosts[].console` in `status -o json` and as a `console:` line in the text status.
@@ -32,8 +57,6 @@ releases of KazuhaHub/infra-hub.
   alone for an hour at a time; its apply cycle is not affected.
 - Nothing changes on a host without `console.json`, or on a hub without the `console` block (the events endpoint is
   the only addition, and agents without a console never call it).
-- Rackbook's own side of the console (the endpoints behind the panel on the host page) is not in this release: the
-  panel stays hidden, so the console cannot be used from Rackbook yet.
 - Without `INFRA_AGENT_SOURCES` the agent trusts the one repository it trusts today. With it,
   `INFRA_AGENT_SIGSTORE_REPO_ID` is ignored with a warning if it is one of the listed IDs and a configuration error
   otherwise. An older agent stops on the unknown setting: upgrade the agent before adding it to `agent.env`.

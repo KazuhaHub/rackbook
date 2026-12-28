@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Route, Routes } from 'react-router'
+import { createBrowserRouter, Route, Routes } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import { Refine } from '@refinedev/core'
 import routerProvider, { DocumentTitleHandler, UnsavedChangesNotifier } from '@refinedev/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -41,12 +42,15 @@ const ModuleDetail = lazy(retryImport(() => import('@/pages/ModuleDetail')))
 // infra: read-only view of the Ansible + SOPS repository and the hub status (infra administrators)
 const InfraHosts = lazy(retryImport(() => import('@/pages/InfraHosts')))
 const InfraHost = lazy(retryImport(() => import('@/pages/InfraHost')))
+const HostOverview = lazy(retryImport(() => import('@/pages/host/HostOverview')))
+const HostConfig = lazy(retryImport(() => import('@/pages/host/HostConfig')))
+const HostSecrets = lazy(retryImport(() => import('@/pages/host/HostSecrets')))
+const HostConsole = lazy(retryImport(() => import('@/pages/host/HostConsole')))
 const InfraCerts = lazy(retryImport(() => import('@/pages/InfraCerts')))
 const InfraIPLists = lazy(retryImport(() => import('@/pages/InfraIPLists')))
 const InfraCommits = lazy(retryImport(() => import('@/pages/InfraCommits')))
-const InfraHostEdit = lazy(retryImport(() => import('@/pages/InfraHostEdit')))
-const InfraSecrets = lazy(retryImport(() => import('@/pages/InfraSecrets')))
 const InfraGroups = lazy(retryImport(() => import('@/pages/InfraGroups')))
+const InfraSSHKeys = lazy(retryImport(() => import('@/pages/InfraSSHKeys')))
 // data types (admin)
 const Types = lazy(retryImport(() => import('@/pages/Types')))
 const TypeEditor = lazy(retryImport(() => import('@/pages/TypeEditor')))
@@ -111,12 +115,16 @@ function RefineApp() {
           <Route path="modules" element={<Modules />} />
           <Route path="modules/:name" element={<ModuleDetail />} />
           <Route path="infra" element={<InfraHosts />} />
-          <Route path="infra/hosts/:name" element={<InfraHost />} />
+          <Route path="infra/hosts/:name" element={<InfraHost />}>
+            <Route index element={<HostOverview />} />
+            <Route path="edit" element={<HostConfig />} />
+            <Route path="secrets" element={<HostSecrets />} />
+            <Route path="console" element={<HostConsole />} />
+          </Route>
           <Route path="infra/certs" element={<InfraCerts />} />
           <Route path="infra/iplists" element={<InfraIPLists />} />
-          <Route path="infra/hosts/:name/edit" element={<InfraHostEdit />} />
-          <Route path="infra/hosts/:name/secrets" element={<InfraSecrets />} />
           <Route path="infra/groups" element={<InfraGroups />} />
+          <Route path="infra/ssh-keys" element={<InfraSSHKeys />} />
           <Route path="infra/commits" element={<InfraCommits />} />
           <Route path="types" element={<Types />} />
           <Route path="types/-/new" element={<TypeEditor mode="create" />} />
@@ -137,58 +145,75 @@ function titleFor(ledger: string, label: unknown, action?: string) {
   return (action === 'create' ? d.create : action === 'edit' ? d.edit : d.other)(String(label), base)
 }
 
+function RootRoutes() {
+  return (
+    <Routes>
+      {/* the login page needs no session, so it lives outside MetaProvider */}
+      <Route
+        path="/auth/login"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <Login />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="/auth/local/setup"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <LocalSetup />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="/auth/local/reauth"
+        element={
+          <ErrorBoundary>
+            <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
+              <LocalReauth />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
+      <Route
+        path="*"
+        element={
+          <MetaProvider
+            loading={<div className="p-8"><PageFallback /></div>}
+            failed={(e, retry) => <Unreachable error={e} onRetry={retry} />}
+          >
+            <RefineApp />
+          </MetaProvider>
+        }
+      />
+    </Routes>
+  )
+}
+
+// A data router (useBlocker needs one) with one splat route around the tree of <Routes>. Made once: a language switch remounts the
+// provider, not the router. Our error boundary is around it, so a render error never reaches the router's own error page.
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: (
+      <ErrorBoundary>
+        <RootRoutes />
+      </ErrorBoundary>
+    ),
+  },
+])
+
 export default function App() {
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delay={200}>
           <LocaleBoundary>
-            <BrowserRouter>
-              <Routes>
-                {/* the login page needs no session, so it lives outside MetaProvider */}
-                <Route
-                  path="/auth/login"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <Login />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="/auth/local/setup"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <LocalSetup />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="/auth/local/reauth"
-                  element={
-                    <ErrorBoundary>
-                      <Suspense fallback={<div className="p-8"><PageFallback /></div>}>
-                        <LocalReauth />
-                      </Suspense>
-                    </ErrorBoundary>
-                  }
-                />
-                <Route
-                  path="*"
-                  element={
-                    <MetaProvider
-                      loading={<div className="p-8"><PageFallback /></div>}
-                      failed={(e, retry) => <Unreachable error={e} onRetry={retry} />}
-                    >
-                      <RefineApp />
-                    </MetaProvider>
-                  }
-                />
-              </Routes>
-            </BrowserRouter>
+            <RouterProvider router={router} />
           </LocaleBoundary>
           <Toaster richColors position="bottom-right" />
         </TooltipProvider>
