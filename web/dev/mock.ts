@@ -32,14 +32,15 @@
 // widgets are replaced by a stand-in button (no script of a provider is loaded and no real key is used). MOCK_CAPTCHA_TRIGGER=always
 // (default) or after_failures (the CAPTCHA appears after three failed sign-ins); the user "outage" gets the answer of an
 // unreachable provider.
-// MOCK_CONSOLE=<scenario>[,<scenario>] shows the remote console panel on /infra/hosts/alpha-host (the mock infra admin; nothing else is needed,
+// MOCK_CONSOLE=<scenario>[,<scenario>] shows the Console tab at /infra/hosts/alpha-host/console (the mock infra admin; nothing else is needed,
 // no hub or agent), with the actions streamed as the server streams them (dev/mockConsole.ts). listening (the default): everything works, a
 // restart or an upgrade answers; notlistening: the machine is not listening (also for 20 s after a reboot); hubdown: the hub cannot be
 // reached; stale: the sign-in is not fresh, the prompt's link comes back signed in; locked: the actions that take the infra lock are refused
 // because a configuration run is in progress; cooldown: the same, with the lock let go a moment ago; busy: another session is open; toomany: Rackbook's own limit of sessions is reached; lost:
 // the connection drops before the result (Show logs ends with "lost", Refresh package lists is cut off); more: the upgradable list is cut
-// ("and more"); off: the console is not switched on (no panel). Scenarios can be combined: MOCK_CONSOLE=stale,more.
-// Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host (the server prints its port).
+// ("and more"); off: the console is not switched on (no tab). Scenarios can be combined: MOCK_CONSOLE=stale,more.
+// Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host/console (the server prints its port).
+// MOCK_VARS_UNMASKED=1 makes a host_vars file with a hidden value (beta-host) one that is neither shown nor edited.
 // MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
 // MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
 // Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
@@ -226,7 +227,7 @@ export function mockApi(root: string): Plugin {
   const expiryFields: Record<string, { expiryField: string; revokedField: string }> = {
     credentials: { expiryField: 'expires', revokedField: 'revoked' },
   }
-  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0)
+  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0, process.env.MOCK_VARS_UNMASKED === '1')
   const modules = [
     { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]

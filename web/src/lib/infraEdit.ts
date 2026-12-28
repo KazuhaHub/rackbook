@@ -70,7 +70,7 @@ const quiet = { staleTime: 0, refetchOnWindowFocus: false, refetchInterval: fals
 export const useWriteState = (enabled: boolean) =>
   useQuery({ queryKey: ['rb', 'infra', 'write'], queryFn: () => apiFetch<WriteState>('/infra/write'), enabled, ...quiet })
 export const useHostVars = (host: string, enabled: boolean) =>
-  useQuery({ queryKey: ['rb', 'infra', 'vars', host], queryFn: () => apiFetch<FileState>(`/infra/hosts/${encodeURIComponent(host)}/vars`), enabled, ...quiet })
+  useQuery({ queryKey: ['rb', 'infra', 'vars', host], queryFn: () => apiFetch<FileState>(`/infra/hosts/${encodeURIComponent(host)}/vars`), enabled, ...quiet, refetchOnMount: 'always' })
 export const useSecrets = (host: string, enabled: boolean) =>
   useQuery({ queryKey: ['rb', 'infra', 'secrets', host], queryFn: () => apiFetch<SecretsPage>(`/infra/hosts/${encodeURIComponent(host)}/secrets`), enabled, ...quiet })
 export const useFeatureSpecs = (enabled: boolean) =>

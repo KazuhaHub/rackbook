@@ -155,8 +155,8 @@ for (const [port, url] of [[PORT, `${BASE}/`], [DEBUG_PORT, `http://127.0.0.1:${
 // --bypass-lock: Vite 8.4 refuses a second dev server of the same project, and every pair has its own
 const vite = spawn(path.join(root, 'node_modules', '.bin', 'vite'), ['--mode', 'mock', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort', '--bypass-lock'], {
   cwd: root,
-  // MOCK_INFRA_*: the account page shows /infra access through an app role, the Roles tab the claim entries
-  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1', MOCK_ACCOUNTS: 'warnings,evidence,revocations,sso-only,audit-down' },
+  // MOCK_INFRA_*: the account page shows /infra access through an app role, the Roles tab the claim entries; MOCK_CONSOLE: the Console tab
+  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1', MOCK_CONSOLE: 'listening', MOCK_ACCOUNTS: 'warnings,evidence,revocations,sso-only,audit-down' },
   stdio: 'ignore',
   detached: true,
 })
@@ -364,6 +364,7 @@ const pages = [
   '/infra/hosts/alpha-host',
   '/infra/hosts/alpha-host/edit',
   '/infra/hosts/alpha-host/secrets',
+  '/infra/hosts/alpha-host/console',
   '/infra/groups',
   '/infra/ssh-keys',
   '/infra/certs',

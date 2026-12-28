@@ -772,7 +772,7 @@ rackbook serve --auth oidc … \
 | `--infra-oidc-identity-claim` | The ID token claim the administrators' identities are taken from (default `preferred_username`; `sub` for subject identities, which are then listed as `oidc:<sub>`). A session whose identity came from another claim is refused, so `auth.oidc.identity_claim` in the ledger cannot change who counts as an administrator |
 | `--infra-oidc-tenant` | The tenant (the `tid` claim) the administrators sign in from. **Required for an Entra issuer**, and a tenant GUID in `--infra-oidc-issuer` must equal it; optional for other providers (then a session without a tenant is expected). A session from another tenant is refused; `allowed_tenants` in the ledger is not trusted |
 | `--infra-write` | Turn on the editors. Needs `--github-app-id` (the App must have `Contents: read and write` on the infra repository) and cannot be combined with `--infra-ssh-key`; on a `--read-only` server the editors stay off |
-| `--sops-age-key-file` | The age identity file Rackbook edits the infra repository's SOPS secrets with (see *Editing secrets*); empty = the secrets editor is off. Needs `--infra-write`, `--state-dir` (the reveal limits are kept there) and the `sops` and `age-keygen` binaries (the container image has them, pinned and checksummed). Mount the file read-only; it is Rackbook's own key, generated on the host, never an administrator's key. Rackbook shows its public key on the secrets page, to be added as a recipient of every **host** rule in `.sops.yaml` (never the `secrets/admin.sops.yaml` rule) |
+| `--sops-age-key-file` | The age identity file Rackbook edits the infra repository's SOPS secrets with (see *Editing secrets*); empty = the secrets editor is off. Needs `--infra-write`, `--state-dir` (the reveal limits are kept there) and the `sops` and `age-keygen` binaries (the container image has them, pinned and checksummed). Mount the file read-only; it is Rackbook's own key, generated on the host, never an administrator's key. Rackbook shows its public key on a host's *Secrets* tab, to be added as a recipient of every **host** rule in `.sops.yaml` (never the `secrets/admin.sops.yaml` rule) |
 | `--infra-claims-absolute` | How long after a sign-in the `group:` or `app-role:` entry of `--infra-admins` or `--infra-auditors` counts (default and longest `24h`, shortest `1h`; anything else stops the server at start). It is set here, never read from `rackbook.yml`, so nobody who can edit the ledger can lengthen it |
 | `--infra-write-max-age` | How recent a person's sign-in must be for a write (default `12h`). An older session can still read; a write answers `403 reauth_required` and the console offers *Sign in again* |
 | `--infra-managed-group`, `--infra-agent-group` | The inventory group whose hosts must each have host_vars and a SOPS file and that must contain every host of every group (default `managed`), and the group that must list exactly the managed hosts (default `infra_agent`). A group the inventory does not have switches its rule off; `""` disables the rule |
@@ -785,10 +785,13 @@ What the pages show:
   whether `inventory/host_vars/<host>.yml` exists, joined with the hub's latest report per host
   (result, applied commit, time, message). A host whose applied commit is not the commit of the
   followed branch is marked *Behind main* (with `--infra-dir`: whose applied commit has a different
-  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page adds that host's `host_vars` file, copied
-  as read-only YAML (comments kept; what the editor hides, such as values under keys like `token` or
-  `password` and private keys, is replaced by `(hidden)`, and a file the editor withholds is not shown; SOPS files are never
-  opened), and the switches under `features:`.
+  `infra/` tree than the tip, so a record edit does not make hosts look behind). A host page has four
+  tabs: *Overview* (report and groups), *Configuration*, *Secrets* (infrastructure administrators, not auditors) and
+  *Console* (with `--infra-console`). With write access *Configuration* is the editor (see *Editing the infra
+  repository*). Without it the tab is read only: the switches under `features:` and, under *Advanced*, that host's
+  `host_vars` file, copied as YAML (comments kept; what the editor hides, such as values under keys like `token` or
+  `password` and private keys, is replaced by `(hidden)`, and a file the editor withholds is not shown; SOPS files are
+  never opened).
 - **Certificates** and **IP lists**: the hub's certificate names (owner, expiry, failing, last error) and
   lists (version, entry count, warnings).
 - **Commits**: the last 50 commits of the followed branch (with *Revert* when editing is on).
@@ -986,7 +989,7 @@ made by an older version carry no client ID and need one new sign-in after the u
 
 ### The remote console
 
-The console runs a short, fixed list of actions **on one machine**, through the infra hub, from the host's page under `/infra`:
+The console runs a short, fixed list of actions **on one machine**, through the infra hub, from the *Console* tab of a host's page under `/infra`:
 the status of a service, its last journal lines, the packages that can be upgraded, restart a service, update the package
 lists, upgrade the packages, repair an interrupted package install, and reboot. There is no shell and nothing else can be asked
 for. It is off unless `--infra-console` is given.
@@ -1080,20 +1083,20 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
 
-**How an editor saves.** On the SSH keys, groups and host pages nothing is committed while you edit: a bar at the bottom counts the
+**How an editor saves.** On the SSH keys and groups pages and a host's *Configuration* tab nothing is committed while you edit: a bar at the bottom counts the
 unsaved changes and offers *Discard* and *Check and save*. The diff, the checks, the statement that the save is one commit straight
 to the branch, the secret-scan confirmation and the final commit
-button (also for a revert) open in a dialog, so the form cannot change between the review and the commit. On a host page
-`host_vars` and the feature switches write one file, so only one of them holds unsaved changes at a time. After a save the page
+button (also for a revert) open in a dialog, so the form cannot change between the review and the commit. On the *Configuration* tab
+`host_vars` (under *Advanced*) and the feature switches write one file, so only one of them holds unsaved changes at a time. After a save the page
 says which commit it made and, for each host it affects, whether the hub has heard that it applied it (*Waiting*, *Applied*,
 *Failed*, *No report* or *Status unavailable*); hosts usually apply a change within a few minutes. A revert links to the hosts page
-instead. The secrets page shows the result next to the control used.
+instead. A host's *Secrets* tab shows the result next to the control used.
 
-Leaving a page with unsaved changes (also a secret value typed but not saved), or closing or reloading the tab, asks first.
+Leaving a page or a host's tab with unsaved changes (also a secret value typed but not saved), or closing or reloading the tab, asks first.
 Signing in again by single sign-on or with a local account leaves the page, whether you choose to or the session has run out:
 the unsaved changes are kept in the tab's `sessionStorage` for up to 30 minutes and restored for the same person on the same
 page, with the file version they were made on, so a file changed in between is a conflict and is not overwritten. Secrets are
-never stored: not a value from the secrets page, not a secret feature setting, and not a `host_vars` text that looks secret (the
+never stored: not a value from the *Secrets* tab, not a secret feature setting, and not a `host_vars` text that looks secret (the
 page says so before you sign in again, and asks before it leaves). Signing out from the user menu does not keep anything.
 
 Only `inventory/hosts.yml`, `inventory/host_vars/*.yml`, (with `--sops-age-key-file`) `secrets/<host>.sops.yaml` and, through the SSH keys editor
@@ -1124,13 +1127,13 @@ identity (a local account, a token). Nothing uses the fresh sign-in yet, so this
 
 #### Editing secrets
 
-With `--sops-age-key-file` the infra administrators also get a **Secrets** page per host
-(`/infra/hosts/<host>/secrets`), which edits `secrets/<host>.sops.yaml` with SOPS. Rackbook has **its own
+The **Secrets** tab of a host's page (`/infra/hosts/<host>/secrets`, infra administrators only) edits
+`secrets/<host>.sops.yaml` with SOPS when `--sops-age-key-file` is set; without it the tab says so. Rackbook has **its own
 age key**, generated on the host and mounted read-only; it is not the administrators' key. The
-coordinator adds the public key (shown on the page, and logged at start) as a recipient of every
+coordinator adds the public key (shown on the tab, and logged at start) as a recipient of every
 **host** rule of `.sops.yaml` and runs `sops updatekeys` on those files. It never goes into the
 `secrets/admin.sops.yaml` rule: that file (the CI signing key backup) is admin-only, and Rackbook refuses
-the name `admin` outright; until then the page says the file cannot be
+the name `admin` outright; until then the tab says the file cannot be
 decrypted and offers nothing but the key names.
 
 - **Which files.** Only `secrets/<host>.sops.yaml` of a host that is in the inventory **and** in the managed

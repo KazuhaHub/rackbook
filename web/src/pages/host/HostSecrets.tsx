@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,13 +9,16 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
-import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
+import { LoadError } from '@/components/infra/InfraFrame'
+import { Section } from '@/components/infra/Section'
 import { ProblemView, ReauthNotice, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard } from '@/components/UnsavedGuard'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { ApiError, apiFetch } from '@/lib/api'
 import { problemOf, savedOf, writeNeed, useHostsBefore, useSecrets, useWriteState, type EditProblem, type Outcome, type Saved, type SecretKey } from '@/lib/infraEdit'
+import { revealOffered } from '@/lib/hostPage'
+import { hostTabAllowed } from '@/lib/navPages'
 import { useMeta } from '@/providers/meta'
 
 /** A shown value goes away after this long, and with the page. */
@@ -24,27 +27,23 @@ const keyRe = /^[a-z0-9_-]{1,128}$/
 
 const keyOk = (k: string) => keyRe.test(k) && k !== 'sops' && !k.endsWith('_unencrypted')
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section className="mb-8">
-      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="text-base font-semibold">{title}</h2>
-        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
-      </div>
-      {children}
-    </section>
-  )
-}
-
 /** What came of the last save, delete or re-encrypt, shown next to the control used. */
 type Result = { at: 'row' | 'add' | 'reencrypt'; key: string; saved?: Saved; problem?: EditProblem }
 
-export default function InfraSecrets() {
+export default function HostSecrets() {
   const { name = '' } = useParams()
+  const { meta } = useMeta()
+  if (!hostTabAllowed(meta, 'secrets')) return <EmptyState title={t.infra.host.noAccess} />
+  return <Secrets name={name} />
+}
+
+function Secrets({ name }: { name: string }) {
   const { meta } = useMeta()
   const canWrite = !!meta.user?.canInfraWrite
   const qc = useQueryClient()
-  const write = useWriteState(canWrite)
+  // revealing needs a fresh sign-in too, also where nothing can be written
+  const write = useWriteState(hostTabAllowed(meta, 'secrets'))
+  const canReveal = revealOffered(meta)
   const q = useSecrets(name, !!meta.user?.canInfra)
   const hostsBefore = useHostsBefore()
   const [result, setResult] = useState<Result | null>(null)
@@ -64,10 +63,18 @@ export default function InfraSecrets() {
     clearTimeout(timer.current)
     setShown(null)
   }
-  useEffect(() => () => clearTimeout(timer.current), [])
+  // a reveal not yet answered when the tab is left
+  const revealing = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current)
+      revealing.current?.abort()
+    },
+    [],
+  )
 
   const base = '/infra/hosts/' + encodeURIComponent(name) + '/secrets'
-  const stale = write.data && !write.data.fresh
+  const stale = !meta.readOnly && write.data && !write.data.fresh
   const notFound = q.error instanceof ApiError && q.error.statusCode === 404
   const file = q.data?.file
   const writable = !!q.data?.canWrite && !!file && (file.canDecrypt || !file.exists)
@@ -80,12 +87,18 @@ export default function InfraSecrets() {
     hide()
     setRevealProblem(null)
     setBusy(true)
+    const ctl = new AbortController()
+    revealing.current = ctl
     try {
-      const r = await apiFetch<{ key: string; value: string }>(`${base}/reveal`, { method: 'POST', body: JSON.stringify({ key }) })
+      const r = await apiFetch<{ key: string; value: string }>(`${base}/reveal`, { method: 'POST', body: JSON.stringify({ key }), signal: ctl.signal })
+      if (ctl.signal.aborted) return
       setShown({ key: r.key, value: r.value })
       timer.current = setTimeout(() => setShown(null), REVEAL_MS)
     } catch (e) {
+      if (ctl.signal.aborted) return
       const p = problemOf(e)
+      // the sign-in ran out since the page was opened: show how to renew it
+      if (p.kind === 'reauth') void write.refetch()
       setRevealProblem({ key, message: p.kind === 'message' ? p.message : p.kind === 'reauth' ? t.infra.edit.reauth.title : t.infra.edit.failed })
     } finally {
       setBusy(false)
@@ -134,7 +147,7 @@ export default function InfraSecrets() {
     setValue('')
   }
   // a value whose row is gone has no box to show it in
-  const typed = (value !== '' && !!file?.keys.some((k) => k.name === editing)) || newValue !== ''
+  const typed = (value !== '' && !!file?.keys.some((k) => k.name === editing)) || newKey !== '' || newValue !== ''
 
   const reload = () => {
     setResult(null)
@@ -187,7 +200,7 @@ export default function InfraSecrets() {
         <td className="px-4 py-2.5 text-right whitespace-nowrap">
           {k.editable ? (
             <div className="flex justify-end gap-2">
-              {file?.canDecrypt && (
+              {canReveal && file?.canDecrypt && (
                 <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => void reveal(k.name)}>
                   <Eye /> {t.infra.secrets.reveal}
                 </Button>
@@ -226,14 +239,10 @@ export default function InfraSecrets() {
   )
 
   return (
-    <InfraFrame>
-      <Link to={`/infra/hosts/${encodeURIComponent(name)}`} className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="size-4" /> {t.infra.edit.back}
-      </Link>
-      <h1 className="mb-2 text-xl font-semibold break-all">{t.infra.secrets.title(name)}</h1>
+    <>
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />
-      ) : notFound ? (
+      ) : notFound && !q.data ? (
         <EmptyState title={t.infra.host.notFound} />
       ) : !q.data ? (
         <LoadError error={q.error} />
@@ -242,7 +251,7 @@ export default function InfraSecrets() {
       ) : (
         <>
           <p className="mb-4 text-xs text-muted-foreground">{t.infra.secrets.note}</p>
-          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep="secrets" />}
+          {stale && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={canWrite ? 'secrets' : undefined} onRenewed={() => setRevealProblem(null)} />}
 
           <Section title={t.infra.secrets.fileTitle} hint={file.path}>
             <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -279,7 +288,8 @@ export default function InfraSecrets() {
             </div>
           </Section>
 
-          <Section title={t.infra.secrets.keysTitle} hint={t.infra.secrets.keysHint}>
+          <Section title={t.infra.secrets.keysTitle} hint={canReveal ? t.infra.secrets.keysHint : undefined}>
+            {!canReveal && <p className="mb-3 text-sm text-muted-foreground">{t.infra.secrets.revealOff}</p>}
             {file.keys.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t.infra.secrets.noKeys}</p>
             ) : (
@@ -359,6 +369,6 @@ export default function InfraSecrets() {
       )}
       {/* asked before a typed value is lost; a value is never stored */}
       <UnsavedGuard dirty={typed} committing={sending} />
-    </InfraFrame>
+    </>
   )
 }

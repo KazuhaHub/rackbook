@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { apiFetch } from './api'
+import { keepAsking } from './hostPage'
 import type { Watch } from './types'
 
 /** The state of the hub's status file: only "ok" means its data is current. */
@@ -41,12 +42,17 @@ export type Commit = {
 const seg = (s: string) => encodeURIComponent(s)
 const REFRESH = 30_000
 
-function useInfra<T>(key: string[], path: string, enabled: boolean, watch?: Watch) {
+type Asked = { state: { data: unknown; error: unknown } }
+type HostWatch = { refetchInterval: (q: Asked) => number | false; refetchOnWindowFocus: (q: Asked) => boolean; refetchOnReconnect: (q: Asked) => boolean }
+
+function useInfra<T>(key: string[], path: string, enabled: boolean, watch?: Watch | HostWatch) {
   return useQuery({ queryKey: ['rb', 'infra', ...key], queryFn: () => apiFetch<T>(path), enabled, staleTime: 10_000, refetchInterval: REFRESH, retry: false, ...watch })
 }
 
 export const useInfraHosts = (enabled: boolean, watch?: Watch) => useInfra<HostList>(['hosts'], '/infra/hosts', enabled, watch)
-export const useInfraHost = (name: string, enabled: boolean) => useInfra<HostPage>(['host', name], `/infra/hosts/${seg(name)}`, enabled)
+const asking = (q: Asked) => keepAsking(q.state.data, q.state.error)
+const hostWatch: HostWatch = { refetchInterval: (q) => (asking(q) ? REFRESH : false), refetchOnWindowFocus: asking, refetchOnReconnect: asking }
+export const useInfraHost = (name: string, enabled: boolean) => useInfra<HostPage>(['host', name], `/infra/hosts/${seg(name)}`, enabled, hostWatch)
 export const useInfraCerts = (enabled: boolean, watch?: Watch) => useInfra<{ hub: Hub; certs: Cert[] }>(['certs'], '/infra/certs', enabled, watch)
 export const useInfraIPLists = (enabled: boolean) => useInfra<{ hub: Hub; lists: IPList[] }>(['iplists'], '/infra/iplists', enabled)
 export const useInfraCommits = (enabled: boolean) => useInfra<{ repo: RepoState; commits: Commit[]; canRevert?: boolean }>(['commits'], '/infra/commits', enabled)

@@ -28,7 +28,7 @@ import { useInfraHosts } from '@/lib/infra'
 import { collectionGroup, collectionTitle, ledgerTitle } from '@/lib/labels'
 import { failedCount } from '@/lib/modules'
 import { useModules } from '@/lib/modulesApi'
-import { allowedPages, groupFoldKey, INFRA_ENTRY, SETTINGS_FOLD, type NavPage } from '@/lib/navPages'
+import { allowedPages, groupFoldKey, INFRA_ENTRY, SETTINGS_FOLD, type NavPage, pageKey } from '@/lib/navPages'
 import { cn } from '@/lib/utils'
 import { useMeta } from '@/providers/meta'
 import { PageFallback } from '@/components/common'
@@ -248,7 +248,7 @@ export function AppShell() {
           <ThemeToggle />
         </header>
         <div className="mx-auto w-full max-w-[1400px] flex-1 p-4 sm:p-8">
-          <div key={pathname.startsWith('/admin/signin') ? '/admin/signin' : pathname} className="rb-page">
+          <div key={pageKey(pathname)} className="rb-page">
             <ErrorBoundary>
               <Suspense fallback={<PageFallback />}>
                 <Outlet />

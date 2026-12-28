@@ -42,11 +42,13 @@ const ModuleDetail = lazy(retryImport(() => import('@/pages/ModuleDetail')))
 // infra: read-only view of the Ansible + SOPS repository and the hub status (infra administrators)
 const InfraHosts = lazy(retryImport(() => import('@/pages/InfraHosts')))
 const InfraHost = lazy(retryImport(() => import('@/pages/InfraHost')))
+const HostOverview = lazy(retryImport(() => import('@/pages/host/HostOverview')))
+const HostConfig = lazy(retryImport(() => import('@/pages/host/HostConfig')))
+const HostSecrets = lazy(retryImport(() => import('@/pages/host/HostSecrets')))
+const HostConsole = lazy(retryImport(() => import('@/pages/host/HostConsole')))
 const InfraCerts = lazy(retryImport(() => import('@/pages/InfraCerts')))
 const InfraIPLists = lazy(retryImport(() => import('@/pages/InfraIPLists')))
 const InfraCommits = lazy(retryImport(() => import('@/pages/InfraCommits')))
-const InfraHostEdit = lazy(retryImport(() => import('@/pages/InfraHostEdit')))
-const InfraSecrets = lazy(retryImport(() => import('@/pages/InfraSecrets')))
 const InfraGroups = lazy(retryImport(() => import('@/pages/InfraGroups')))
 const InfraSSHKeys = lazy(retryImport(() => import('@/pages/InfraSSHKeys')))
 // data types (admin)
@@ -113,11 +115,14 @@ function RefineApp() {
           <Route path="modules" element={<Modules />} />
           <Route path="modules/:name" element={<ModuleDetail />} />
           <Route path="infra" element={<InfraHosts />} />
-          <Route path="infra/hosts/:name" element={<InfraHost />} />
+          <Route path="infra/hosts/:name" element={<InfraHost />}>
+            <Route index element={<HostOverview />} />
+            <Route path="edit" element={<HostConfig />} />
+            <Route path="secrets" element={<HostSecrets />} />
+            <Route path="console" element={<HostConsole />} />
+          </Route>
           <Route path="infra/certs" element={<InfraCerts />} />
           <Route path="infra/iplists" element={<InfraIPLists />} />
-          <Route path="infra/hosts/:name/edit" element={<InfraHostEdit />} />
-          <Route path="infra/hosts/:name/secrets" element={<InfraSecrets />} />
           <Route path="infra/groups" element={<InfraGroups />} />
           <Route path="infra/ssh-keys" element={<InfraSSHKeys />} />
           <Route path="infra/commits" element={<InfraCommits />} />
