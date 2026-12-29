@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/oauthserver"
 	"github.com/kazuhahub/rackbook/internal/prefs"
 	"github.com/kazuhahub/rackbook/internal/roles"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 	"github.com/kazuhahub/rackbook/internal/tokens"
 )
@@ -112,6 +114,7 @@ type opts struct {
 	mcpYAML     string // extra lines under auth.mcp (indented 4)
 	trusted     bool   // trust CF-Connecting-IP from the loopback proxy
 	git         bool   // make the ledger a Git repository (writes become commits)
+	sshKeys     bool   // offer sshkeys_propose
 	// local is the store of local accounts the authenticator asks (nil = none)
 	local auth.LocalAccounts
 	// blocked is the revocation list of the local accounts, consulted for every grant (nil = none)
@@ -135,6 +138,7 @@ type env struct {
 	ts       *httptest.Server
 	prefs    *prefs.Store // the console languages people saved
 	apiOpts  api.Options  // what the handler was built from (to list its routes)
+	sshKeys  *sshpropose.Store
 	// the groups and app roles (comma-separated) the stub console login carries
 	claimGroups, claimRoles string
 	signedIn                string // X-Test-Signin: when the stub session signed in (RFC 3339)
@@ -232,7 +236,7 @@ func (e *env) start(ln net.Listener) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	srv, err := oauthserver.New(oauthserver.Options{Blocked: e.o.blocked, Issuer: e.base, Resource: e.resource, StateDir: e.dir, Config: e.config, Auth: authn,
+	srv, err := oauthserver.New(oauthserver.Options{SSHProposals: e.o.sshKeys, Blocked: e.o.blocked, Issuer: e.base, Resource: e.resource, StateDir: e.dir, Config: e.config, Auth: authn,
 		Now: e.clock.now, CIMDClient: cimd, TrustedProxies: proxies, Getenv: func(string) string { return "" }, Prefs: e.prefs})
 	if err != nil {
 		e.t.Fatal(err)
@@ -241,7 +245,10 @@ func (e *env) start(ln net.Listener) {
 	e.res = &mcpauth.Resource{Config: e.config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: &tokens.Registry{Store: e.store}, Limiter: &tokens.Limiter{}, Builtin: srv}
 	authn.SetBearer(e.res)
 	meta := e.res.MetadataHandler()
-	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: e.store.Ledger, Version: "test", Backend: e.store})
+	if e.o.sshKeys {
+		e.sshKeys = &sshpropose.Store{Now: e.clock.now, Live: func(owner, grant string) bool { return slices.Contains(e.srv.GrantsOf(owner), grant) }}
+	}
+	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: e.store.Ledger, Version: "test", Backend: e.store, SSHProposals: e.sshKeys, ConsoleURL: e.base})
 	e.apiOpts = api.Options{
 		Store: e.store, Auth: authn, Web: fstest.MapFS{"index.html": {Data: []byte("<html>")}}, BaseURL: e.base,
 		MCP:    mcpauth.Handler(mcpserver.Handler(mcpSrv, true)),

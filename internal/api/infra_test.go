@@ -11,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
 	"github.com/kazuhahub/rackbook/internal/api"
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/mcpserver"
 	"github.com/kazuhahub/rackbook/internal/roles"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 )
 
 const (
@@ -197,7 +200,8 @@ func newInfraEnv(t *testing.T, admins ...string) *infraEnv {
 		o.Auth, o.Now = a, func() time.Time { return e.now }
 		o.Infra = &api.InfraOptions{Repo: repo, Admins: ia, StatusFile: e.status}
 		e.infra = o.Infra
-		o.MCP = mcpserver.Handler(mcpserver.New(o.Store.Ledger, "test"), false)
+		o.MCP = mcpserver.Handler(mcpserver.NewWithOptions(mcpserver.Options{Source: o.Store.Ledger, Version: "test", Backend: o.Store,
+			SSHProposals: &sshpropose.Store{}}), false)
 	}, "")
 	return e
 }
@@ -277,28 +281,36 @@ func TestInfraNeverOnMCP(t *testing.T) {
 			t.Errorf("%s answered 200", p)
 		}
 	}
-	// the MCP tool list names nothing of infra
-	req, _ := http.NewRequest("POST", e.ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("X-User", "me@kazuha.org")
-	resp, err := http.DefaultClient.Do(req)
+	// the MCP tool list names nothing of infra, also with the tool that proposes SSH keys registered
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "1"}, nil).Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: e.ts.URL + "/mcp", HTTPClient: &http.Client{Transport: asUser("me@kazuha.org")}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	var b strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := resp.Body.Read(buf)
-		b.Write(buf[:n])
-		if err != nil {
-			break
-		}
+	defer cs.Close()
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(strings.ToLower(b.String()), "infra") {
-		t.Errorf("MCP mentions infra: %s", b.String())
+	b, err := json.Marshal(res.Tools)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !strings.Contains(string(b), `"sshkeys_propose"`) {
+		t.Fatalf("the tool list: %s", b)
+	}
+	if strings.Contains(strings.ToLower(string(b)), "infra") {
+		t.Errorf("MCP mentions infra: %s", b)
+	}
+}
+
+// asUser sends each request as the signed-in person of the test sessions.
+type asUser string
+
+func (u asUser) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-User", string(u))
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func TestInfraHostsJoinTheHubStatus(t *testing.T) {

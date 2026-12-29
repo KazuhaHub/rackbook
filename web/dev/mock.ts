@@ -42,6 +42,8 @@
 // Run: MOCK_CONSOLE=listening npm --prefix web run dev:mock, then open /infra/hosts/alpha-host/console (the server prints its port).
 // MOCK_VARS_UNMASKED=1 makes a host_vars file with a hidden value (beta-host) one that is neither shown nor edited.
 // MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
+// MOCK_SSH_PROPOSALS=<n> puts n keys (at most 5) that an AI client proposed on the SSH keys page; to check one, save its key line to a
+// file and run ssh-keygen -lf on it.
 // MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
 // MOCK_CERTS=<n> adds a certificate module with n monitored certificates (every state among them) to /modules, the home page and
 // the credentials; MOCK_CERTS_SHOW=never,outdated,stale,paused,empty changes what it starts with (dev/mockCerts.ts).
@@ -66,7 +68,7 @@ import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
 import { CERT_SCHEMA_PROPERTIES, createCertsMock } from './mockCerts.ts'
 import { createConsoleMock } from './mockConsole.ts'
-import { createInfraMock } from './mockInfra.ts'
+import { createInfraMock, sshFingerprint } from './mockInfra.ts'
 import { freshMock } from './mockFresh.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
@@ -239,7 +241,7 @@ export function mockApi(root: string): Plugin {
   const expiryFields: Record<string, { expiryField: string; revokedField: string }> = {
     credentials: { expiryField: 'expires', revokedField: 'revoked' },
   }
-  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0, process.env.MOCK_VARS_UNMASKED === '1')
+  const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0, process.env.MOCK_VARS_UNMASKED === '1', Number(process.env.MOCK_SSH_PROPOSALS) || 0)
   const modules = [
     { name: 'entra', type: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]
@@ -973,8 +975,12 @@ export function mockApi(root: string): Plugin {
       return true
     }
     // an infra auditor reads; the secrets, the raw vars and every write are the infra administrators'
-    if (head === 'infra' && user.canInfra && 'infraAuditor' in user && (method !== 'GET' || (cname === 'hosts' && (rest[1] === 'secrets' || rest[1] === 'vars')))) {
+    if (head === 'infra' && user.canInfra && 'infraAuditor' in user && (method !== 'GET' || (cname === 'hosts' && (rest[1] === 'secrets' || rest[1] === 'vars')) || (cname === 'ssh-keys' && rest[0] === 'proposals'))) {
       return send(res, 403, { error: 'forbidden', message: 'this is for the infra administrators who signed in with the console login' }), true
+    }
+    if (head === 'infra' && cname === 'ssh-keys' && rest[0] === 'proposals' && user.canInfra) {
+      if (method === 'GET') return send(res, 200, { proposals: infraMock.sshProposals() }), true
+      if (method === 'DELETE' && rest[1]) return infraMock.dismissProposal(rest[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'not_found', message: 'no such proposal' }), true
     }
     if (head === 'infra' && method === 'POST' && user.canInfra) {
       const body = await readBody(req)
@@ -985,7 +991,7 @@ export function mockApi(root: string): Plugin {
         if (!/^(ssh-ed25519|ecdsa-sha2-nistp256|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/.test(line[0] ?? '') || !line[1]) {
           return send(res, 422, { error: 'invalid', message: 'not a public key line', issues: [{ code: 'ssh.key_format', severity: 'error', message: 'not a public key line' }] }), true
         }
-        return send(res, 200, { key: line.join(' '), type: line[0], fingerprint: 'SHA256:' + (line[1] + 'x'.repeat(43)).slice(-43), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }), true
+        return send(res, 200, { key: line.join(' '), type: line[0], fingerprint: sshFingerprint(line[1]), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }), true
       }
       const r = infraMock.post([cname, ...rest], body)
       if (!r) return false
@@ -1150,6 +1156,9 @@ export function mockApi(root: string): Plugin {
         { time: ago(30 * 60), area: 'infra', kind: 'commit', hash: 'e5f6a7b8'.padEnd(40, '1'), short: 'e5f6a7b', subject: 'infra(host_vars/alpha-host): enable beszel-agent', identity: user.id, name: user.name, verified: true },
         { time: ago(24 * 60), area: 'ledger', kind: 'commit', hash: 'c0ffee1'.padEnd(40, '2'), short: 'c0ffee1', subject: 'rackbook(auth): add passkey', identity: user.id, name: user.name, verified: true, state: 'only' },
       )
+      if (process.env.MOCK_SSH_PROPOSALS) {
+        items.push({ time: ago(5), area: 'infra', kind: 'ssh_key_proposed', seq: 54, identity: user.id, name: user.name, detail: ['name:carol-desktop', `fingerprint:${sshFingerprint('bW9jaw==')}`, 'client:Example Agent'] })
+      }
       const col = q.get('collection')
       const who = q.get('identity')
       items = items

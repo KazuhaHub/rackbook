@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
+	"github.com/kazuhahub/rackbook/internal/roles"
 )
 
 // The administrator SSH keys of the fleet (infra_ssh_admin_keys and infra_ssh_admin_hosts in
@@ -17,6 +18,42 @@ func (s *server) infraSSHKeyRoutes(mux *routeMux) {
 	mux.HandleFunc("GET /api/infra/ssh-keys", s.infraSSHKeys)
 	mux.HandleFunc("POST /api/infra/ssh-keys/inspect", s.infraSSHKeyInspect)
 	mux.HandleFunc("POST /api/infra/ssh-keys", s.infraSetSSHKeys)
+	mux.HandleFunc("GET /api/infra/ssh-keys/proposals", s.infraSSHProposals)
+	mux.HandleFunc("DELETE /api/infra/ssh-keys/proposals/{id}", s.infraSSHProposalDismiss)
+}
+
+type sshProposalOut struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Key              string `json:"key"`
+	Type             string `json:"type"`
+	Client           string `json:"client"`
+	ExpiresInSeconds int    `json:"expiresInSeconds"`
+}
+
+// infraSSHProposals lists the keys proposed over MCP with the caller's own account. The fingerprint is left out: the
+// person brings it from the computer that owns the key. It grants nothing, so it needs no fresh sign-in.
+func (s *server) infraSSHProposals(w http.ResponseWriter, r *http.Request) {
+	if !s.infraAdmin(w, r) {
+		return
+	}
+	out := []sshProposalOut{}
+	for _, p := range s.o.Infra.Proposals.List(roles.FoldASCII(s.who(r).ID)) {
+		out = append(out, sshProposalOut{ID: p.ID, Name: p.Name, Key: p.Key, Type: p.Type, Client: p.Client, ExpiresInSeconds: max(0, int(p.Expires.Sub(s.now()).Seconds()))})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proposals": out})
+}
+
+// infraSSHProposalDismiss drops one of the caller's own proposals.
+func (s *server) infraSSHProposalDismiss(w http.ResponseWriter, r *http.Request) {
+	if !s.infraAdmin(w, r) {
+		return
+	}
+	if !s.o.Infra.Proposals.Remove(roles.FoldASCII(s.who(r).ID), r.PathValue("id")) {
+		writeError(w, http.StatusNotFound, "not_found", "no such proposal")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // infraSSHKeys is the list as it is now. Public keys are not secret, so infra auditors may read it too.

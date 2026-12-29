@@ -25,6 +25,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/gitstore"
 	"github.com/kazuhahub/rackbook/internal/mcpauth"
 	"github.com/kazuhahub/rackbook/internal/mcpserver"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 	"github.com/kazuhahub/rackbook/internal/tokens"
 )
@@ -96,6 +97,8 @@ type hopts struct {
 	extraIssuer string
 	// modules is a top-level modules: block; the todo schema then gets a source field.
 	modules string
+	// sshKeys offers sshkeys_propose
+	sshKeys bool
 }
 
 const defaultRoles = `    admin: [boss@example.com]
@@ -147,7 +150,11 @@ func newHarness(t *testing.T, o hopts) *harness {
 	h.resource = &mcpauth.Resource{Config: st.Config, Auth: authn, Verifier: &oauth.Verifier{Now: func() time.Time { return h.now }}, Tokens: h.reg, Limiter: &tokens.Limiter{}}
 	authn.SetBearer(h.resource)
 	meta := h.resource.MetadataHandler()
-	srv := mcpserver.NewWithOptions(mcpserver.Options{Source: st.Ledger, Version: "test", Backend: st})
+	var proposals *sshpropose.Store
+	if o.sshKeys {
+		proposals = &sshpropose.Store{}
+	}
+	srv := mcpserver.NewWithOptions(mcpserver.Options{Source: st.Ledger, Version: "test", Backend: st, SSHProposals: proposals})
 	h.ts = httptest.NewServer(api.New(api.Options{
 		Store: st, Auth: authn, Web: fstest.MapFS{"index.html": {Data: []byte("<html>")}},
 		MCP:    mcpauth.Handler(mcpserver.Handler(srv, true)),

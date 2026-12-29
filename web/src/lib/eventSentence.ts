@@ -71,6 +71,8 @@ function baseSentence(it: ActivityItem): string {
       const reason = sub || (code === 'host_key' ? (e.consoleHostKeyReasons[given] ?? given) : code === 'not_listening' || code === 'hub_unavailable' ? given : '')
       return withInfra(e.consoleRefused(consoleAction(it.action), it.host ?? '', reason ? `${why}${t.common.paren(reason)}` : why), it)
     }
+    case 'ssh_key_proposed':
+      return withInfra(e.sshKeyProposed(detailValue(it, 'name:') ?? '', detailValue(it, 'fingerprint:') ?? ''), it)
     case 'reencrypted':
       return withInfra(e.reencrypted(it.host ?? ''), it)
     case 'accept_remote':

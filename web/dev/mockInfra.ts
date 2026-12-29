@@ -63,7 +63,16 @@ function unmaskVars(current: string, edited: string) {
   return after.shown === edited ? text : null
 }
 
-export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false) {
+/** The fingerprint ssh-keygen -lf prints for the base64 part of a public key line. */
+export const sshFingerprint = (base64: string) => 'SHA256:' + createHash('sha256').update(Buffer.from(base64, 'base64')).digest('base64').replace(/=+$/, '')
+
+/** A made-up ed25519 public key that ssh-keygen reads: the key bytes are a hash of the seed, so it opens nothing. */
+function madeUpKey(seed: string) {
+  const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b])
+  return 'ssh-ed25519 ' + Buffer.concat([field(Buffer.from('ssh-ed25519')), field(createHash('sha256').update(seed).digest())]).toString('base64')
+}
+
+export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false, proposalCount = 0) {
   const start = Date.now()
   let head = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
   const oldHead = '0123456789abcdef0123456789abcdef01234567'
@@ -95,6 +104,10 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     ],
     hosts: sshMode === 'none' || sshMode === 'hosts-empty' ? [] : ['alpha-host', ...extra],
   }
+  // MOCK_SSH_PROPOSALS: keys an AI client proposed, each for an hour, at most five as the server keeps
+  let proposals = ['carol-desktop', 'dave-laptop', 'erin-workstation', 'frank-laptop', 'grace-desktop']
+    .slice(0, Math.max(0, proposalCount))
+    .map((name, i) => ({ id: `mock-proposal-${i + 1}`, name, key: madeUpKey(name), type: 'ssh-ed25519', client: 'Example Agent', expires: start + 3600_000 }))
   const commits: Commit[] = [
     { hash: head, author: 'Mock Editor', time: new Date(start - 3600_000).toISOString(), subject: 'infra(host_vars/alpha-host): enable beszel-agent', files: ['inventory/host_vars/alpha-host.yml'], revertible: true },
     { hash: oldHead, author: 'Mock Editor', time: new Date(start - 86400_000 * 2).toISOString(), subject: 'certs: add beta.example.org', files: ['roles/hub/files/certs.yml'], revertible: false, reason: 'not_editable' },
@@ -176,7 +189,7 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     if (a === 'ssh-keys') {
       const keys: Key[] = (Array.isArray(body.keys) ? body.keys : []).map((k: Key) => {
         const line = k.key.split(/\s+/)
-        return ssh.keys.find((x) => x.name === k.name && x.key === k.key) ?? { ...k, type: line[0], fingerprint: fp((line[1] ?? '').slice(-43)), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }
+        return ssh.keys.find((x) => x.name === k.name && x.key === k.key) ?? { ...k, type: line[0], fingerprint: sshFingerprint(line[1] ?? ''), ...(line[2] ? { comment: line.slice(2).join(' ') } : {}) }
       })
       const next = { configured: true, keys, hosts: Array.isArray(body.hosts) ? (body.hosts as string[]) : [] }
       const path = 'inventory/group_vars/all.yml'
@@ -286,6 +299,13 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     secrets(name: string) {
       const h = hosts.find((x) => x.name === name)
       return { base: h?.secretsBase ?? '', keys: (h?.secrets ?? []).map((k) => ({ name: k, editable: k !== 'Legacy_Key' })) }
+    },
+    sshProposals: () => proposals.filter((p) => p.expires > Date.now()).map(({ expires, ...p }) => ({ ...p, expiresInSeconds: Math.round((expires - Date.now()) / 1000) })),
+    /** false for one that is unknown or has expired */
+    dismissProposal(id: string) {
+      const before = proposals.length
+      proposals = proposals.filter((p) => p.id !== id || p.expires <= Date.now())
+      return proposals.length < before
     },
     ssh: () => ({ base: sshBase(), configured: ssh.configured, keys: ssh.keys, hosts: ssh.hosts, managed: hosts.filter((h) => h.groups.includes('managed')).map((h) => h.name), problems: [] }),
     groups: () => ({ base: sha(inventory()), membership: { groups: groupNames, hosts: hosts.filter((h) => h.name !== 'gamma-host' || h.groups.length).map((h) => h.name), direct: Object.fromEntries(hosts.filter((h) => h.groups.length).map((h) => [h.name, h.groups])) } }),

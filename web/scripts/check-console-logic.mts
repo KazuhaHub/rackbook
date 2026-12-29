@@ -29,6 +29,7 @@ import { createInfraMock } from '../dev/mockInfra.ts'
 import { CERT_MODULE_FIELDS, CERT_SCHEMA_PROPERTIES, createCertsMock } from '../dev/mockCerts.ts'
 import * as certs from '../src/lib/certMonitors.ts'
 import { prefillData } from '../src/lib/prefill.ts'
+import { fingerprintIn, isProposed, keyFile, proposalState, sameKey } from '../src/lib/sshProposals.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
   backrefTitle,
@@ -532,6 +533,7 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
     ['sign-in with groups cut off', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc', groups: 'overage' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC)): the identity provider sent too many groups; the ones past the limit were not used' }],
     ['sign-in with both cut off', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc', groups: 'overage', app_roles: 'overage' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC)): the identity provider sent too many groups; the ones past the limit were not used; the identity provider sent too many app roles; the ones past the limit were not used' }],
     ['plain sign-in is unchanged', { time: '', area: 'audit', kind: 'login', role: 'viewer', method: 'oidc' }, { 'en-US': 'signed in as Viewer (Single sign-on (OIDC))' }],
+    ['ssh key proposed', { time: '', area: 'infra', kind: 'ssh_key_proposed', detail: ['name:alice-laptop', 'fingerprint:SHA256:abc', 'client:Example Agent'] }, { 'en-US': 'proposed the SSH key alice-laptop over MCP (SHA256:abc)', 'zh-CN': '通过 MCP 提出了 SSH 公钥 alice-laptop（SHA256:abc）', 'zh-TW': '透過 MCP 提出了 SSH 公鑰 alice-laptop（SHA256:abc）' }],
     ['console finished, cancelled before the run', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'journal.tail', outcome: 'cancelled' }, { 'en-US': 'the console action “Show logs” on alpha-host ended: cancelled before it started', 'zh-CN': 'alpha-host 上的远程控制台操作“查看日志”已结束：开始前已取消' }],
     ['console finished, lost by a timeout', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'lost', code: 'timeout' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: connection lost (the machine did not answer in time)' }],
     ['console finished, internal', { time: '', area: 'infra', kind: 'console_finished', host: 'alpha-host', action: 'apt.update', outcome: 'internal', code: 'internal' }, { 'en-US': 'the console action “Refresh package lists” on alpha-host ended: internal error (Rackbook hit an internal error)' }],
@@ -833,6 +835,40 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('ssh draft', parseSSH({ base: 'b', data: kept.data }, ['a']), { list, add })
   eq('ssh draft, host gone', parseSSH({ base: 'b', data: kept.data }, []), null)
   eq('ssh draft, bad row', parseSSH({ base: 'b', data: { add: emptyAdd, list: { rows: [{ name: 1 }], hosts: [], was: [] } } }, []), null)
+  const asked = { ...add, proposed: 'ssh-ed25519 AA' }
+  const marked: SSHList = { ...list, rows: [{ ...list.rows[0], proposed: true }] }
+  eq('ssh draft keeps the proposed mark', parseSSH({ base: 'b', data: keepSSH(marked, asked).data }, ['a']), { list: marked, add: asked })
+  eq('ssh draft, proposed key not text', parseSSH({ base: 'b', data: { list: null, add: { ...emptyAdd, proposed: true } } }, []), null)
+  eq('ssh draft, proposed mark not a flag', parseSSH({ base: 'b', data: { add: emptyAdd, list: { rows: [{ ...list.rows[0], proposed: 'yes' }], hosts: [], was: [] } } }, []), null)
+  eq('a proposed mark alone is not a pending key', addPending({ ...emptyAdd, proposed: 'ssh-ed25519 AA' }), false)
+
+  const key = 'ssh-ed25519 AAAA'
+  const row = (fresh: boolean, removed = false) => ({ name: 'k', key: `${key} someone@host`, fresh, removed })
+  eq('same key', [sameKey(`  ${key}\tcomment\n`, key), sameKey(key, 'ssh-ed25519 AAAB')], [true, false])
+  eq(
+    'proposed key, by the mark or by a waiting proposal',
+    [isProposed(key, `${key} c`, []), isProposed(`${key} c`, undefined, [{ key }]), isProposed(key, 'ssh-ed25519 AAAB', [{ key: 'ssh-ed25519 AAAC' }]), isProposed(key, undefined, [])],
+    [true, true, false, false],
+  )
+  eq('proposal in the unsaved list', proposalState(key, [row(true)], emptyAdd, false), 'draft')
+  eq('proposal in the saved list', proposalState(key, [row(false)], emptyAdd, false), 'saved')
+  eq('proposal of a key marked for removal', proposalState(key, [row(false, true)], { line: 'x' }, true), 'saved')
+  eq('proposal while the form holds another key', proposalState(key, [], { line: 'ssh-ed25519 AAAB' }, true), 'busy')
+  eq('proposal while a name is typed', proposalState(key, [], { line: '' }, true), 'busy')
+  eq('proposal while the form holds its key', proposalState(key, [], { line: `${key} c` }, true), 'ready')
+  eq('proposal', proposalState(key, [], emptyAdd, false), 'ready')
+
+  const fp = 'SHA256:' + 'aB3+/'.repeat(8) + 'xyz'
+  eq('fingerprint alone', fingerprintIn(fp), fp)
+  eq('fingerprint in a whole line', fingerprintIn(`256 ${fp} someone@host (ED25519)\n`), fp)
+  eq('first of two fingerprints', fingerprintIn(`${fp} SHA256:${'z'.repeat(43)}`), fp)
+  eq('no fingerprint', ['', 'SHA256:short', 'MD5:aa:bb', 'ssh-ed25519 AAAA', `sha256:${fp.slice(7)}`].map(fingerprintIn), [null, null, null, null, null])
+  eq(
+    'key files',
+    ['ssh-ed25519', 'ecdsa-sha2-nistp256', 'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com'].map(keyFile),
+    ['~/.ssh/id_ed25519.pub', '~/.ssh/id_ecdsa.pub', '~/.ssh/id_ed25519_sk.pub', '~/.ssh/id_ecdsa_sk.pub'],
+  )
+
   const priv = keepSSH(null, { ...emptyAdd, line: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc' })
   eq('ssh draft never keeps a private key', [priv.lost, JSON.stringify(priv.data).includes('PRIVATE')], [true, false])
 

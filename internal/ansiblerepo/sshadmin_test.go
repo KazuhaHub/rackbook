@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"errors"
 	"os"
 	"reflect"
@@ -917,5 +918,26 @@ func TestFlowListQuotesOpenOnlyAtTheStartOfAnItem(t *testing.T) {
 		if !strings.Contains(string(out), "infra_ssh_admin_hosts:   "+comment+"\n  - \"a\"\n") {
 			t.Errorf("%q: %s", line, out)
 		}
+	}
+}
+
+// An ECDSA blob does not end on a base64 boundary, so its last character has unused bits. Were they ignored, one key
+// could be written several ways with one fingerprint and pass the duplicate check, which compares the text.
+func TestInspectSSHKeyRefusesUnusedBase64Bits(t *testing.T) {
+	t.Parallel()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	line := keyLine(t, "ecdsa", "")
+	body := strings.TrimRight(line, "=")
+	if body == line {
+		t.Fatalf("expected padding: %s", line)
+	}
+	last := strings.IndexByte(alphabet, body[len(body)-1])
+	other := body[:len(body)-1] + string(alphabet[last^1]) + line[len(body):]
+	_, b64, _ := strings.Cut(other, " ")
+	if _, err := base64.StdEncoding.DecodeString(b64); err != nil {
+		t.Fatal("a lenient decoder should read it: ", err)
+	}
+	if _, iss := InspectSSHKey(other); iss == nil || iss.Code != "ssh.key_decode" {
+		t.Fatalf("%v", iss)
 	}
 }

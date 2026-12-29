@@ -560,6 +560,7 @@ you are, limits, deprecated tools).
 | `records` | `records_query`, `records_get`, `records_create`, `records_update`, `records_delete` |
 | `history` | `history_list`, `history_diff` |
 | `expiry` | `expiry_list` |
+| `sshkeys` | `sshkeys_propose` (only where it is offered, see *What agents may write*) |
 
 Lists and searches are paged with `cursor` / `next_cursor` (default 50, at most
 500 per page, 100 for history). Tool errors are results with `isError` and
@@ -590,7 +591,16 @@ to callers whose role and scopes allow them.
 
 #### What agents may write
 
-MCP offers `records_create`, `records_update` and `records_delete` (same
+**SSH keys.** With the infra editors on (`--infra-write`, with `--infra-dir` or `--infra-repo`), no `--read-only` and the
+built-in authorization server, `/mcp` also has `sshkeys_propose`. It takes one public key line and a name, and changes
+nothing: the key waits in the server's memory for one hour (at most 5 per person), and the person finds it on the SSH keys
+page, checks its fingerprint on the computer that owns it, chooses the hosts and saves it like any other key. The tool is
+offered only to a client the person approved on the built-in server's consent page, with the write scope, while that person
+has the console role `admin`; no other credential (an outside issuer, MCPHub, an API token) sees it. With `--infra-repo`, an
+administrator who is not in `--infra-admins` can leave a proposal that nobody will see; it is gone after an hour. Write grants
+that administrators approved before this tool existed have it without a new approval.
+
+For records, MCP offers `records_create`, `records_update` and `records_delete` (same
 validation and conflict rules as the API, `expected_hash` from `records_get`).
 Each takes `dry_run: true` (the diff, the validation result and whether it would
 be a direct push or a pull request, writing nothing) and an optional
@@ -806,7 +816,8 @@ stops the server that still has them.
 The status file's own `time` tells how old it is. When it is missing, unreadable or older than
 three minutes the pages say *Status unavailable* with the reason and show none of its data, so a
 stale report is never read as current. The repository's last sync time and error are shown too.
-`/infra` is not part of the ledger and is never offered on `/mcp`. The API is under `/api/infra`
+`/infra` is not part of the ledger and cannot be read or changed over `/mcp`; an agent can only leave an SSH public key for you to
+check (see *What agents may write*). The API is under `/api/infra`
 (docs/api.md). The Git runner is the ledger's guarded one (see *Rackbook never force-pushes*).
 
 ### Infra inside the data repository
@@ -1079,6 +1090,12 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   findings already in `all.yml` stay warnings, so a save needs no secret-scan confirmation for them. Infra auditors see the list read-only.
   A commit of this editor is not offered a *Revert* button. Removing
   a host from the list removes the managed block on it at the agent's next run: keep another way in.
+  A key that an AI client proposed with `sshkeys_propose` (see *What agents may write*) is shown above the editor, to the person
+  whose account the client uses and to nobody else. *Check and add* opens the same dialog with the key filled in, and *Add* stays
+  off until the fingerprint that `ssh-keygen -lf` prints on the computer owning the key is pasted and matches. The dialog asks
+  for it too when the line of a waiting key is pasted into *Add a key* by hand. The server does
+  not check that paste: it guards against a person confirming a key they have not looked at, not against a program that controls
+  the signed-in browser. The review before the save lists the new keys with their fingerprints and says who gets root where.
 - **History**: each commit that only touched files these editors own gets a *Revert* button, which
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
@@ -1818,6 +1835,8 @@ With `--state-dir`, Rackbook keeps an append-only audit log in `<state-dir>/audi
 - Writes that did not end in a commit on `/infra`: `write_refused` (with the `area` and a `code` such as
   `conflict`, `forbidden`, `validation_failed`).
 - Secrets: `secret_revealed`, `secret_reveal_refused` and `reencrypted`: who, which host and file, never a value.
+- An SSH key proposed over MCP: `ssh_key_proposed` (area `infra`): who, and the name, fingerprint and client in `detail`.
+  Renewals, refusals, expiry and dismissals are not recorded; saving the key is the usual `commit`.
 - The remote console: `console_started` (written first, and without it nothing is sent), `console_finished` and `console_refused`: who, which host and action, the reference `rb-<number>`, never the output.
 - `commit`: written after Rackbook's own push to the data repository (`area: ledger`) or the infra repository
   (`area: infra`) succeeded. It holds the full commit hash, the repository name, the record and who made the
@@ -2709,6 +2728,10 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
   `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
   `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.17.0 移除。
+  开启了基础设施编辑器（`--infra-write`，`--infra-dir` 或 `--infra-repo` 均可）、未开 `--read-only` 且使用内置授权服务器时，
+  还有 `sshkeys_propose`：控制台角色为 `admin` 的人、用经内置授权页批准且带写权限的客户端，可以让 AI 提交一把 SSH 公钥。
+  它什么都不改：公钥只在服务器内存里等一小时（每人最多 5 把），由本人在“SSH 公钥”页粘贴所属电脑上的指纹核对、选择主机并保存。
+  基础设施内容仍然不能通过 `/mcp` 读取或修改。管理员此前批准的写权限授权不需要重新批准即可看到这个工具。
 - `rackbook export`：导出 Markdown、`llms.txt`、JSON。
 
 写入时只替换被修改的那一条记录所在的行，注释、空行和原有格式保持不变，Git diff 一目了然。

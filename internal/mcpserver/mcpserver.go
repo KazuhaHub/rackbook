@@ -19,6 +19,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/export"
 	"github.com/kazuhahub/rackbook/internal/ledger"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/validate"
 )
 
@@ -47,7 +48,7 @@ func NewWithOptions(o Options) *mcp.Server {
 		ins += writeInstructionsV2
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "rackbook", Title: o.Title, Version: o.Version}, &mcp.ServerOptions{Instructions: ins})
-	t := &tools{src: o.Source, backend: o.Backend, readOnly: o.ReadOnly, log: o.Logger, version: o.Version, names: map[string]bool{},
+	t := &tools{src: o.Source, sshProposals: o.SSHProposals, consoleURL: o.ConsoleURL, backend: o.Backend, readOnly: o.ReadOnly, log: o.Logger, version: o.Version, names: map[string]bool{},
 		idem: &idempotency{entries: map[string]idemEntry{}, now: time.Now}}
 	if t.log == nil {
 		t.log = slog.New(slog.DiscardHandler)
@@ -63,6 +64,9 @@ func NewWithOptions(o Options) *mcp.Server {
 	}
 	if writes {
 		t.addRecordWriteTools(s)
+	}
+	if writes && o.SSHProposals != nil {
+		t.addSSHKeyTools(s)
 	}
 	t.addResources(s)
 	t.addPrompts(s)
@@ -129,6 +133,11 @@ type tools struct {
 	names      map[string]bool
 	deprecated []deprecatedInfo
 	idem       *idempotency
+
+	// sshProposals holds what sshkeys_propose proposed (nil = the tool does not exist); consoleURL is the console's
+	// public origin.
+	sshProposals *sshpropose.Store
+	consoleURL   string
 }
 
 func (t *tools) collection(name string) (*ledger.Ledger, *ledger.Collection, error) {
