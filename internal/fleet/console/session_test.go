@@ -1224,6 +1224,7 @@ func TestSessionUpgradeOutlivesTheSessionContext(t *testing.T) {
 // When the agent itself stops, the upgrade gets SIGTERM (and its process may end in an orderly way).
 func TestSessionUpgradeGetsSIGTERMWhenTheAgentStops(t *testing.T) {
 	e := newSessEnv(t)
+	e.s.runner.killGrace = 10 * time.Second // the trap needs time to run before SIGKILL
 	termed := filepath.Join(t.TempDir(), "termed")
 	// the stub records its call before it runs the snippet: only this file says that the trap is set
 	ready := filepath.Join(t.TempDir(), "ready")
