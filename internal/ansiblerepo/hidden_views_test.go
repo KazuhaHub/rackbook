@@ -329,32 +329,37 @@ func TestDiffShowsTheMissingFinalNewline(t *testing.T) {
 	}
 }
 
-// A large file is masked only up to a limit; one with nothing to hide stays cheap.
+// A large file is masked only up to a limit; one with nothing to hide stays cheap. Not parallel: it compares two times, and the
+// other tests of the package would run during one of them and not during the other.
 func TestSizeOfMaskedFiles(t *testing.T) {
-	t.Parallel()
 	if v := viewFile([]byte("a: |\n  password: zq1\nb: |\n  password: zq2\n"), true); v.hidden != 2 {
 		t.Errorf("two hidden parts: %d", v.hidden)
 	}
 	const line = len("key000000: text\n")
 	// Four times the lines take about four times as long. Decoding the mapping into Go values would compare every key with every other:
-	// sixteen times. The ratio does not depend on the machine or the race detector.
+	// about fifty times at this size. The best times of both sizes are compared, measured in turns, until they show it: a busy machine makes a turn
+	// slower, and only code that is really slower stays so in every turn.
 	took := func(n int) time.Duration {
 		clean := []byte(flat(n))
-		best := time.Duration(math.MaxInt64)
-		for range 3 {
-			start := time.Now()
-			v := viewFile(clean, true)
-			best = min(best, time.Since(start))
-			if v.hidden != 0 || v.withheld || v.parts == nil {
-				t.Fatalf("%d lines with nothing to hide: %d hidden, withheld %v", n, v.hidden, v.withheld)
-			}
+		start := time.Now()
+		v := viewFile(clean, true)
+		d := time.Since(start)
+		if v.hidden != 0 || v.withheld || v.parts == nil {
+			t.Fatalf("%d lines with nothing to hide: %d hidden, withheld %v", n, v.hidden, v.withheld)
 		}
-		return best
+		return d
 	}
-	const many = 16000
-	small, large := took(many/4), took(many)
-	if large > 12*small {
-		t.Errorf("%d lines: %v, %d lines: %v", many/4, small, many, large)
+	const many = 32000
+	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for turn := 1; ; turn++ {
+		small, large = min(small, took(many/4)), min(large, took(many))
+		if large <= 15*small {
+			break
+		}
+		if turn == 4 {
+			t.Errorf("%d lines: %v, %d lines: %v", many/4, small, many, large)
+			break
+		}
 	}
 	if v := viewFile([]byte(flat(maxMasked/line+1000)), true); v.hidden != 0 || v.withheld {
 		t.Errorf("over the limit, nothing to hide: %v %v", v.withheld, v.hidden)

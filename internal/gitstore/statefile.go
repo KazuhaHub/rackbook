@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/config"
@@ -124,9 +125,29 @@ func (s *Store) StateSettled() bool {
 	return s.ConfigProblem() == "" && s.Alert() == nil
 }
 
-// StateFile reads a state file from the checkout ("" content and false when it
-// does not exist).
+// StateFile reads a state file from the checkout (no content and false when it does not exist). It does not wait for a write in
+// flight, except for the moment in which Git replaces this very file: Git removes it, creates it empty and then writes it, and a
+// reader that took "missing" or "empty" from between those steps would refuse a valid token. So a file that is missing or empty while
+// the store is busy is read again, over about 155 ms; if it still is then, that is the answer.
 func (s *Store) StateFile(rel string) ([]byte, bool, error) {
+	delay := 5 * time.Millisecond
+	for i := 0; ; i++ {
+		b, exists, err := s.readStateFile(rel)
+		if err != nil || len(b) > 0 || i == 5 {
+			return b, exists, err
+		}
+		if s.mu.TryLock() {
+			// nothing is being written: what is there now is the truth
+			defer s.mu.Unlock()
+			return s.readStateFile(rel)
+		}
+		time.Sleep(delay)
+		delay *= 2
+	}
+}
+
+// readStateFile is one read of a state file. It takes no lock.
+func (s *Store) readStateFile(rel string) ([]byte, bool, error) {
 	abs, err := s.statePath(rel)
 	if err != nil {
 		return nil, false, err
@@ -134,7 +155,7 @@ func (s *Store) StateFile(rel string) ([]byte, bool, error) {
 	if st, err := os.Lstat(abs); err == nil && !st.Mode().IsRegular() {
 		return nil, false, fmt.Errorf("state path %q is not a regular file: %w", filepath.Base(abs), ErrStateNotRegular)
 	}
-	b, err := os.ReadFile(abs)
+	b, err := fsutil.ReadFile(abs)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -147,7 +168,7 @@ func (s *Store) StateFile(rel string) ([]byte, bool, error) {
 func (s *Store) StateFileSettled(rel string) ([]byte, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.StateFile(rel)
+	return s.readStateFile(rel)
 }
 
 // SecretScanner is the scanner of the current config, for callers that want to
