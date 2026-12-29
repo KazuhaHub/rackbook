@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { CertMonitors } from '@/components/modules/CertMonitors'
 import { ImpactDialog } from '@/components/modules/ImpactDialog'
 import { ModuleStatus, RunStatusBadge } from '@/components/modules/ModuleStatus'
 import { SettingsForm } from '@/components/modules/SettingsForm'
@@ -100,7 +101,20 @@ function ModuleDetailPage({ name }: { name: string }) {
 
   if (!admin) return <EmptyState icon={<ShieldAlert />} title={t.modules.adminOnly} />
   if (q.isPending) return <Skeleton className="h-64 w-full" />
-  if (q.isError) return <EmptyState title={t.errors.generic} body={errorMessage(q.error)} />
+  // a failed refresh keeps the page, and with it an open dialog and what was typed into it
+  if (q.isError && !q.data) {
+    return (
+      <EmptyState
+        title={t.errors.generic}
+        body={errorMessage(q.error)}
+        action={
+          <Button variant="outline" onClick={() => void q.refetch()}>
+            {t.errors.retry}
+          </Button>
+        }
+      />
+    )
+  }
   if (!m) {
     return (
       <EmptyState
@@ -158,7 +172,7 @@ function ModuleDetailPage({ name }: { name: string }) {
             <>
               {editing && <span className="text-xs text-muted-foreground">{t.modules.settings.finishEditing}</span>}
               <Button variant="outline" size="sm" disabled={save.isPending || meta.readOnly || !!m.runRequest || m.paused || editing} onClick={() => run.mutate(undefined, { onSuccess: () => toast.success(t.modules.runRequested), onError: (e) => toast.error(errorMessage(e)) })} title={editing ? t.modules.settings.finishEditing : m.paused ? t.modules.runNowPaused : undefined}>
-                <PlayCircle /> {t.modules.runNow}
+                <PlayCircle /> {m.type === 'certs' ? t.modules.certs.checkNow : t.modules.runNow}
               </Button>
               <Button variant="outline" size="sm" disabled={save.isPending || meta.readOnly || editing} onClick={togglePause} title={editing ? t.modules.settings.finishEditing : undefined}>
                 {m.paused ? <Play /> : <Pause />}
@@ -169,6 +183,11 @@ function ModuleDetailPage({ name }: { name: string }) {
         }
       />
 
+      {q.isError && !(m.type === 'certs' && !m.readOnly) && (
+        <p role="status" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          {t.modules.certs.refreshFailed}
+        </p>
+      )}
       {m.runRequest && (
         <p role="status" className="mb-4 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
           {t.modules.runPending(when(m.runRequest.requested))}
@@ -203,6 +222,8 @@ function ModuleDetailPage({ name }: { name: string }) {
         </dl>
       </Section>
 
+      {m.type === 'certs' && !m.readOnly && <CertMonitors module={m} writeMode={q.data.writeMode} locked={editing} />}
+
       <Section title={t.modules.settings.title} hint={t.modules.settings.subtitle}>
         {conflict && (
           <div role="alert" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
@@ -227,7 +248,7 @@ function ModuleDetailPage({ name }: { name: string }) {
         ) : (
           <div className="rounded-xl border bg-card p-4 shadow-xs sm:p-5">
             <SettingsForm key={base.version} module={{ ...m, version: base.version, settings: base.settings }} onDirtyChange={onDirtyChange} saving={save.isPending && !dialog} readOnly={meta.readOnly} onSave={onSave} />
-            <p className="mt-4 text-xs text-muted-foreground">{t.modules.settings.localOnly}</p>
+            <p className="mt-4 text-xs text-muted-foreground">{m.type === 'certs' ? t.modules.certs.localOnly : t.modules.settings.localOnly}</p>
           </div>
         )}
       </Section>

@@ -77,6 +77,20 @@ export default function Modules() {
                   </td>
                   <td className="px-4 py-2.5">
                     <ModuleStatus module={m} />
+                    {m.type === 'certs' && m.problems > 0 && (
+                      <div className="mt-1 text-xs">
+                        <Link to={`/modules/${encodeURIComponent(m.name)}?filter=problem`} className="text-destructive hover:underline">
+                          {t.attention.certChecks(m.problems)}
+                        </Link>
+                      </div>
+                    )}
+                    {m.type === 'certs' && m.toHandOver > 0 && (
+                      <div className="mt-1 text-xs">
+                        <Link to={`/modules/${encodeURIComponent(m.name)}?filter=manual`} className="text-muted-foreground hover:underline">
+                          {t.attention.certHandover(m.toHandOver)}
+                        </Link>
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-2.5">
                     {m.lastRun ? (

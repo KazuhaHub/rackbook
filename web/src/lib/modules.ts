@@ -36,6 +36,11 @@ export type ModuleView = {
   nextRun: string | null
   due: boolean
   keys: string[]
+  /** certs: checks that need attention, and checked records still kept by hand */
+  problems: number
+  toHandOver: number
+  /** not paused, and no successful run for 2 days */
+  stale: boolean
 }
 export type ModuleList = { modules: ModuleView[]; now: string; writeMode?: string; historyKept: boolean }
 
@@ -104,6 +109,14 @@ const empty = (v: unknown) =>
   v === undefined || v === null || v === '' || v === false || (Array.isArray(v) && v.length === 0) ||
   (typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0)
 
+// the monitors of a certs module: keys in one order and nothing empty, at any depth
+const canonical = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(canonical)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(Object.entries(v).filter(([, x]) => !empty(x) && x !== 0).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, canonical(x)]))
+      : v
+
 /** Settings without the values that mean "not set": what the server stores. */
 export function cleanSettings(s: ModuleSettings): ModuleSettings {
   const out: ModuleSettings = {}
@@ -112,6 +125,7 @@ export function cleanSettings(s: ModuleSettings): ModuleSettings {
     // service_principals and name_prefix keep an explicit false / empty string
     if (k === 'service_principals' && typeof v === 'boolean') out[k] = v
     else if (k === 'name_prefix' && typeof v === 'string') out[k] = v
+    else if (k === 'certificates' && !empty(v)) out[k] = canonical(v)
     else if (!empty(v)) out[k] = v
   }
   return out

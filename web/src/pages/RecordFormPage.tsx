@@ -22,6 +22,8 @@ import type { CheckError, Collection, LedgerRecord } from '@/lib/types'
 import { useAfterWrite, useCollection, useMeta, useRecordIssues } from '@/providers/meta'
 import { issueTarget, issueText } from '@/lib/issues'
 import { afterSaveHref, RETURN_PARAM, recordReturn } from '@/lib/recordUrl'
+import { certCheckHref } from '@/lib/certMonitors'
+import { prefillData } from '@/lib/prefill'
 import { displayId } from '@/lib/recordId'
 import { holdConfirmed, type SecretHold } from '@/lib/secretHold'
 import { getAtPath, pointerSegments, sameData, setAtPath, shortHash, unresolvedHidden, type HiddenChoice } from '@/lib/versionValue'
@@ -146,13 +148,8 @@ function Editor({
   const [data, setData] = useState<Record<string, unknown>>(() => {
     if (restore) return structuredClone(restore.data)
     if (initial) return structuredClone(initial.data)
-    // ?field=value pre-fills a new record (used by "add related" on a detail page)
-    const pre: Record<string, unknown> = {}
-    for (const [k, v] of sp) {
-      const prop = k === RETURN_PARAM ? undefined : col.schema.properties?.[k]
-      if (prop) pre[k] = prop.type === 'array' ? [v] : v
-    }
-    return pre
+    // ?field=value pre-fills a new record ("add related" on a detail page, "New record" for a certificate)
+    return prefillData(sp, col.schema.properties ?? {}, RETURN_PARAM)
   })
   // what counts as unchanged: the form as it was opened, with the defaults it fills in by itself
   const [baseline, setBaseline] = useState(data)
@@ -266,7 +263,19 @@ function Editor({
           <AlertTriangle />
           <AlertTitle>{t.expiryForm.moduleTitle}</AlertTitle>
           <AlertDescription>
-            {t.expiryForm.moduleBody(managedBy.name, managedBy.fields.map((f) => fieldTitle(col, f)).join(t.common.listSep))}
+            {managedBy.type === 'certs' ? (
+              // the certificate sync writes only after a check that succeeds
+              <>
+                <p>{t.modules.certs.recordNotice(managedBy.name, managedBy.fields.map((f) => fieldTitle(col, f)).join(t.common.listSep))}</p>
+                {meta.user?.canAdmin && (
+                  <Link to={certCheckHref(managedBy.name, id!)} className="underline underline-offset-2 hover:text-foreground">
+                    {t.modules.certs.recordNoticeLink}
+                  </Link>
+                )}
+              </>
+            ) : (
+              t.expiryForm.moduleBody(managedBy.name, managedBy.fields.map((f) => fieldTitle(col, f)).join(t.common.listSep))
+            )}
           </AlertDescription>
         </Alert>
       )}

@@ -94,6 +94,13 @@ eq('notify counts', countParts(c, 'notify'), [{ key: 'sent', n: 5 }])
 eq('certs counts', countParts({ ...c, checked: 9, problems: 2 }, 'certs'), [{ key: 'checked', n: 9 }, { key: 'updated', n: 1 }, { key: 'problems', n: 2 }])
 eq('certs monitors are kept', Object.keys(cleanSettings({ sync_at: ['03:00'], certificates: [{ record: 'tls-www' }] })), ['certificates', 'sync_at'])
 
+// the monitors: key order and empty values do not count as a change
+const mon = { certificates: [{ record: 'tls-www', files: ['/a.pem'], online: [{ host: 'www.example.org', connect: '127.0.0.1' }] }] }
+eq('monitor keys sorted and empties dropped', JSON.stringify(cleanSettings({ certificates: [{ record: 'r', online: [{ port: 0, host: 'h', server_name: '' }], files: [] }] })), '{"certificates":[{"online":[{"host":"h"}],"record":"r"}]}')
+eq('same monitors', sameSettings(mon, { certificates: [{ online: [{ connect: '127.0.0.1', host: 'www.example.org' }], files: ['/a.pem'], record: 'tls-www' }] }), true)
+eq('a changed monitor', changedKeys(mon, { certificates: [{ record: 'tls-www', files: ['/b.pem'] }] }), ['certificates'])
+eq('no monitors is not set', cleanSettings({ certificates: [] }), {})
+
 // editing: the save carries the version the edit started from, not the latest refetch
 const v1 = { version: 'v1', settings: { sync_at: ['03:00'] } }
 const v2 = { version: 'v2', settings: { sync_at: ['05:00'] } }

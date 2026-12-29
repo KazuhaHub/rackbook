@@ -43,6 +43,8 @@
 // MOCK_VARS_UNMASKED=1 makes a host_vars file with a hidden value (beta-host) one that is neither shown nor edited.
 // MOCK_SSH_KEYS=none|hosts-empty changes what /infra/ssh-keys starts with (no list yet / keys but no host listed).
 // MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
+// MOCK_CERTS=<n> adds a certificate module with n monitored certificates (every state among them) to /modules, the home page and
+// the credentials; MOCK_CERTS_SHOW=never,outdated,stale,paused,empty changes what it starts with (dev/mockCerts.ts).
 // Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
@@ -62,6 +64,7 @@ import type { Plugin } from 'vite'
 import { isCountryCode } from '../src/lib/countries.ts'
 import { entryKey, kindOf } from '../src/lib/rolesDraft.ts'
 import { asLocal, createAccountsMock } from './mockAccounts.ts'
+import { CERT_SCHEMA_PROPERTIES, createCertsMock } from './mockCerts.ts'
 import { createConsoleMock } from './mockConsole.ts'
 import { createInfraMock } from './mockInfra.ts'
 import { freshMock } from './mockFresh.ts'
@@ -198,6 +201,15 @@ export function mockApi(root: string): Plugin {
       source: { type: 'string', title: '来源', 'x-rackbook-i18n': { 'en-US': { title: 'Source' }, 'zh-TW': { title: '來源' } } },
     },
   }
+  // MOCK_CERTS: the certificate module's records and the fields they need
+  const certCount = Number(process.env.MOCK_CERTS) || 0
+  const certsMock = certCount > 0
+    ? createCertsMock(certCount, new Set((process.env.MOCK_CERTS_SHOW ?? '').split(',').map((s) => s.trim())), () => colls.get('credentials')!.rows, process.env.MOCK_WRITE_MODE === 'pr')
+    : null
+  if (certsMock) {
+    Object.assign(credSchema.properties, CERT_SCHEMA_PROPERTIES)
+    credSchema.properties.kind.oneOf.push({ const: 'ca', title: 'CA' })
+  }
   const credCfg = {
     title: '凭据',
     group: '安全',
@@ -220,7 +232,7 @@ export function mockApi(root: string): Plugin {
     name: 'credentials',
     cfg: credCfg,
     schema: credSchema,
-    rows: credRows,
+    rows: certsMock ? [...credRows, ...certsMock.records] : credRows,
     validate: ajv.compile(credSchema) as any,
     validateFn: ajv.compile(credSchema),
   })
@@ -229,8 +241,12 @@ export function mockApi(root: string): Plugin {
   }
   const infraMock = createInfraMock(process.env.MOCK_SSH_KEYS ?? '', Number(process.env.MOCK_HOSTS) || 0, process.env.MOCK_VARS_UNMASKED === '1')
   const modules = [
-    { name: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
+    { name: 'entra', type: 'entra', collection: 'credentials', fields: ['kind', 'purpose', 'expires', 'revoked'], directPush: true },
   ]
+  if (certsMock) {
+    const { name, type, collection, fields, directPush } = certsMock.view()
+    modules.unshift({ name, type, collection, fields, directPush })
+  }
 
   // MOCK_PROBLEMS seeds broken records so the problems page has something to show.
   const problems = Number(process.env.MOCK_PROBLEMS) || 0
@@ -1026,10 +1042,17 @@ export function mockApi(root: string): Plugin {
     if (head === 'modules' && !cname && method === 'GET' && user.canAdmin) {
       const at = (minsAgo: number) => new Date(Date.now() - minsAgo * 60_000).toISOString()
       const run = { started: at(61), finished: at(60), status: 'failed', counts: { created: 0, updated: 0, revoked: 0, sent: 0 }, error: 'the identity provider refused the request' }
-      return send(res, 200, { now: at(0), historyKept: true, modules: [{
-        ...modules[0], type: 'entra', token: 'entra', tokenStatus: 'active', readOnly: false, settings: {}, version: '1', paused: false, status: 'failed',
+      return send(res, 200, { now: at(0), historyKept: true, writeMode: writeModePR ? 'pr' : 'push', modules: [...(certsMock ? [certsMock.view()] : []), {
+        ...modules.find((m) => m.name === 'entra')!, token: 'entra', tokenStatus: 'active', readOnly: false, settings: {}, version: '1', paused: false, status: 'failed',
         lastRun: run, lastOk: at(24 * 60), runs: [run], runRequest: null, schedule: { times: ['06:00'], timezone: 'UTC', default: true }, nextRun: null, due: false, keys: [],
+        problems: 0, toHandOver: 0, stale: false,
       }] }), true
+    }
+    if (head === 'modules' && cname && certsMock && user.canAdmin) {
+      if (cname !== 'certs') return send(res, 404, { error: 'not_found', message: 'no such module' }), true
+      if (rest[0] === 'checks' && method === 'GET') return send(res, 200, certsMock.checks()), true
+      const answer = rest[0] === 'settings' && method === 'PUT' ? certsMock.save(await readBody(req)) : rest[0] === 'run-request' && method === 'POST' ? certsMock.requestRun() : null
+      if (answer) return send(res, answer.status, answer.body), true
     }
     if (head === 'expiring' && method === 'GET') {
       const days = Number(url.searchParams.get('days') ?? 30)

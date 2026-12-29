@@ -883,3 +883,45 @@ WantedBy=timers.target
 - Do not set `RuntimeDirectoryPreserve=`: with `DynamicUser` the directory would
   become a symlink, which the collector refuses.
 - The unit fails until `rackbook.yml` has the module's entry, on purpose.
+
+### 8.7 In the console
+
+The module's page (**Modules**, then the module; administrators only) has the list
+**Monitored certificates** above the settings.
+
+- **The list.** One row for each entry: the record, the expiry date in the
+  ledger, the date the check read, the sources, the state and since when. Search
+  it by record, name or path, or pick a filter: all, needs attention, to hand
+  over, not confirmed online, OK. Each filter shows its count. A row opens to
+  every source with its address, names, issuer, serial number, fingerprint,
+  trust and error.
+- **Add certificate / Edit.** Choose the record, then files on the module's
+  host, addresses to check online, or both. The host's allowed file patterns are
+  shown. **Also check on this server** adds an online check of the file's name
+  through `127.0.0.1`. Port, server name and connect address are under
+  **Advanced**. **Save and check** saves the settings and asks for a check.
+  Closing the dialog with unsaved input asks first.
+- **Handover.** **Let the module update this record** shows what would change,
+  then saves the record with `source` set to the module. **Accept this
+  certificate** does the same for a certificate that only a person can confirm
+  (a new self-signed one, other names, another issuer). It is refused when an
+  address served the certificate with a chain that does not verify, and when
+  the files and addresses show different certificates. When a site moves to a
+  private CA, first set the issuer in its record by hand. Until the next check,
+  a saved row says that it is waiting for it. **Hand over all that
+  match** lists the changes and makes one commit for each record; it takes only
+  records with a file or a `connect` address and no other record with the same
+  names.
+- **Removing.** **Remove** asks whether to return the record to manual. A file
+  that no longer exists has **Remove this file** on its row. Records the module
+  keeps but no longer checks are listed under **No longer checked**.
+- **Certificates without a record** lists the other files the collector found,
+  with **Monitor** and **New record** (a filled-in form; nothing is created by
+  itself).
+- **Old results.** Results from before the last change of the settings are
+  marked as such, and handover waits for the next check. If a refresh fails,
+  the page keeps what it had loaded and says so.
+
+With `write.mode: pr` every save opens a pull request, no check is requested,
+and there is no bulk handover. While the settings form below has unsaved
+changes, entries cannot be added, edited or removed.

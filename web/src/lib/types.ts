@@ -79,7 +79,7 @@ export type MetaAlert =
 /** A module allowed to write one collection (rackbook.yml `modules:`, without token names). */
 export type ModuleInfo = {
   name: string
-  /** entra or notify; absent for a module without settings in the console */
+  /** entra, notify or certs; absent for a module without settings in the console */
   type?: string
   /** the module may not write records (no collection) */
   readOnly?: boolean
