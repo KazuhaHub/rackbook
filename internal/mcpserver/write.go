@@ -18,6 +18,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/ledger"
 	"github.com/kazuhahub/rackbook/internal/mcpauth"
 	"github.com/kazuhahub/rackbook/internal/roles"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/validate"
 )
 
@@ -47,6 +48,13 @@ type Options struct {
 	Backend  Backend
 	ReadOnly bool
 	Logger   *slog.Logger
+	// SSHProposals turns on sshkeys_propose (only with write tools): the
+	// proposed public keys wait there for a person to check them in the
+	// console. Nil = the tool does not exist.
+	SSHProposals *sshpropose.Store
+	// ConsoleURL is the public origin of the console, without a slash at the
+	// end; sshkeys_propose answers with the page below it.
+	ConsoleURL string
 }
 
 type writeIn struct {

@@ -23,7 +23,9 @@ place: infra is part of Rackbook's data, managed from the same pages, by the sam
 - Rackbook's code stays in the public KazuhaHub/rackbook. The inventory and the encrypted secrets are private and stay
   out of it.
 - Infra is used only by a person in a browser session. Tokens, MCP clients, OAuth grants, MCPHub and Cloudflare Access
-  identities get nothing under `/infra` (as today, `internal/auth/infra.go`), whatever role their identity has.
+  identities get nothing under `/infra` (as today, `internal/auth/infra.go`), whatever role their identity has. The one
+  exception on `/mcp` (added later) is `sshkeys_propose`, which reads and writes no infra: it leaves an SSH public key in
+  memory for a person to check and save in the console.
 
 ## Where infra goes
 

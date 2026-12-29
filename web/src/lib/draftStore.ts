@@ -60,11 +60,11 @@ export const findsSecret = (issues: { code: string; severity: string }[]) => iss
 
 // --- SSH keys ---
 
-export type SSHRow = { name: string; key: string; type: string; fingerprint: string; comment?: string; options?: string[]; from?: string; fresh: boolean; removed: boolean }
+export type SSHRow = { name: string; key: string; type: string; fingerprint: string; comment?: string; options?: string[]; from?: string; proposed?: boolean; fresh: boolean; removed: boolean }
 /** The changed list: rows as the table shows them, the ticked hosts, and the hosts that were ticked when the change began. */
 export type SSHList = { base: string; rows: SSHRow[]; hosts: string[]; was: string[] }
-/** The "add a key" form, not yet in the list. */
-export type SSHAdd = { line: string; name: string; from: string; options: string[] }
+/** The "add a key" form, not yet in the list. proposed: the key an AI client proposed, when the form was filled with one. */
+export type SSHAdd = { line: string; name: string; from: string; options: string[]; proposed?: string }
 
 /** A key type in short, for the list; null for one the editor does not know. */
 export const keyKind = (type: string) => (type.startsWith('sk-') ? 'sk' : type === 'ssh-ed25519' ? 'ed25519' : type.startsWith('ecdsa-') ? 'ecdsa' : null)
@@ -86,12 +86,13 @@ export function keepSSH(list: SSHList | null, add: SSHAdd): { data: unknown; los
 
 function sshRow(v: unknown): SSHRow | null {
   if (!isObj(v)) return null
-  const { name, key, type, fingerprint, comment, options, from, fresh, removed } = v
+  const { name, key, type, fingerprint, comment, options, from, proposed, fresh, removed } = v
   if (!isStr(name) || !isStr(key) || !isStr(type) || !isStr(fingerprint) || !isBool(fresh) || !isBool(removed)) return null
   if (comment !== undefined && !isStr(comment)) return null
   if (options !== undefined && !isStrs(options)) return null
   if (from !== undefined && !isStr(from)) return null
-  return { name, key, type, fingerprint, fresh, removed, ...(comment !== undefined ? { comment } : {}), ...(options ? { options } : {}), ...(from !== undefined ? { from } : {}) }
+  if (proposed !== undefined && !isBool(proposed)) return null
+  return { name, key, type, fingerprint, fresh, removed, ...(comment !== undefined ? { comment } : {}), ...(options ? { options } : {}), ...(from !== undefined ? { from } : {}), ...(proposed !== undefined ? { proposed } : {}) }
 }
 
 export function parseSSH(stored: Stored, knownHosts: string[]): { list: SSHList | null; add: SSHAdd } | null {
@@ -99,7 +100,8 @@ export function parseSSH(stored: Stored, knownHosts: string[]): { list: SSHList 
   if (!isObj(d) || !isObj(d.add)) return null
   const a = d.add
   if (!isStr(a.line) || !isStr(a.name) || !isStr(a.from) || !isStrs(a.options)) return null
-  const add = { line: a.line, name: a.name, from: a.from, options: a.options }
+  if (a.proposed !== undefined && !isStr(a.proposed)) return null
+  const add = { line: a.line, name: a.name, from: a.from, options: a.options, ...(a.proposed !== undefined ? { proposed: a.proposed } : {}) }
   if (d.list === null) return { list: null, add }
   const l = d.list
   const hosts = (v: unknown): v is string[] => isStrs(v) && v.every((h) => knownHosts.includes(h))

@@ -229,7 +229,8 @@ func (r *Resource) builtinToken(req *http.Request, b *oauthserver.Server, raw st
 		return nil, r.invalidToken(req, err.Error())
 	}
 	id := &auth.Identity{ID: roles.FoldASCII(c.Subject.ID), Name: c.Subject.Name, Email: c.Subject.Email, Method: auth.MethodOAuth,
-		Client: c.ClientName, Issuer: config.BuiltinIssuerAlias, Scopes: c.Scopes, ScopeLimited: true, Via: "mcp", Groups: c.Subject.Groups, AppRoles: c.Subject.AppRoles}
+		Client: c.ClientName, Issuer: config.BuiltinIssuerAlias, Scopes: c.Scopes, ScopeLimited: true, Via: "mcp", Groups: c.Subject.Groups, AppRoles: c.Subject.AppRoles,
+		Grant: c.GrantID}
 	id.Narrow = narrowByScopes(r.mcp(), c.Scopes)
 	// The role comes from the person's own login identity (their sign-in method
 	// decides which role entries match), not from the OAuth method.

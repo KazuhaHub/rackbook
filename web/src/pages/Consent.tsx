@@ -97,7 +97,10 @@ export default function Consent() {
                 <Row label={C.user}>
                   <span className="font-mono text-[0.8125rem]">{info.user.id}</span>
                 </Row>
-                <Row label={C.access}>{info.canWrite ? C.write : C.read}</Row>
+                <Row label={C.access}>
+                  {info.canWrite ? C.write : C.read}
+                  {info.canProposeSSHKeys && <span className="mt-1 block">{C.sshKeys}</span>}
+                </Row>
               </dl>
               <p className="text-xs text-muted-foreground">{C.expiryHint}</p>
               {error && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}

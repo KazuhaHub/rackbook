@@ -16,6 +16,7 @@ import (
 
 	"github.com/kazuhahub/rackbook/internal/gitstore"
 	"github.com/kazuhahub/rackbook/internal/ledger"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
@@ -718,7 +719,7 @@ func TestResourcesAndPrompts(t *testing.T) {
 // regenerate it with `go test ./internal/mcpserver -run SurfaceGolden -update`.
 func TestSurfaceGolden(t *testing.T) {
 	l := ledger.Load(testutil.LoadConfig(t, testutil.CopyExample(t)), nil)
-	srv := NewWithOptions(Options{Source: func() *ledger.Ledger { return l }, Version: "test", Backend: &gitstore.Store{}})
+	srv := NewWithOptions(Options{Source: func() *ledger.Ledger { return l }, Version: "test", Backend: &gitstore.Store{}, SSHProposals: &sshpropose.Store{}})
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	if _, err := srv.Connect(ctx, st, nil); err != nil {

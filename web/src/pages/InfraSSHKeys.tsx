@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
@@ -21,7 +22,8 @@ import { hostState } from '@/lib/applyState'
 import { bulkTargets, setTicked } from '@/lib/hostFilter'
 import { useInfraHosts } from '@/lib/infra'
 import { addPending, emptyAdd, keepSSH, keyKind, parseSSH, partlyLost, sshChanges, type SSHAdd, type SSHList, type SSHRow as Row } from '@/lib/draftStore'
-import { useEditFlow, writeNeed, useInfraSSHKeys, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo, type Saved } from '@/lib/infraEdit'
+import { sshProposalsKey, useEditFlow, writeNeed, useInfraSSHKeys, useSSHProposals, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo, type SSHProposal, type Saved } from '@/lib/infraEdit'
+import { fingerprintIn, isProposed, keyFile, proposalState, sameKey } from '@/lib/sshProposals'
 import { useMeta } from '@/providers/meta'
 
 // The rules are the role's (docs/ssh-admin-keys.md of the infra repository); the server checks them all, these only guide typing.
@@ -37,13 +39,13 @@ const suggestName = (comment?: string) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
 
-const sameKey = (a: string, b: string) => a.split(' ').slice(0, 2).join(' ') === b.split(' ').slice(0, 2).join(' ')
-
 /** The form in the dialog. What is typed lives on the page, so closing the dialog keeps it. */
 function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value: SSHAdd; onChange: (f: (a: SSHAdd) => SSHAdd) => void; onAdd: (r: Row) => void; onClose: () => void }) {
   const { name, line, from, options } = value
   // what the server says of the pasted line; an answer counts only while the text is still the one it was asked about
   const [answer, setAnswer] = useState<{ line: string; info?: SSHKeyInfo; problem?: string } | null>(null)
+  // the fingerprint the person pasted for a proposed key; not kept: it is pasted again when the dialog is opened again
+  const [printed, setPrinted] = useState('')
   const current = answer && answer.line === line ? answer : null
   const info = current?.info ?? null
   const problem = current?.problem ?? ''
@@ -88,7 +90,19 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
   const nameTaken = live.some((r) => r.name === name)
   const dup = info ? live.find((r) => sameKey(r.key, info.key)) : undefined
   const isSK = !!info && skTypes.includes(info.type)
-  const ready = !!info && nameRe.test(name) && !nameTaken && !dup
+  // a key an AI client proposed is added only with the fingerprint from its own computer, also when its line was pasted here by hand;
+  // another key put in its place is the person's own
+  const waiting = useSSHProposals(true).data
+  const mustMatch = !!info && isProposed(info.key, value.proposed, waiting ?? [])
+  // the mark stays in the form, so the check holds after the proposal has expired
+  const toMark = info && mustMatch && !(value.proposed && sameKey(info.key, value.proposed)) ? info.key : ''
+  useEffect(() => {
+    if (toMark) onChange((a) => ({ ...a, proposed: toMark }))
+  }, [toMark, onChange])
+  const pasted = fingerprintIn(printed)
+  const matches = !!info && pasted === info.fingerprint
+  const wrong = !!pasted && !matches
+  const ready = !!info && nameRe.test(name) && !nameTaken && !dup && (!mustMatch || matches)
   const add = () => {
     if (!info || !ready) return
     onAdd({
@@ -99,6 +113,7 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
       comment: info.comment,
       ...(isSK && options.length > 0 ? { options } : {}),
       ...(from.trim() ? { from: from.trim() } : {}),
+      ...(mustMatch ? { proposed: true } : {}),
       fresh: true,
       removed: false,
     })
@@ -128,11 +143,13 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
           {info && (
             <div role="status" className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm">
               <p>{t.infra.edit.ssh.keyOk(info.type)}</p>
-              <p className="mt-1 break-all">
-                {t.infra.edit.ssh.fingerprintIs}
-                {t.common.colon}
-                <span className="font-mono text-xs">{info.fingerprint}</span>
-              </p>
+              {(!mustMatch || matches) && (
+                <p className="mt-1 break-all">
+                  {t.infra.edit.ssh.fingerprintIs}
+                  {t.common.colon}
+                  <span className="font-mono text-xs">{info.fingerprint}</span>
+                </p>
+              )}
               {info.comment && (
                 <p className="mt-1 break-all text-muted-foreground">
                   {t.infra.edit.ssh.commentIs}
@@ -144,6 +161,34 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
           )}
           {dup && <p className="text-sm text-destructive">{t.infra.edit.ssh.keyTaken(dup.name)}</p>}
         </div>
+        {mustMatch && (
+          <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 md:col-span-2">
+            <p id="ssh-printed-hint" className="text-sm">
+              {t.infra.edit.ssh.proposals.checkHint}
+            </p>
+            <code id="ssh-printed-command" className="block rounded bg-muted px-2 py-1 font-mono text-xs break-all">{`ssh-keygen -lf ${keyFile(info.type)}`}</code>
+            <p id="ssh-printed-own" className="text-sm font-medium">
+              {t.infra.edit.ssh.proposals.checkOwn}
+            </p>
+            <Label htmlFor="ssh-printed">{t.infra.edit.ssh.proposals.checkLabel}</Label>
+            <Input id="ssh-printed" required aria-describedby="ssh-printed-hint ssh-printed-command ssh-printed-own ssh-printed-result" aria-invalid={wrong || undefined} value={printed} autoComplete="off" spellCheck={false} onChange={(e) => setPrinted(e.target.value)} className="bg-background font-mono text-xs" />
+            <div id="ssh-printed-result">
+              {/* on the page before it has something to say, so what appears in it is announced */}
+              <div role="status">
+                {matches ? (
+                  <p className="text-sm text-emerald-700 dark:text-emerald-400">{t.infra.edit.ssh.proposals.checkOk}</p>
+                ) : (
+                  !pasted && printed.trim() && <p className="text-sm text-muted-foreground">{t.infra.edit.ssh.proposals.checkMissing}</p>
+                )}
+              </div>
+              {wrong && (
+                <p role="alert" className="text-sm text-destructive">
+                  {t.infra.edit.ssh.proposals.checkWrong}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
         <div className="space-y-1.5">
           <Label htmlFor="ssh-name">{t.infra.edit.ssh.nameLabel}</Label>
           <Input id="ssh-name" value={name} autoComplete="off" spellCheck={false} onChange={(e) => onChange((a) => ({ ...a, name: e.target.value }))} className="font-mono" />
@@ -186,9 +231,16 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
 
 const NotSaved = () => <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.badgeNew}</span>
 
+const ProposedBadge = () => <span className="rounded border border-amber-500/50 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.proposals.proposedBadge}</span>
+
+/** A key type in short, as the lists show it. */
+const shortType = (type: string) => {
+  const kind = keyKind(type)
+  return kind === 'sk' ? t.infra.edit.ssh.securityKey : (kind ?? type)
+}
+
 function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => void; canRemove: boolean; readOnly: boolean }) {
   const [show, setShow] = useState(false)
-  const kind = keyKind(r.type)
   const details: [string, string | undefined][] = [
     [t.infra.edit.ssh.fingerprint, r.fingerprint],
     [t.infra.edit.ssh.type, r.type],
@@ -202,7 +254,7 @@ function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => 
       <div className="flex items-start gap-3">
         <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <span className={`font-mono font-medium break-all ${r.removed ? 'text-muted-foreground line-through' : ''}`}>{r.name}</span>
-          <span className="text-muted-foreground">{kind === 'sk' ? t.infra.edit.ssh.securityKey : (kind ?? r.type)}</span>
+          <span className="text-muted-foreground">{shortType(r.type)}</span>
           {/* a restriction and an option stand out without opening the details */}
           {r.from ? (
             <span className="rounded border border-foreground/30 px-1.5 py-0.5 break-all">
@@ -219,6 +271,7 @@ function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => 
             </span>
           ))}
           {r.fresh && <NotSaved />}
+          {r.proposed && <ProposedBadge />}
           {r.removed && <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">{t.infra.edit.ssh.badgeRemoved}</span>}
         </div>
         <div className="flex shrink-0 flex-col-reverse items-end gap-1 sm:flex-row sm:items-center">
@@ -353,6 +406,127 @@ function Hosts({
   )
 }
 
+const dismissId = (id: string) => `ssh-dismiss-${id}`
+const dropProposal = (id: string) => apiFetch(`/infra/ssh-keys/proposals/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+/** The keys an AI client proposed with this account. Their fingerprints are not shown: the person brings them from the key's computer. */
+function Proposals({ rows, add, onOpen }: { rows: Row[]; add: SSHAdd; onOpen: (p: SSHProposal, opener: HTMLElement) => void }) {
+  const q = useSSHProposals(true)
+  /** the key that could not be dismissed */
+  const [failed, setFailed] = useState('')
+  const P = t.infra.edit.ssh.proposals
+  if (!q.data) {
+    return q.isError ? (
+      <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        {P.loadFailed}
+      </p>
+    ) : null
+  }
+  const list = q.data
+  if (list.length === 0) return null
+  const dismiss = async (i: number) => {
+    const { id } = list[i]
+    setFailed('')
+    try {
+      await dropProposal(id)
+    } catch (e) {
+      // one that is gone already only leaves the page
+      if (!(e instanceof ApiError && e.statusCode === 404)) return setFailed(id)
+    }
+    // the card goes away with its button, so the focus moves first
+    const next = list[i + 1]
+    document.getElementById(next ? dismissId(next.id) : ADD_ID)?.focus()
+    await q.refetch()
+  }
+  return (
+    <section className="mb-6">
+      <h2 className="text-base font-semibold">{P.title}</h2>
+      <p className="mt-1 text-sm text-muted-foreground">{P.intro}</p>
+      <Link to="/account" className="text-sm text-primary underline underline-offset-4">
+        {P.clients}
+      </Link>
+      <ul className="mt-2 space-y-2">
+        {list.map((p, i) => {
+          const state = proposalState(p.key, rows, add, addPending(add))
+          const row = state === 'saved' ? rows.find((r) => !r.fresh && sameKey(r.key, p.key)) : undefined
+          const noteId = `ssh-proposal-note-${p.id}`
+          return (
+            <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-amber-500/40 bg-card px-3 py-2 shadow-xs sm:px-4">
+              <div className="min-w-0 flex-1 basis-60 text-xs">
+                <p className="flex flex-wrap items-center gap-x-3">
+                  <span className="font-mono font-medium break-all">{p.name}</span>
+                  <span className="text-muted-foreground">{shortType(p.type)}</span>
+                </p>
+                {p.client && <p className="mt-1 break-words text-muted-foreground">{P.client(p.client)}</p>}
+                <p className="mt-1 text-muted-foreground">{P.expires(Math.ceil(p.expiresInSeconds / 60))}</p>
+                {state !== 'ready' && (
+                  <p id={noteId} className="mt-1 break-words text-amber-700 dark:text-amber-400">
+                    {state === 'draft' ? P.inDraft : state === 'busy' ? P.formBusy : t.infra.edit.ssh.keyTaken(row!.name)}
+                  </p>
+                )}
+                {failed === p.id && (
+                  <p role="alert" className="mt-1 text-destructive">
+                    {P.dismissFailed}
+                  </p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                {(state === 'ready' || state === 'busy') && (
+                  <Button size="sm" disabled={state === 'busy'} aria-describedby={state === 'busy' ? noteId : undefined} aria-label={`${P.open} ${p.name}`} onClick={(e) => onOpen(p, e.currentTarget)}>
+                    {P.open}
+                  </Button>
+                )}
+                <Button id={dismissId(p.id)} size="sm" variant="outline" aria-label={`${P.dismiss} ${p.name}`} onClick={() => void dismiss(i)}>
+                  {P.dismiss}
+                </Button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/** What saving means, above the diff: the new keys, who gets root where, and the hosts that are new. */
+function ReviewSummary({ list }: { list: SSHList }) {
+  const R = t.infra.edit.ssh.review
+  const fresh = list.rows.filter((r) => r.fresh)
+  const keys = list.rows.filter((r) => !r.removed).length
+  const newHosts = list.hosts.filter((h) => !list.was.includes(h)).length
+  return (
+    <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+      {fresh.length > 0 && (
+        <div>
+          <p className="font-medium">{R.newKeys}</p>
+          <ul className="mt-1 space-y-1.5">
+            {fresh.map((r) => (
+              <li key={r.name} className="text-xs">
+                <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-mono font-medium break-all">{r.name}</span>
+                  {r.from ? (
+                    <span className="break-all">
+                      {t.infra.edit.ssh.from}
+                      {t.common.colon}
+                      <span className="font-mono">{r.from}</span>
+                    </span>
+                  ) : (
+                    <span>{t.infra.edit.ssh.anyAddress}</span>
+                  )}
+                  {r.proposed && <ProposedBadge />}
+                </p>
+                <p className="font-mono break-all">{r.fingerprint}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <p>{list.hosts.length > 0 ? R.access(keys, list.hosts.length) : R.noHosts}</p>
+      {newHosts > 0 && <p className="font-medium">{R.newHosts(newHosts)}</p>}
+    </div>
+  )
+}
+
 type Draft = { list: SSHList | null; add: SSHAdd }
 const untouched: Draft = { list: null, add: emptyAdd }
 
@@ -471,6 +645,7 @@ export default function InfraSSHKeys() {
   const q = useInfraSSHKeys(!!meta.user?.canInfra)
   const write = useWriteState(canWrite)
   const flow = useEditFlow()
+  const qc = useQueryClient()
   const data = q.data
   const stored = useStoredDraft(user, !!data)
   const restored = useMemo(() => (stored && data && canWrite ? parseSSH(stored, [...data.managed, ...data.hosts]) : null), [stored, data, canWrite])
@@ -523,6 +698,9 @@ export default function InfraSSHKeys() {
         onSaved: () => {
           update((d) => ({ ...d, list: null }))
           setNoteClosed(true)
+          // the proposals whose keys are in the list now; one that stays says so on its card
+          const done = (qc.getQueryData<SSHProposal[]>(sshProposalsKey) ?? []).filter((p) => keys.some((k) => sameKey(k.key, p.key)))
+          if (done.length > 0) void Promise.allSettled(done.map((p) => dropProposal(p.id))).then(() => qc.invalidateQueries({ queryKey: sshProposalsKey }))
         },
       },
     )
@@ -545,6 +723,17 @@ export default function InfraSSHKeys() {
           {flow.saved && <SavedNotice saved={flow.saved} onDismiss={flow.dismiss} />}
           {restored && dirty && !noteClosed && <RestoredNote partly={!!stored && partlyLost(stored)} onDismiss={() => setNoteClosed(true)} />}
           {canWrite && write.data && !write.data.fresh && <ReauthNotice need={writeNeed(write.data)} reason={write.data?.reason} keep={keep} />}
+          {canWrite && (
+            <Proposals
+              rows={list.rows}
+              add={draft.add}
+              onOpen={(p, from) => {
+                // what is in the form for this key already (a name typed, addresses) stays
+                setAdd((a) => (sameKey(a.line, p.key) ? { ...a, proposed: p.key } : { line: p.key, name: p.name, from: '', options: [], proposed: p.key }))
+                openAdd(from)
+              }}
+            />
+          )}
           <SSHEditor
             data={data}
             list={list}
@@ -557,8 +746,8 @@ export default function InfraSSHKeys() {
           <Dialog open={adding} onOpenChange={setAdding}>
             <DialogContent
               showCloseButton={false}
-              // the button in the save bar goes away once nothing is left in the form
-              finalFocus={() => (opener.current?.isConnected ? opener.current : (document.getElementById(ADD_ID) ?? true))}
+              // the button in the save bar goes away once nothing is left in the form, and a proposal's is off while the form holds another key
+              finalFocus={() => (opener.current?.isConnected && !opener.current.matches(':disabled') ? opener.current : (document.getElementById(ADD_ID) ?? true))}
               className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl"
             >
               <DialogHeader>
@@ -593,6 +782,7 @@ export default function InfraSSHKeys() {
             flow={flow}
             title={t.infra.edit.reviewTitle}
             description={data.hosts.some((h) => !list.hosts.includes(h)) ? t.infra.edit.ssh.hostsLoseAccess : undefined}
+            summary={<ReviewSummary list={list} />}
             keep={keep}
             onReload={reload}
           />

@@ -32,6 +32,7 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 | `history` | `history_list`, `history_diff` | v0.6.0 | read |
 | `changes` | `changes_list`, `changes_get`, `changes_status`, `changes_comment` | v0.6.0 | read / write |
 | `expiry` | `expiry_list` | v0.3.0 (decision 17) | read |
+| `sshkeys` | `sshkeys_propose` | after v0.16 | write, admin role, built-in grant |
 | `facts` | `facts_list`, `facts_get`, later `facts_adopt` | later | read / write |
 | `admin` | `admin_types_list`, `admin_types_plan`, `admin_types_apply`, `admin_users_list`, `admin_tokens_list`, … | later | admin |
 
@@ -75,6 +76,18 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 - `history_list(collection, id?, cursor?, limit?)` and
   `history_diff(commit, collection?, id?)`: the field-level diff of a record
   change.
+- `sshkeys_propose(key, name)`: propose one SSH public key (ed25519,
+  ecdsa-p256 or their `sk-` forms) for the fleet's root key list, under a name
+  such as `alice-laptop`. It changes nothing: the key waits in the server's
+  memory for one hour, at most 5 per person, until that person checks and saves
+  it on the console's SSH keys page. Returns `{name, type, url, expires_at,
+  sign_in_as, next}`; the fingerprint is left out on purpose, the person brings
+  it from the computer that owns the key. The same grant and key again renews
+  the proposal. Errors: `invalid` (`details.code` is `ssh.key_format`,
+  `ssh.key_rsa`, `ssh.key_decode` or `ssh.name`; the input is not echoed),
+  `forbidden`, `insufficient_scope` and `rate_limited` (5 are waiting). The tool
+  exists only where the infra editors and the built-in authorization server are
+  on and the server takes writes; never on stdio.
 - `changes_*`: pull requests and proposals that Rackbook opened (from MCP,
   tokens or the console) as first-class objects. Tools list them, get one with
   its diff and validation status, read CI and review status, and comment. They
@@ -110,7 +123,8 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
   - `readOnlyHint` on all read tools;
   - `destructiveHint` on `records_delete`, `docs_delete` and admin writes;
   - `idempotentHint` on `records_update` and `docs_put` (given the same
-    `expected_hash`);
+    `expected_hash`) and on `sshkeys_propose` (the same key again renews the
+    proposal);
   - `openWorldHint: false` everywhere except `changes_*`, which touch the Git
     host.
 - **Structured results:** `outputSchema` plus `structuredContent` for every
@@ -132,6 +146,8 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 
 ## 5. Safe writes for agents
 
+- Exception: `sshkeys_propose` writes nothing, so it has no `dry_run` and
+  returns no `change`.
 - Every write tool takes `dry_run: true`. That returns the would-be change:
   the files and unified diff, validation results, secret-scan findings, and
   whether it would be a direct push or a PR. Nothing is written.
@@ -156,6 +172,10 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 | `rackbook:write` | `records_*` writes, `changes_comment` |
 | `rackbook:docs` | `docs_put`, `docs_delete` |
 | `rackbook:admin` | `admin_*` (admin role only) |
+
+`sshkeys_propose` needs `rackbook:write`, the admin role and a grant of the
+built-in authorization server: a token of an outside issuer, MCPHub or an API
+token never sees or calls it.
 
 - Scopes only narrow the role; a viewer with `rackbook:write` still can't
   write.
@@ -241,7 +261,8 @@ Built: the `ledger`, `collections`, `records`, `history` and `expiry` families,
 all renames with deprecated aliases, `dry_run` and `idempotency_key`, structured
 errors and results, annotations, cursors and limits, the 1 MiB result cap, the
 resources and prompts of section 3, `ledger_info`, filtering of `tools/list` by
-role and scope, and the golden surface test.
+role and scope, and the golden surface test. Added since: `sshkeys_propose`,
+where `rate_limited` is used only for its cap of 5 waiting keys.
 
 Not built yet:
 

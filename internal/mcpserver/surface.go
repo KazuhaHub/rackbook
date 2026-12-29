@@ -72,6 +72,7 @@ var families = []struct {
 	{"records", []string{"records_query", "records_get", "records_create", "records_update", "records_delete"}},
 	{"history", []string{"history_list", "history_diff"}},
 	{"expiry", []string{"expiry_list"}},
+	{"sshkeys", []string{toolSSHKeysPropose}},
 }
 
 // familyVersion is the surface version of every family (it grows only with
@@ -330,6 +331,9 @@ type infoOut struct {
 // caller whose role allows it. A caller without an identity (stdio) sees all
 // that is registered.
 func (t *tools) visibleTo(tool string, id *auth.Identity) bool {
+	if tool == toolSSHKeysPropose {
+		return id == nil || (id.Grant != "" && id.Can(roles.Manage))
+	}
 	need, w := writeTools[tool]
 	return !w || id == nil || (id.Can(need) && t.mayAny(id, writeActions[tool]))
 }

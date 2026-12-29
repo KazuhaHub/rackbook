@@ -112,7 +112,10 @@ request must be **exactly** one it declared; there is no pattern matching, and
 **The consent page.** Every authorization shows the consent page: who is asking
 (the client's name and ID), where the result will be sent, as which user, and
 what it may do: read, or also write. What is shown is the person's role limited
-by the scopes, so a viewer is never told "read and write". Nothing is remembered
+by the scopes, so a viewer is never told "read and write". Where `/mcp` offers
+`sshkeys_propose` and the person is an administrator approving the write scope,
+the page also says that the client may propose SSH keys for them to check
+(`canProposeSSHKeys` of `GET /api/oauth/consent`). Nothing is remembered
 between requests, so a client that asks again has to be approved again. A request
 for a scope the server does not have (anything but the configured read and write
 scopes) is answered `invalid_scope`; a request with no scope gets all of them.
