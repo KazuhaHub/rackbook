@@ -13,10 +13,10 @@ export type Sources = {
   certs?: Source<{ hub: Hub; certs: Cert[] }>
   check: Source<CheckResult>
   expiry?: Source<ExpiringResult>
-  modules?: Source<Pick<ModuleView, 'name' | 'status'>[]>
+  modules?: Source<(Pick<ModuleView, 'name' | 'status'> & Partial<Pick<ModuleView, 'problems' | 'toHandOver' | 'stale'>>)[]>
 }
 
-export type AttentionKind = 'hub' | 'repo' | 'hostsFailed' | 'certs' | 'check' | 'expired' | 'modules' | 'noReport' | 'silent' | 'behind' | 'expiring'
+export type AttentionKind = 'hub' | 'repo' | 'hostsFailed' | 'certs' | 'certChecks' | 'check' | 'expired' | 'modules' | 'modulesStale' | 'noReport' | 'silent' | 'behind' | 'certHandover' | 'expiring'
 export type AttentionItem = {
   kind: AttentionKind
   level: 'bad' | 'warn'
@@ -63,6 +63,10 @@ export function hostCondition(h: Pick<InfraHost, 'managed' | 'report' | 'behind'
 
 const data = <T>(s: Source<T> | undefined) => (s?.state === 'ok' ? s.data : undefined)
 
+/** The page of the one module concerned, else the list. */
+const moduleHref = (mods: { name: string }[], filter?: string) =>
+  mods.length === 1 ? `/modules/${encodeURIComponent(mods[0].name)}${filter ? `?filter=${filter}` : ''}` : '/modules'
+
 export function attention(sources: Sources): Attention {
   const bad: AttentionItem[] = []
   const warn: AttentionItem[] = []
@@ -103,9 +107,18 @@ export function attention(sources: Sources): Attention {
     add(bad, 'expired', '/expiring', labels('expired'))
     add(warn, 'expiring', '/expiring', labels('expiring'))
   }
-  add(bad, 'modules', '/modules', (data(sources.modules) ?? []).filter((m) => m.status === 'failed').map((m) => m.name))
+  const mods = data(sources.modules) ?? []
+  add(bad, 'modules', '/modules', mods.filter((m) => m.status === 'failed').map((m) => m.name))
+  add(bad, 'modulesStale', moduleHref(mods.filter((m) => m.stale)), mods.filter((m) => m.stale).map((m) => m.name))
+  // certificate modules: the count is of certificates, the names are of the modules; the link opens the list already filtered
+  const certCount = (to: AttentionItem[], kind: AttentionKind, key: 'problems' | 'toHandOver', filter: string) => {
+    const some = mods.filter((m) => (m[key] ?? 0) > 0)
+    add(to, kind, moduleHref(some, filter), some.map((m) => m.name), some.reduce((n, m) => n + (m[key] ?? 0), 0))
+  }
+  certCount(bad, 'certChecks', 'problems', 'problem')
+  certCount(warn, 'certHandover', 'toHandOver', 'manual')
 
-  const order: AttentionKind[] = ['hub', 'repo', 'hostsFailed', 'certs', 'check', 'expired', 'modules', 'noReport', 'silent', 'behind', 'expiring']
+  const order: AttentionKind[] = ['hub', 'repo', 'hostsFailed', 'certs', 'certChecks', 'check', 'expired', 'modules', 'modulesStale', 'noReport', 'silent', 'behind', 'certHandover', 'expiring']
   const items = [...bad, ...warn].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 
   const asked = (['hosts', 'certs', 'check', 'expiry', 'modules'] as const).filter((k) => sources[k] && !unconfigured(k))

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { freshNeed, freshWindow, freshUrl, renewNeed, renewsInPlace, safeReturnPath, showsOwnRenewal } from '../src/lib/freshSignInLogic.ts'
 import { FOLDS, changedKeys, isSSOKey, mustOpen } from '../src/lib/signinDraft.ts'
 import type { SignInSettings } from '../src/lib/signinApi.ts'
@@ -25,6 +26,9 @@ import { applyState, hostState, type HostSnapshot, type SaveMark, type StatusVie
 import { MANY_HOSTS, askedChoice, takeAsked, takeFirst, bulkTargets, choose, filterHosts, groupCounts, keepHosts, manyHosts, matchesHost, setTicked, shownHosts, tally, unfiltered } from '../src/lib/hostFilter.ts'
 import { DRAFT_TTL_MS, decodeDraft, encodeDraft, addPending, findsSecret, keepHost, keepSSH, keyKind, partlyLost, parseGroups, parseHost, parseSSH, sshChanges, textLooksSecret, emptyAdd, type FeatureShape, type SSHList } from '../src/lib/draftStore.ts'
 import { createInfraMock } from '../dev/mockInfra.ts'
+import { CERT_MODULE_FIELDS, CERT_SCHEMA_PROPERTIES, createCertsMock } from '../dev/mockCerts.ts'
+import * as certs from '../src/lib/certMonitors.ts'
+import { prefillData } from '../src/lib/prefill.ts'
 import { fingerprintIn, isProposed, keyFile, proposalState, sameKey } from '../src/lib/sshProposals.ts'
 import { formatItem, formatPlain, isScalarObject, objectItems } from '../src/lib/objectItems.ts'
 import {
@@ -1356,6 +1360,130 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   fail(new TypeError('network'))
   await broken
   eq('a broken stream is lost', state(), ['lost', ''])
+}
+
+// ---- the certificate module's page (lib/certMonitors.ts), with the demo's data (dev/mockCerts.ts) --------------------------
+{
+  const rows: Record<string, unknown>[] = []
+  const mock = createCertsMock(100, new Set(), () => rows)
+  rows.push(...structuredClone(mock.records))
+  const records = (): certs.CertRecord[] => rows.map((data) => ({ id: String(data.name), hash: 'h', data }))
+  const view = mock.view()
+  const settings = view.settings
+  const detail = mock.checks()!
+  const module = { name: 'certs', fields: CERT_MODULE_FIELDS }
+  const properties = ['name', 'kind', 'purpose', 'expires', 'revoked', 'source', ...Object.keys(CERT_SCHEMA_PROPERTIES)]
+  const all = () => certs.certRows({ settings: mock.view().settings, detail: mock.checks(), records: records(), module: 'certs' })
+  const list = all()
+  const row = (id: string) => all().find((r) => r.id === id)!
+  const plan = (id: string, writeNames = false) => certs.applyPlan({ row: row(id), records: records(), module, properties, writeNames })!
+
+  eq('certs demo: 100 monitors', [certs.monitorsOf(settings).length, list.length], [100, 100])
+  const go = readFileSync(new URL('../../modsettings/certsreport.go', import.meta.url), 'utf8')
+  const codes = (prefix: string) => [...go.matchAll(new RegExp(`\\b${prefix}\\w*\\s*=\\s*"([a-z_]+)"`, 'g'))].map((m) => m[1])
+  const missing = (want: string[], got: (string | undefined)[]) => want.filter((c) => !got.includes(c))
+  eq('certs demo: every state', missing(codes('Cert'), detail.checks.map((c) => c.state)), [])
+  eq('certs demo: every note', missing(codes('Note'), detail.checks.flatMap((c) => c.notes ?? [])), [])
+  eq('certs demo: every source error', missing(codes('Err'), detail.checks.flatMap((c) => c.sources.map((s) => s.error))), [])
+
+  const counts = certs.certCounts(list)
+  eq('certs counts add up', [counts.all, counts.problem, counts.manual, counts.ok + counts.problem], [100, view.problems, view.toHandOver, 100])
+  eq('certs filters match their counts', certs.CERT_FILTERS.map((f) => certs.filterCertRows(list, f, '').length), certs.CERT_FILTERS.map((f) => counts[f]))
+  eq('certs problems come first', list.slice(0, counts.problem).every((r) => r.needsAttention), true)
+  eq('certs search: names and paths, every word', [certs.filterCertRows(list, 'all', 'GIT.example').map((r) => r.id), certs.filterCertRows(list, 'all', '/srv/certs/cert-www/').map((r) => r.id), certs.certCounts(list, 'nothing-at-all').all], [['cert-git'], ['cert-www'], 0])
+  eq('certs filter from the address', [certs.parseCertFilter('manual'), certs.parseCertFilter('x'), certs.parseCertFilter(null)], ['manual', 'all', 'all'])
+  eq('certs states', ['cert-shop', 'cert-docs', 'cert-www', 'cert-mail'].map((id) => [row(id).stateKey, row(id).tone]), [['manual_equal', 'muted'], ['manual_differs', 'warn'], ['ok', 'ok'], ['read_failed', 'bad']])
+  eq('certs state words', [certs.stateText({ duplicate: 'taken by {other}' }, 'duplicate', 'a$&'), certs.stateText({}, 'new_state')], ['taken by a$&', 'new_state'])
+  eq('certs missing file', certs.missingFiles(row('cert-mail').check), ['/srv/certs/cert-mail-removed/fullchain.pem'])
+  eq('certs orphans', certs.orphanRecords(records(), settings, 'certs').map((r) => r.id), ['cert-forgotten'])
+  eq('certs files without a monitor', certs.unmonitoredFound(detail, settings).map((f) => f.path.split('/')[3]), ['spare', 'unknown', 'broken'])
+  eq('certs outdated', [certs.resultsOutdated(detail, view.version), certs.resultsOutdated(detail, 'x'), certs.resultsOutdated(null, 'x')], [false, true, false])
+
+  const candidates = certs.handoverCandidates(all(), records(), false).map((r) => r.id)
+  eq('certs handover: matching rows with a file or a connect address', ['cert-shop', 'cert-blog', 'cert-docs', 'cert-cdn', 'cert-wildcard'].map((id) => candidates.includes(id)), [true, true, true, false, false])
+  eq('certs handover: none while outdated', certs.handoverCandidates(all(), records(), true), [])
+  eq('certs look-alike', certs.lookAlikes(row('cert-wildcard').record!, records()).map((r) => r.id), ['cert-wildcard-old'])
+  eq('certs no CDN to confirm with a file or a connect address', [plan('cert-cdn').confirmNoCdn, plan('cert-blog').confirmNoCdn, plan('cert-shop').confirmNoCdn], [true, false, false])
+  eq('certs handover of a matching record changes only the source', plan('cert-shop').changes.map((c) => c.field), ['source'])
+  eq('certs handover writes the certificate', plan('cert-docs').changes.map((c) => c.field), ['expires', 'not_before', 'serial', 'fingerprint', 'source'])
+  eq('certs handover keeps a serial written differently', (() => {
+    const r = row('cert-shop')
+    const data = { ...r.record!.data, serial: String(r.record!.data.serial).replace(/^0/, '').toLowerCase() }
+    return certs.applyPlan({ row: { ...r, record: { ...r.record!, data } }, records: records(), module, properties })!.changes.map((c) => c.field)
+  })(), ['source'])
+  eq('certs accept: which states', ['cert-relay', 'cert-git', 'cert-firewall', 'cert-ldap', 'cert-crm', 'cert-staging', 'cert-vpn', 'cert-www'].map((id) => certs.canAccept(row(id))), [true, true, true, true, true, false, false, false])
+  eq('certs accept: names are written only when asked', [plan('cert-git').namesDiffer, plan('cert-git').canWriteNames, plan('cert-git').data.san, plan('cert-git', true).data.san], [true, true, ['git.example.org'], ['git.example.org', 'registry.example.org']])
+  eq('certs accept: issuer without a CA record', [plan('cert-crm').blocked, plan('cert-wiki').blocked, plan('cert-wiki').data.issuer], ['issuer_missing', undefined, 'example-g2'])
+  eq('certs accept: self-signed follows the certificate', [plan('cert-ldap').data.self_signed, plan('cert-ldap').data.source], [true, 'certs'])
+  eq('certs accept: only fields of the schema', Object.keys(certs.applyPlan({ row: row('cert-relay'), records: records(), module, properties: ['expires', 'source'] })!.data).filter((k) => !(k in row('cert-relay').record!.data)), [])
+  const ca = new URLSearchParams(certs.newCaQuery(row('cert-crm').cert!, properties))
+  eq('certs new CA record', [ca.get('kind'), ca.get('name'), certs.parseDN(ca.get('subject')!).O], ['ca', 'Other CA G2', 'Other Authority'])
+
+  const unknown = certs.unmonitoredFound(detail, settings).find((f) => !f.suggest && f.info)!
+  const query = new URLSearchParams(certs.newRecordQuery(unknown.info!, properties, records()))
+  const schema = { san: { type: 'array' }, self_signed: { type: 'boolean' }, subject: { type: 'string' }, issuer: { type: 'string' } }
+  eq('certs new record is prefilled with every name', prefillData(query, schema), { subject: 'unknown.example.org', san: ['unknown.example.org', 'www.unknown.example.org'], issuer: 'example-r3' })
+  eq('prefill: booleans, lists, unknown and skipped names', prefillData(new URLSearchParams('self_signed=true&san=a&nope=1&_return=/x&subject=b'), { ...schema, _return: {} }, '_return'), { self_signed: true, san: ['a'], subject: 'b' })
+  eq('prefill: a boolean that is neither', prefillData(new URLSearchParams('self_signed=yes&toString=1'), schema), {})
+
+  // accepting never records what the module would not trust, or guess between two certificates
+  eq('certs accept: an untrusted certificate is refused', [row('cert-portal').untrusted, row('cert-portal').nameUncovered, plan('cert-portal').blocked, plan('cert-git').blocked], [true, true, 'untrusted', undefined])
+  eq('certs accept: different certificates are refused', [row('cert-share').mixed, plan('cert-share').blocked, row('cert-git').mixed], [true, 'mixed', false])
+
+  const draft2 = (more: Partial<certs.MonitorDraft>): certs.MonitorDraft => ({ record: 'cert-spare', files: [], online: [], ...more })
+  // names the report cut short are not compared here
+  const cut = (id: string) => {
+    const r = row(id)
+    const all = Array.from({ length: 25 }, (_, i) => `n${String(i).padStart(2, '0')}.example.org`)
+    const record = { ...r.record!, data: { ...r.record!.data, san: all } }
+    return certs.applyPlan({ row: { ...r, record, cert: { ...r.cert!, names: all.slice(0, 20), more_names: 5 } }, records: records(), module, properties, writeNames: true })!
+  }
+  eq('certs cut names: the module matched them', [cut('cert-shop').namesDiffer, (cut('cert-shop').data.san as string[]).length], [false, 25])
+  eq('certs cut names: the module found a difference', [cut('cert-git').namesDiffer, cut('cert-git').canWriteNames, (cut('cert-git').data.san as string[]).length], [true, false, 25])
+
+  eq('certs handover: the CDN question is not answered for several', certs.handoverCandidates(all().map((r) => (r.id === 'cert-shop' ? { ...r, monitor: { record: r.id, online: [{ host: 'a.example.org', connect: '192.0.2.1' }, { host: 'b.example.org' }] } } : r)), records(), false).some((r) => r.id === 'cert-shop'), false)
+  eq('certs failed sources', certs.failedSources(row('cert-mail').check).map((s) => s.error), ['file_missing'])
+
+  // accepted or handed over after the check: the row waits for the next one
+  const before = rows.map((r) => ({ ...r }))
+  for (const id of ['cert-relay', 'cert-ldap', 'cert-wiki']) Object.assign(rows.find((r) => r.name === id)!, plan(id).data)
+  eq('certs accepted: waiting, without the button', ['cert-relay', 'cert-ldap', 'cert-wiki'].map((id) => [row(id).waiting, certs.canAccept(row(id)), row(id).needsAttention]), [[true, false, false], [true, false, false], [true, false, false]])
+  Object.assign(rows.find((r) => r.name === 'cert-git')!, plan('cert-git').data)
+  eq('certs accepted without the names: they can still be written', [row('cert-git').waiting, certs.canAccept(row('cert-git'))], [false, true])
+  Object.assign(rows.find((r) => r.name === 'cert-shop')!, plan('cert-shop').data)
+  eq('certs handed over: the row waits', [row('cert-shop').waiting, row('cert-shop').tone], [true, 'muted'])
+  rows.splice(0, rows.length, ...before)
+
+  // the editor's guards
+  eq('certs editor: the wrong input of an address', certs.draftErrors(draft2({ online: [{ ...certs.emptyOnline('x.example.org'), connect: 'a b' }, { ...certs.emptyOnline('y.example.org'), port: 'p' }] }), [], undefined).map((e) => e.part), ['connect', 'port'])
+  const monitors = certs.monitorsOf(settings)
+  const errors = (d: certs.MonitorDraft, editing?: string) => certs.draftErrors(d, monitors, editing).map((e) => e.code)
+  const draft = (more: Partial<certs.MonitorDraft>): certs.MonitorDraft => ({ record: 'cert-spare', files: [], online: [], ...more })
+  eq('certs editor: a source is needed', [errors(draft({})), errors(draft({ record: '' }))], [['needSource'], ['noRecord', 'needSource']])
+  eq('certs editor: taken record, file and address', errors(draft({ record: 'cert-www', files: ['/srv/certs/cert-www/fullchain.pem'], online: [certs.emptyOnline('WWW.example.org.', '127.0.0.1')] })), ['recordTaken', 'fileTaken', 'addressTaken'])
+  eq('certs editor: the edited monitor keeps its own', errors(certs.draftOf(monitors.find((m) => m.record === 'cert-www')), 'cert-www'), [])
+  eq('certs editor: bad values', errors(draft({ files: ['relative.pem', '/a/../b.pem', '/dir/'], online: [certs.emptyOnline('https://x.example.org'), certs.emptyOnline('10.0.0.300'), { ...certs.emptyOnline('x.example.org'), port: '70000' }] })), ['path', 'path', 'path', 'host', 'host', 'port'])
+  eq('certs editor: port 443 is not stored', certs.monitorOf(draft({ record: ' r ', online: [{ host: ' h.example.org ', port: '443', serverName: '', connect: '' }, certs.emptyOnline()] })), { record: 'r', online: [{ host: 'h.example.org' }] })
+  eq('certs editor: records offered', certs.recordChoices(records(), monitors).some((r) => ['cert-www', 'cert-retired'].includes(r.id)), false)
+  eq('certs editor: the edited record is offered', certs.recordChoices(records(), monitors, 'cert-www').some((r) => r.id === 'cert-www'), true)
+  eq('certs editor: check on this server once', certs.alsoHere(certs.alsoHere(draft({}), 'a.example.org'), 'A.example.org').online.length, 1)
+  eq('certs patterns', ['/srv/certs/a/fullchain.pem', '/srv/certs/a/b/fullchain.pem', '/srv/certs/a/key.pem'].map((p) => certs.fileAllowed(p, ['/srv/certs/*/fullchain.pem'])), [true, false, false])
+  eq('certs remove a file', certs.monitorsOf(certs.removeFile(settings, 'cert-mail', '/srv/certs/cert-mail-removed/fullchain.pem')).find((m) => m.record === 'cert-mail')!.files, ['/srv/certs/cert-mail/fullchain.pem'])
+  eq('certs the only source stays', certs.removeFile({ certificates: [{ record: 'r', files: ['/a.pem'] }] }, 'r', '/a.pem'), { certificates: [{ record: 'r', files: ['/a.pem'] }] })
+  eq('certs add, replace and remove', [certs.upsertMonitor(settings, { record: 'n', files: ['/n.pem'] }), certs.removeMonitor(settings, 'cert-www')].map((s) => certs.monitorsOf(s).length), [101, 99])
+
+  // a handover saved, then checked: the record is no longer waiting and becomes up to date
+  const handed = plan('cert-docs')
+  Object.assign(rows.find((r) => r.name === 'cert-docs')!, handed.data)
+  eq('certs handed over: not waiting before the next check', row('cert-docs').toHandOver, false)
+  mock.runNow()
+  eq('certs handed over: up to date after it', [row('cert-docs').stateKey, row('cert-docs').needsAttention], ['ok', false])
+
+  // the home page
+  const mods = (list: { name: string; status: 'ok'; problems?: number; toHandOver?: number; stale?: boolean }[]) =>
+    attention({ check: { state: 'ok', data: { ok: true, errors: [] } }, modules: { state: 'ok', data: list } }).items.map((i) => [i.level, i.kind, i.count, i.href])
+  eq('attention: certificate modules', mods([{ name: 'certs', status: 'ok', problems: 3, toHandOver: 2, stale: true }]), [['bad', 'certChecks', 3, '/modules/certs?filter=problem'], ['bad', 'modulesStale', 1, '/modules/certs'], ['warn', 'certHandover', 2, '/modules/certs?filter=manual']])
+  eq('attention: two modules link to the list', mods([{ name: 'a', status: 'ok', problems: 1 }, { name: 'b', status: 'ok', problems: 2 }]), [['bad', 'certChecks', 3, '/modules']])
 }
 
 if (failed) process.exit(1)

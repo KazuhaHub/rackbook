@@ -61,6 +61,10 @@ const wanted: [string, string, string, string][] = [
   // the roles editor's notes (the local-account ones, local_no_account and local_inactive, among them) and the codes of My account and Users
   ['internal/rolesedit/rolesedit.go', 'Note', 'auth.rolesEditor.notes', 'role editor note'],
   ['internal/accountview/codes.go', 'Code', 'accounts.errors', 'My account and Users refusal'],
+  // what a certs module reports
+  ['modsettings/certsreport.go', 'Cert', 'modules.certs.states', 'certificate state'],
+  ['modsettings/certsreport.go', 'Note', 'modules.certs.notes', 'certificate note'],
+  ['modsettings/certsreport.go', 'Err', 'modules.certs.sourceErrors', 'certificate source error'],
 ]
 for (const [name, msgs] of [['zh-CN', zhCN], ['zh-TW', zhTW], ['en-US', enUS]] as const) {
   for (const [file, prefix, at, what] of wanted) {
@@ -68,6 +72,7 @@ for (const [name, msgs] of [['zh-CN', zhCN], ['zh-TW', zhTW], ['en-US', enUS]] a
     for (const code of goConsts(file, prefix)) {
       if (code === 'captcha_secret' || code === 'oidc_client_secret') continue // names of secrets, not codes
       if (code === 'also_in') continue // worded by the function alsoIn, which takes the other list
+      if (code === 'manual') continue // two states of its own, manual_equal and manual_differs
       if (!table || !(code in table)) problems.push(`${name}: ${at} has no words for the ${what} code ${code} (${file})`)
     }
   }
