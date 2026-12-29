@@ -113,10 +113,10 @@ jobs:
         env:
           EXE: ${{ matrix.exe }}
         run: |
-          for cmd in rackbook rackbook-entra rackbook-notify; do
+          for cmd in rackbook rackbook-entra rackbook-notify rackbook-certs; do
             out=$("./x/$cmd$EXE" --version | head -n 1 | tr -d '\r')
             echo "$out"
-            # rackbook and rackbook-entra print "<name> <version>", rackbook-notify only the version.
+            # rackbook-notify prints only the version, the others "<name> <version>".
             test "${out##* }" = "$VERSION"
           done
       # The hub and the agent are Linux programs: a machine downloads the bare

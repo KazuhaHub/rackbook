@@ -13,12 +13,13 @@ Since v0.5.0 an administrator also sees and manages the modules in the
 console (page **模块**): when each one last ran, whether it failed, pause and
 "run now", and the settings that are safe to change from a browser (section 7).
 
-This release ships two modules in the same release archives and image:
+This release ships three modules in the same release archives and image:
 
 | module | does |
 |---|---|
 | `rackbook-entra` | reads application secrets and certificates from Microsoft Entra ID into a collection |
 | `rackbook-notify` | sends reminders at 30, 14 and 7 days and on the day of expiry, by e-mail and/or webhook, for every collection |
+| `rackbook-certs` | reads certificates from files and TLS addresses and keeps the dates, serial number, fingerprint and issuer of their records up to date (section 8) |
 
 ## 1. Expiry in the core
 
@@ -353,7 +354,8 @@ webhook:                            # optional
 
 ## 5. Running with systemd
 
-Both modules work as a oneshot service plus a timer. `LoadCredential` puts
+The modules work as a oneshot service plus a timer (the units of
+`rackbook-certs` are in 8.6). `LoadCredential` puts
 the secrets in `$CREDENTIALS_DIRECTORY` (readable only by the service), and
 `StateDirectory` gives `rackbook-notify` its state directory.
 
@@ -414,7 +416,7 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-In Docker, the image contains both modules:
+In Docker, the image contains the modules:
 `docker run --entrypoint rackbook-entra -v …:/run/credentials -e CREDENTIALS_DIRECTORY=/run/credentials ghcr.io/kazuhahub/rackbook:0.5 --config /etc/rackbook/entra.yml --once`
 (run it every hour from cron or your scheduler).
 
@@ -472,7 +474,7 @@ modules:
 - You can also edit `settings:` in the file by hand. The same checks run when
   the server loads it; an unknown key is a config error that names the key.
 - The settings are defined once, in the Go package `modsettings`, which the
-  server and both module programs share.
+  server and the module programs share.
 
 What the console edits, and what it does not:
 
@@ -481,6 +483,7 @@ What the console edits, and what it does not:
 | both | `paused` | install and uninstall, the systemd timer |
 | `rackbook-notify` | `send_at` (daily times) and `timezone`, `thresholds`, `recipients`, `language`, `collections` | SMTP host, port, user, password and `from`; the webhook URL; `helo`; the state file |
 | `rackbook-entra` | `sync_at` and `timezone`, `service_principals`, `exclude_app_ids`, `name_prefix`, `purpose`, `defaults` | tenant id, client id and the certificate; `type_labels` and the per-type fields |
+| `rackbook-certs` | `sync_at` and `timezone`, `certificates` (which records to check, and where) | the allow list of files and the private ranges that may be checked (8.2) |
 | the token | | its scope, collection, `fields` and `direct_push` (the `modules:` entry and the 令牌 page) |
 
 An empty `name_prefix` box means "use the default" (`entra-`), except that a
@@ -506,7 +509,7 @@ The timer starts the module every hour (section 5). Each time it:
 4. after a run it reports the result (`POST /api/modules/<name>/runs`).
 
 Defaults when a setting is empty: `send_at` 08:00, `sync_at` 03:00, time zone
-UTC. The rule is one small function (`modsettings.Decide`) with its own tests.
+UTC. `rackbook-certs` adds rules of its own (8.3). The rule is one small function (`modsettings.Decide`) with its own tests.
 
 A module that checks and finds nothing due says nothing and exits. A paused
 module's repeated `skipped` runs are merged into one entry, so they do not
@@ -645,3 +648,238 @@ See [api.md](api.md#modules-panel). Admin calls need a signed-in administrator;
 a token reaches only its own module's `settings` and `runs` (and `status` for a
 notify module). Any other caller gets `403` for a module name that is not its
 own, whether or not the module exists.
+
+## 8. `rackbook-certs`
+
+Reads the certificates you name, from files on its own host and from TLS
+addresses, and keeps their records up to date. One instance runs on one host
+(usually Rackbook's): it reads that host's files and checks everything else over
+the network. A file on another host cannot be named.
+
+It is not an uptime monitor: it sends no HTTP requests and measures no
+availability. It never creates or deletes a record, and it never reads a private
+key into the program that talks to the network.
+
+### 8.1 Server side (`rackbook.yml`)
+
+```yaml
+modules:
+  certs:
+    type: certs
+    token: certs-sync          # scope write, collections [credentials], actions [update]
+    collection: credentials
+    fields: [expires, not_before, serial, fingerprint, issuer]
+    direct_push: true
+    settings:
+      sync_at: ["03:00"]
+      timezone: Asia/Shanghai
+      certificates:
+        - {record: tls-www, files: [/srv/certs/www/fullchain.pem], online: [{host: www.example.org, connect: 127.0.0.1}]}
+```
+
+- `fields` must contain `expires`. The module compares and writes only the
+  fields listed there.
+- Each entry of `certificates` names one record and at least one source. An
+  `online` address has `host`, and optionally `port` (443), `server_name` (the
+  name asked for in the handshake, `host` when empty) and `connect` (where to
+  connect, `host` when empty; use it to reach the server itself behind a CDN).
+- Limits: 200 records; 50 files and 50 addresses for one record; 500 files and
+  500 addresses in all.
+- A record that does not exist is reported by the module, not refused by the
+  server, so renaming a record cannot make `rackbook.yml` invalid.
+- The token needs no right to create records, and it cannot take over a record:
+  see 8.5.
+
+### 8.2 Local config (`/etc/rackbook/certs.yml`)
+
+It holds no secret. The collector obeys it as root, so only root may write it.
+
+```yaml
+rackbook:
+  url: https://rackbook.example.org
+  token_file: rackbook-token        # in $CREDENTIALS_DIRECTORY (or an absolute path)
+  collection: credentials
+  source: certs                     # the module's name under modules:
+files:
+  allow: ["/srv/certs/*/fullchain.pem"]
+online:
+  private: ["127.0.0.0/8", "::1/128"]   # the default
+```
+
+- `files.allow`: the only files the collector reads. A pattern is an absolute
+  path ending in `.pem`, `.crt`, `.cer` or `.cert`; `*`, `?` and `[…]` match
+  within one directory level; the file name part must not contain `key`.
+- `online.private`: the loopback, private and `100.64.0.0/10` ranges that may be
+  checked. Absent means loopback only; `[]` means none. Public addresses are
+  always allowed. Unspecified, multicast, broadcast and link-local addresses and
+  the cloud metadata addresses are never allowed.
+
+### 8.3 When it runs
+
+```
+rackbook-certs --config /etc/rackbook/certs.yml [--once] [--dry-run] [--force]
+rackbook-certs due --config /etc/rackbook/certs.yml
+rackbook-certs collect --config /etc/rackbook/certs.yml
+```
+
+A check is due when the general rule says so (7.2: a daily time passed, or "run
+now"), with one addition: after a run has started, the next one waits 55 minutes
+unless a new "run now" request arrives. That covers failed runs and lost
+reports, so the timer may fire every minute. The last attempt is noted in
+`$STATE_DIRECTORY/attempt.json` (the current directory when that is unset).
+
+There is no local fallback. When the settings cannot be read (network, `403`,
+`404`, another type), nothing is checked. A paused module reports nothing.
+
+| command | exit status |
+|---|---|
+| the program | `0` done (or nothing due), `1` the run failed or the settings cannot be read, `2` bad config or flags |
+| `due` | `0` due, `1` not due, `255` cannot tell (settings, config or flags): as `ExecCondition` expects, so that a broken setup shows as a failed unit and not as a skipped one |
+
+`--dry-run` checks now, prints the outcomes, and writes and reports nothing.
+`--force` checks now even if nothing is due or the module is paused. Without
+`--once` the program asks every minute. Files are only as fresh as the last
+`collect`, and output more than an hour old is not used (the run fails): with
+file sources, run `collect` before each check, as the timer of 8.6 with `--once`
+does.
+
+A run stops checking after 8 minutes (what is left is `not_finished`) and stops
+writing after 12, and it always reports. A run that is stopped (`SIGTERM`) is
+reported as failed without results: the last ones stay, a waiting "run now"
+keeps waiting, and it is tried again after the 55 minutes. When the attempt cannot be noted, nothing
+is checked, and the failure is reported once (and once for each "run now"), not
+every minute.
+
+A report is at most 1 MiB. Long texts of a certificate are shortened, and a
+report that would still be too large leaves out the files found, then the
+certificate details, then the sources, but never the checks.
+
+A certificate problem does not fail a run: the run is `ok` and counts it under
+`problems`. A run is `failed` when the record list cannot be loaded; when there
+are online addresses but no system root certificates; when there are files to
+read but the collector left no output (the addresses are still checked); or when
+a write failed for another reason than Rackbook refusing it.
+
+### 8.4 Reading certificates
+
+**Files.** `rackbook-certs collect` runs as root before the check. It reads at
+most 500 files that match `files.allow`, each a regular file of at most 256 KiB,
+reached without any symlink in its path (list the real path). The certificates
+of one file may take 64 KiB and those of all files 16 MiB; what is over is
+`too_large`. A file with any
+PEM block other than a certificate, such as a private key, is refused as a whole.
+It writes the certificates (at most 5 a file, the first is the server's own) to
+`$RUNTIME_DIRECTORY/files.json`, owned by the unit's own user, mode 0600. It
+runs on Linux only; on other systems only addresses can be checked.
+
+**Addresses.** The name is resolved once, every address of it (at most 8) is
+checked against 8.2, and the checked address is the one dialled. An IPv6
+address that carries an IPv4 one (NAT64 `64:ff9b::/96`, 6to4,
+IPv4-compatible) is judged as that one, and `64:ff9b:1::/48` is refused. Each address is
+tried twice, 10 seconds each, 16 at a time. The handshake accepts any
+certificate, so an expired one can be read, but the server has to prove that it
+holds the key; nothing is sent after the handshake. An IPv6 address without a
+route is skipped when another address of the name answered.
+
+An online certificate that is not self-signed must verify against the system
+roots, or against a CA certificate the server sends whose fingerprint equals
+that of the record's `issuer` record. For an expired certificate only the
+validity period is ignored.
+
+### 8.5 Rules and handover
+
+A record is handed over to the module by an administrator's ordinary save that
+sets `source: certs`. Until then the module only reports on it. To take it back,
+set `source` to `manual`.
+
+For each monitored record the first rule that applies wins, and nothing is
+written unless a rule says so.
+
+| state | meaning |
+|---|---|
+| `record_missing`, `revoked`, `other_source` | no such record; it is revoked (not a problem); another module maintains it |
+| `read_failed` | a file or an address could not be read |
+| `no_names`, `names_differ` | the record lists no names; or not exactly the names of every certificate read |
+| `self_signed_differs` | `self_signed` in the record does not match |
+| `issuer_differs` | the organisation is not the one in the subject of the record's CA record |
+| `untrusted` | an online chain does not verify |
+| `new_self_signed` | only addresses were given, and the self-signed certificate is not the one the record has |
+| `other_certificate` | an address shows a certificate that is in no file and does not end before them (a CDN?) |
+| `not_served` | the files were renewed, but an older certificate is still served |
+| `not_yet_valid` | the certificate is not valid yet |
+| `duplicate` | another record that is not revoked has this fingerprint |
+| `manual` | the record is kept by hand; a problem when it differs from the certificate |
+| `ok`, `updated` | nothing to change; written |
+| `write_refused` | the update failed (after one reload on a conflict) |
+
+- **Names.** A record with `san` must list exactly the certificate's DNS names
+  and IP addresses (the common name for a certificate without any). Without
+  `san`, the one name is the `CN` of `subject`, or `subject` itself when it is a
+  host name with a dot or an IP address; a certificate with several names then
+  needs `san`.
+- **Which certificate.** Files only: the one that ends first. Addresses only: the
+  one that ends first. Both, and everything served is in the files: the served
+  one that ends first, so that a leftover directory raises no alarm. Both, and a
+  served one is in no file and ends before every file: `not_served`; it is
+  written only if the record shows a later date (and, when self-signed, already
+  has its fingerprint).
+- **Fields.** `expires` and `not_before` are UTC dates `YYYY-MM-DD`; `serial` is
+  upper-case hex, compared as a number; `fingerprint` is `sha256:XX:…`.
+  `issuer` is the name of the one record of kind `ca` whose `subject` has the
+  same `C`, `O` and `CN`; with none or several it is left alone
+  (`issuer_record_missing`). CA records and self-signed certificates get no
+  issuer. A record of a self-signed root CA needs `self_signed: true`.
+
+Remaining limits:
+
+- An address checked without a file, whose site later moves behind a CDN with
+  the same CA and names, shows the CDN's date. Set `connect` to the server.
+- A file alone does not prove that the server uses it.
+- Whoever steals the module's token can write wrong values into handed-over
+  records. Each write is a commit marked with the module's name.
+
+A problem that is still there at a later daily check is mailed once by
+`rackbook-notify` (7.6).
+
+### 8.6 systemd units
+
+```ini
+# /etc/systemd/system/rackbook-certs.service
+[Unit]
+Description=Rackbook: check certificates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/bin/rackbook-certs due --config /etc/rackbook/certs.yml
+ExecStartPre=-+/usr/local/bin/rackbook-certs collect --config /etc/rackbook/certs.yml
+ExecStart=/usr/local/bin/rackbook-certs --config /etc/rackbook/certs.yml --once
+LoadCredential=rackbook-token:/etc/rackbook/credentials/certs-rackbook-token
+StateDirectory=rackbook-certs
+RuntimeDirectory=rackbook-certs
+RuntimeDirectoryMode=0700
+TimeoutStartSec=15min
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+# /etc/systemd/system/rackbook-certs.timer
+[Timer]
+OnCalendar=minutely
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+- `ExecCondition` ends the unit unless a check is due, so root reads files only
+  for real runs, and "Check now" takes about a minute. An hourly timer also
+  works.
+- `+` runs the collector as root, outside the unit's sandbox. `-` lets the check
+  go on when it fails: the run then reports that there is no output.
+- Do not set `RuntimeDirectoryPreserve=`: with `DynamicUser` the directory would
+  become a symlink, which the collector refuses.
+- The unit fails until `rackbook.yml` has the module's entry, on purpose.

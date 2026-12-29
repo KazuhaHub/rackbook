@@ -7,6 +7,7 @@ web/node_modules
 /rackbook
 /rackbook-entra
 /rackbook-notify
+/rackbook-certs
 /infra-hub
 /infra-agent
 /dist-fleet/
@@ -14,6 +15,7 @@ web/node_modules
 /cmd/*/rackbook
 /cmd/*/rackbook-entra
 /cmd/*/rackbook-notify
+/cmd/*/rackbook-certs
 /dist/
 *.test
 coverage.out

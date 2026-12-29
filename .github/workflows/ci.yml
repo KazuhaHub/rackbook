@@ -131,6 +131,12 @@ jobs:
         env:
           RACKBOOK_REQUIRE_SOPS: "1"
         run: make test-shard SHARD=${{ matrix.shard }} TESTFLAGS=-count=1
+      # The collector of rackbook-certs runs as root and hands its output to the unit's own user; only root can test that.
+      - name: certificate collector as root
+        if: ${{ matrix.shard == 3 }}
+        run: |
+          go test -c -o "$RUNNER_TEMP/certs.test" ./cmd/rackbook-certs
+          sudo RACKBOOK_REQUIRE_ROOT=1 "$RUNNER_TEMP/certs.test" -test.run '^TestCollectOutputBelongsToTheDirectoryOwner$' -test.v
       # The strict statistical tests of the timing of the names that cannot sign in (three phases each) cannot run under the race detector (the
       # -race run has light versions), so they have a step of their own, in the job that holds internal/localauth. It fails the job; it is never skipped.
       - name: timing of dead-end names (strict, no race detector)
@@ -312,7 +318,7 @@ jobs:
           for os in linux darwin windows; do
             for arch in amd64 arm64; do
               echo "== $os/$arch"
-              for cmd in rackbook rackbook-entra rackbook-notify; do
+              for cmd in rackbook rackbook-entra rackbook-notify rackbook-certs; do
                 GOOS=$os GOARCH=$arch go build -trimpath -o /dev/null "./cmd/$cmd"
               done
               # The hub and the agent are Linux programs.
