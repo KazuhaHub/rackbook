@@ -804,7 +804,7 @@ What the pages show:
   never opened).
 - **Certificates** and **IP lists**: the hub's certificate names (owner, expiry, failing, last error) and
   lists (version, entry count, warnings).
-- **Commits**: the last 50 commits of the followed branch (with *Revert* when editing is on).
+- **Commits**: the last 50 commits of the followed branch. A commit's row opens to its files (and *Revert* when editing is on).
 
 **Deprecated flags.** In this release `--infra-repo`, `--infra-branch`, `--infra-ssh-key`, `--infra-admins`,
 `--infra-auditors`, `--infra-oidc-issuer`, `--infra-oidc-client-id`, `--infra-oidc-identity-claim`,
@@ -1096,7 +1096,7 @@ so Rackbook checks the change itself first (below). No CI gate is assumed.
   for it too when the line of a waiting key is pasted into *Add a key* by hand. The server does
   not check that paste: it guards against a person confirming a key they have not looked at, not against a program that controls
   the signed-in browser. The review before the save lists the new keys with their fingerprints and says who gets root where.
-- **History**: each commit that only touched files these editors own gets a *Revert* button, which
+- **History**: each commit that only touched files these editors own gets a *Revert* button in its opened row, which
   commits those files back to how they were before it. It is refused (`409`) when a later commit
   touched any of the same files, for merge and first commits, and for commits that touched anything else.
 
@@ -1160,7 +1160,7 @@ decrypted and offers nothing but the key names.
 - **Reveal** is a separate request for one key, answered with `Cache-Control: no-store`. It needs a recent
   sign-in like every write, is limited per person to 10 a minute, 30 an hour and 100 a day (counted in `--state-dir`, so a restart does
   not reset them; a refusal is audited and logged as a warning with the identity), is refused on a `--read-only` server, and is recorded in the audit log (who,
-  which key, when; never the value). The value is returned exactly as stored, trailing newline included. The page shows it for 30 seconds and keeps it out of any cache.
+  which key, when; never the value). The value is returned exactly as stored, trailing newline included. The page shows it in the key's opened row for 30 seconds and keeps it out of any cache.
 - **Set / replace** and **delete** are one commit each, through the same write path as the other
   editors (conflict rules, author, trailers). The value is sent in the request body and reaches `sops
   set --value-stdin` on its standard input, never as an argument; the commit subject names the key,
@@ -1799,7 +1799,7 @@ an administrator can do is what `rackbook accounts` does, by the same code, with
 - **Reset** (password, second factor, or a *full reset*, which says that whoever opens the link takes the account over), **Disable**, **Enable**, **Remove**
   (a tombstone stays, so the name is never used again), **End sessions**, **Unlock** (clears the locks and counters and lifts *restricted* and *passkey only*).
   Disable, remove and reset end the sessions and revoke the account's API tokens and OAuth grants.
-- **Revocations** are first recorded as pending in the same change and then carried out: a revocation that cannot be made yet (tokens.yml unreadable) stays listed on the row
+- **Revocations** are first recorded as pending in the same change and then carried out: a revocation that cannot be made yet (tokens.yml unreadable) stays listed in the account's opened row
   with *Retry now*, is retried every minute and at start, and keeps the account from being enabled until it is done.
 - **What it refuses.** Disabling, removing or resetting **yourself**, and disabling, removing or resetting the **last active local administrator** while local accounts are the
   only way in as an administrator (`sso_only` in force, or no single sign-on), are refused (`not_yourself`, `last_local_admin`); the command line is the way out of a lockout

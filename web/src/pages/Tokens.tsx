@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router'
-import { Copy, KeyRound, Plus, Puzzle, ShieldAlert, Trash2 } from 'lucide-react'
+import { Copy, KeyRound, Plus, ShieldAlert, Trash2 } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -20,12 +20,14 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ActionError } from '@/components/ActionError'
 import { EmptyState, PageHeader } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { t } from '@/i18n'
-import { formatDateTime } from '@/i18n/format'
+import { formatDate, formatDateTime } from '@/i18n/format'
 import { apiFetch, errorMessage } from '@/lib/api'
 import type { ApiToken, CreatedToken } from '@/lib/types'
 import { useMeta } from '@/providers/meta'
 import { collectionTitle, collectionTitleOf } from '@/lib/labels'
+import { cn } from '@/lib/utils'
 
 type List = { tokens: ApiToken[]; mcpUrl: string }
 
@@ -35,6 +37,11 @@ function when(s?: string) {
   if (!s) return '—'
   const d = new Date(s)
   return Number.isNaN(d.getTime()) ? s : formatDateTime(d)
+}
+
+function day(s: string) {
+  const d = new Date(s)
+  return Number.isNaN(d.getTime()) ? s : formatDate(d)
 }
 
 function CopyBox({ label, value }: { label: string; value: string }) {
@@ -216,6 +223,7 @@ export default function Tokens() {
   const [created, setCreated] = useState<CreatedToken | null>(null)
   const [revoking, setRevoking] = useState<ApiToken | null>(null)
   const [error, setError] = useState('')
+  const rows = useOpenRows()
   const revoke = useMutation({
     mutationFn: (n: string) => apiFetch('/admin/tokens/' + encodeURIComponent(n), { method: 'DELETE' }),
     onSuccess: (_, n) => {
@@ -245,72 +253,102 @@ export default function Tokens() {
       ) : tokens.length === 0 ? (
         <EmptyState icon={<KeyRound className="size-8" />} title={t.tokens.empty} body={t.tokens.emptyBody} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                {[t.tokens.name, t.tokens.scope, t.tokens.limits, t.tokens.createdBy, t.tokens.expiresAt, t.tokens.lastUsed, ''].map((h, i) => (
-                  <th key={i} className="h-10 px-4 font-semibold tracking-wide whitespace-nowrap" title={i === 5 ? t.tokens.lastUsedHint : undefined}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {tokens.map((k) => (
-                <tr key={k.name} className="border-b align-top last:border-0 even:bg-muted/25">
-                  <td className="px-4 py-2.5">
-                    <div className="font-medium">{k.name}</div>
-                    <div className="font-mono text-xs text-muted-foreground">{k.prefix}…</div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      <Badge variant={k.status === 'active' ? 'secondary' : 'outline'}>{t.tokens.status[k.status]}</Badge>
-                      {k.module && (
-                        <Badge variant="outline" title={t.tokens.moduleHint(k.module)} render={<Link to={`/modules/${encodeURIComponent(k.module)}`} />}>
-                          <Puzzle /> {t.tokens.module}{t.common.colon}{k.module}
-                        </Badge>
-                      )}
+        <DataTable label={t.tokens.title}>
+          <Thead>
+            <Th>{t.tokens.name}</Th>
+            <Th className="w-24">{t.tokens.statusLabel}</Th>
+            <Th from="2xl" className="w-32">
+              {t.tokens.scope}
+            </Th>
+            <Th from="2xl" className="w-32">
+              {t.tokens.expiresAt}
+            </Th>
+            <Th from="4xl" className="w-32">
+              <span title={t.tokens.lastUsedHint}>{t.tokens.lastUsed}</span>
+            </Th>
+            <DetailsTh />
+          </Thead>
+          <tbody>
+            {tokens.map((k, i) => {
+              const open = rows.isOpen(k.name)
+              const panel = `token-${i}`
+              const warnings = k.warnings.map((w) => t.tokens.warnings[w] ?? w)
+              const warned = `${t.tokens.warningsLabel}${t.common.colon}${warnings.join(t.common.listSep)}`
+              const status = <Badge variant={k.status === 'active' ? 'secondary' : 'outline'}>{t.tokens.status[k.status]}</Badge>
+              const never = t.tokens.expiresOptions[0].label
+              const limits =
+                k.scope === 'write' ? (
+                  <>
+                    <div>{k.collections?.length ? k.collections.map((c) => collectionTitleOf(byName.get(c), c)).join(t.common.listSep) : t.tokens.allCollections}</div>
+                    <div className="text-muted-foreground">
+                      {(k.actions?.length ? k.actions : ['create', 'update', 'delete']).map((a) => t.tokens.actionNames[a] ?? a).join(' / ')}
+                      {' · '}
+                      {k.writeMode === 'push' ? t.tokens.writeModesShort.push : t.tokens.writeModesShort.pr}
                     </div>
-                    {k.warnings.map((w) => (
-                      <p key={w} className="mt-1 flex max-w-xs items-start gap-1 text-xs text-amber-700 dark:text-amber-400">
-                        <ShieldAlert className="mt-0.5 size-3.5 shrink-0" /> {t.tokens.warnings[w] ?? w}
+                  </>
+                ) : undefined
+              return (
+                <Fragment key={k.name}>
+                  <tr className={cn(ROW, 'cursor-pointer hover:bg-muted/50')} {...rowToggle(() => rows.toggle(k.name))}>
+                    <Td plain>
+                      <span className="min-w-0 truncate font-medium" title={k.name}>
+                        {k.name}
+                      </span>
+                      {warnings.length > 0 && (
+                        <span className="shrink-0" title={warned}>
+                          <ShieldAlert aria-hidden className="size-4 text-amber-600 dark:text-amber-400" />
+                          <span className="sr-only">{warned}</span>
+                        </span>
+                      )}
+                    </Td>
+                    <Td title={t.tokens.status[k.status]}>{status}</Td>
+                    <Td from="2xl">{t.tokens.scopes[k.scope]}</Td>
+                    <Td from="2xl" title={k.expires ? when(k.expires) : never}>
+                      {k.expires ? day(k.expires) : never}
+                    </Td>
+                    <Td from="4xl" title={`${k.lastUsed ? when(k.lastUsed) : t.tokens.never} · ${t.tokens.lastUsedHint}`}>
+                      {k.lastUsed ? day(k.lastUsed) : t.tokens.never}
+                    </Td>
+                    <DetailsTd open={open} panel={panel} name={k.name} onToggle={() => rows.toggle(k.name)} />
+                  </tr>
+                  <PanelRow id={panel} open={open} colSpan={6}>
+                    {warnings.map((w) => (
+                      <p key={w} className="flex items-start gap-1.5 break-words text-amber-700 dark:text-amber-400">
+                        <ShieldAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" /> <span className="min-w-0">{w}</span>
                       </p>
                     ))}
-                  </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">{t.tokens.scopes[k.scope]}</td>
-                  <td className="px-4 py-2.5 text-xs">
-                    {k.scope === 'write' ? (
-                      <>
-                        <div>{k.collections?.length ? k.collections.map((c) => collectionTitleOf(byName.get(c), c)).join(t.common.listSep) : t.tokens.allCollections}</div>
-                        <div className="text-muted-foreground">
-                          {(k.actions?.length ? k.actions : ['create', 'update', 'delete']).map((a) => t.tokens.actionNames[a] ?? a).join(' / ')}
-                          {' · '}
-                          {k.writeMode === 'push' ? t.tokens.writeModesShort.push : t.tokens.writeModesShort.pr}
-                        </div>
-                      </>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <div className="max-w-48 truncate" title={k.createdBy}>
-                      {k.createdBy}
-                    </div>
-                    <div className="text-xs text-muted-foreground">{when(k.created)}</div>
-                  </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">{k.expires ? when(k.expires) : t.tokens.expiresOptions[0].label}</td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">{k.lastUsed ? when(k.lastUsed) : t.tokens.never}</td>
-                  <td className="px-4 py-2.5 text-right">
+                    <Facts
+                      items={[
+                        [t.tokens.name, <span className="break-all">{k.name}</span>],
+                        [t.tokens.statusLabel, status],
+                        [t.tokens.prefix, <span className="font-mono">{k.prefix}…</span>],
+                        [
+                          t.tokens.module,
+                          k.module && (
+                            <Link to={`/modules/${encodeURIComponent(k.module)}`} className="underline underline-offset-2" title={t.tokens.moduleHint(k.module)}>
+                              {k.module}
+                            </Link>
+                          ),
+                        ],
+                        [t.tokens.scope, t.tokens.scopes[k.scope]],
+                        [t.tokens.limits, limits],
+                        [t.tokens.createdBy, k.createdBy && <span className="break-all">{k.createdBy}</span>],
+                        [t.tokens.created, when(k.created)],
+                        [t.tokens.expiresAt, k.expires ? when(k.expires) : never],
+                        [t.tokens.lastUsed, k.lastUsed ? when(k.lastUsed) : t.tokens.never],
+                      ]}
+                    />
                     {k.status === 'active' && (
-                      <Button variant="ghost" size="sm" onClick={() => (setError(''), setRevoking(k))}>
+                      <Button variant="outline" size="sm" aria-label={`${t.tokens.revoke}${t.common.colon}${k.name}`} onClick={() => (setError(''), setRevoking(k))}>
                         <Trash2 /> {t.tokens.revoke}
                       </Button>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </PanelRow>
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </DataTable>
       )}
       <CreateDialog
         open={creating}

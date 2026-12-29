@@ -166,6 +166,12 @@
 }
 .rb-page { animation: rb-page-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .rb-row-in { animation: rb-row-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(min(var(--i, 0), 14) * 22ms); }
+/* Table rows only fade: a row that moves leaves its table's box scrolling by those pixels after the animation. */
+@keyframes rb-row-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+tr.rb-row-in { animation-name: rb-row-fade; }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {

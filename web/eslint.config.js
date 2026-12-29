@@ -4,6 +4,18 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
+// Dates and numbers follow the console language through src/i18n/format.ts; a bare
+// toLocaleString() would use the browser's language instead.
+const BARE_LOCALE_STRING = {
+  selector: 'CallExpression[callee.property.name=/^toLocale(Date|Time)?String$/][arguments.length=0]',
+  message: 'Use formatDate, formatDateTime or formatNumber from @/i18n/format.',
+}
+// Every table of the console has rows of one height; see "Tables" in docs/design.md.
+const OWN_TABLE = {
+  selector: 'JSXOpeningElement[name.name="table"]',
+  message: 'Use DataTable from @/components/DataTable: rows of one height (docs/design.md, Tables).',
+}
+
 export default tseslint.config(
   { ignores: ['dist', 'node_modules'] },
   {
@@ -18,18 +30,19 @@ export default tseslint.config(
     },
   },
   {
-    // Dates and numbers follow the console language through src/i18n/format.ts; a bare
-    // toLocaleString() would use the browser's language instead.
     files: ['src/**/*.{ts,tsx}'],
     ignores: ['src/i18n/format.ts'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'CallExpression[callee.property.name=/^toLocale(Date|Time)?String$/][arguments.length=0]',
-          message: 'Use formatDate, formatDateTime or formatNumber from @/i18n/format.',
-        },
-      ],
-    },
+    rules: { 'no-restricted-syntax': ['error', BARE_LOCALE_STRING, OWN_TABLE] },
+  },
+  {
+    // these draw a <table> of their own: the shared one, and tables of another shape
+    files: [
+      'src/components/DataTable.tsx',
+      'src/components/modules/CertList.tsx',
+      'src/components/BackrefTable.tsx',
+      'src/pages/CollectionList.tsx',
+      'src/pages/InfraGroups.tsx',
+    ],
+    rules: { 'no-restricted-syntax': ['error', BARE_LOCALE_STRING] },
   },
 )

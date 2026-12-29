@@ -47,6 +47,10 @@
 // MOCK_HOSTS=<n> adds managed hosts up to n in all, in several groups and states, to see the host lists of /infra when they are long.
 // MOCK_CERTS=<n> adds a certificate module with n monitored certificates (every state among them) to /modules, the home page and
 // the credentials; MOCK_CERTS_SHOW=never,outdated,stale,paused,empty changes what it starts with (dev/mockCerts.ts).
+// MOCK_LONG=1 gives every second row of each list values that do not fit (dev/mockLong.ts): records (long names outside the
+// key, notes of several lines, lists of 18), infra hosts, certificates, IP lists, commits, secrets, SSH keys, tokens, grants,
+// people, expiring labels, module runs, types and their fields, console packages. It is for looking at the tables.
+// /types (read only) and the authorized MCP clients (/admin/grants, /account) are made up from the collections.
 // Infra saves are kept in memory (dev/mockInfra.ts): the hosts are behind afterwards and report again after some seconds.
 // MOCK_FRESH=sso|passkey|local|unavailable|nofactor shows the fresh sign-in (dev/mockFresh.ts): the changes that need one (infra writes, secret
 // reveal and writes, the console, the roles, the sign-in settings, the accounts, accepting a rewritten history, adding a passkey) are refused
@@ -70,6 +74,7 @@ import { CERT_SCHEMA_PROPERTIES, createCertsMock } from './mockCerts.ts'
 import { createConsoleMock } from './mockConsole.ts'
 import { createInfraMock, sshFingerprint } from './mockInfra.ts'
 import { freshMock } from './mockFresh.ts'
+import { everySecond, lengthenRecords, LONG, LONG_NAME, LONG_TEXT } from './mockLong.ts'
 import { createSignInMock } from './mockSignIn.ts'
 
 type Data = Record<string, any>
@@ -316,6 +321,19 @@ export function mockApi(root: string): Plugin {
     })
   if (colls.has('firewall')) refRules.push({ collection: 'firewall', field: 'devices', to: 'devices', toField: 'name', allow: [], many: true, title: undefined, message: undefined, i18n: undefined })
 
+  if (LONG) {
+    for (const c of colls.values()) {
+      const rules = refRules.filter((r) => r.collection === c.name)
+      const keep = new Set<string>([
+        ...(c.cfg.key ?? []),
+        ...refRules.filter((r) => r.to === c.name).map((r) => r.toField),
+        ...rules.filter((r) => !r.many).map((r) => r.field),
+        ...(c.name === 'credentials' ? ['source', 'expires', 'revoked', ...(certsMock?.view().fields ?? [])] : []),
+      ])
+      lengthenRecords(c.rows, c.schema, (d) => !!c.validateFn(d), keep, new Set(rules.filter((r) => r.many).map((r) => r.field)))
+    }
+  }
+
   const idOf = (c: Coll, d: Data, index: number) =>
     c.cfg.key?.length ? c.cfg.key.map((k: string) => escId(String(d[k] ?? ''))).join('/') : `#${index}`
   const records = (c: Coll): Rec[] => c.rows.map((d, i) => ({ id: idOf(c, d, i), hash: hashOf(d), data: d }))
@@ -428,6 +446,14 @@ export function mockApi(root: string): Plugin {
   const mockTokens: { name: string; prefix: string; scope: string; createdBy: string; created: string; status: string; creatorRole: string; warnings: string[]; lastUsed?: string }[] = [
     { name: 'ci-bot', prefix: 'rbk_Ab12Cd34', scope: 'read', createdBy: 'boss@example.com', created: new Date(Date.now() - 12 * 86400000).toISOString(), status: 'active', creatorRole: 'admin', warnings: [], lastUsed: new Date(Date.now() - 3600000).toISOString() },
   ]
+  if (LONG) {
+    const made = (name: string, more: Record<string, unknown> = {}) => ({
+      name, prefix: 'rbk_Ef56Gh78', scope: 'write', createdBy: `${LONG_NAME}@example.com`, created: new Date(Date.now() - 40 * 86400000).toISOString(), status: 'active', creatorRole: 'admin',
+      collections: ['devices', 'addresses', 'services', 'ports', 'sites', 'todo'], actions: ['create', 'update', 'delete'], writeMode: 'push', module: 'certs',
+      warnings: ['creator_no_role', 'limited_by_creator', 'push_needs_admin'], expires: new Date(Date.now() + 90 * 86400000).toISOString(), lastUsed: new Date(Date.now() - 7200000).toISOString(), ...more,
+    })
+    mockTokens.push(made(LONG_NAME), made('old', { status: 'revoked', warnings: [], module: undefined }), made(`second-${LONG_NAME}`))
+  }
   const infraAuditor = process.env.MOCK_INFRA_AUDITOR === '1'
   const infraVia = ({ group: 'group', 'app-role': 'app_role' } as Record<string, string>)[process.env.MOCK_INFRA_VIA ?? '']
   const infraClaims = process.env.MOCK_INFRA_CLAIMS === '1'
@@ -450,6 +476,16 @@ export function mockApi(root: string): Plugin {
         ...(infraAuditor ? { infraAuditor: true } : roleOf === 'admin' ? { canInfraWrite: true, ...(consoleMock.enabled ? { canInfraConsole: true } : {}) } : {}),
       }
   const seesAudit = user.canAdmin || ('auditor' in user && user.auditor === true)
+  // the MCP clients people authorized; a revoked one is gone until the restart
+  let mockGrants = ['Desktop client', 'Editor plugin', 'A command line tool', 'Browser extension'].map((clientName, i) => ({
+    id: `grant-${i + 1}`, clientId: `client-${i + 1}`, clientName, scopes: i === 1 ? ['ledger:read', 'ledger:write'] : ['ledger:read'], canWrite: i === 1,
+    created: new Date(Date.now() - (i + 2) * 86400000).toISOString(), lastUsed: new Date(Date.now() - (i + 1) * 3600000).toISOString(),
+    user: i % 2 ? `person-${i}@example.com` : user.id, userName: i % 2 ? `Person ${i}` : user.name,
+  }))
+  const grantsFor = (admin: boolean) => {
+    const list = everySecond(mockGrants, (g) => ({ ...g, clientName: `${g.clientName} ${LONG_TEXT}`, ...(admin ? { user: `${LONG_NAME}@example.com` } : {}) }))
+    return admin ? list : list.filter((_, i) => mockGrants[i].user === user.id).map((g) => ({ ...g, user: undefined, userName: undefined }))
+  }
   // MOCK_ALERT=1 shows the "history rewritten" banner until it is accepted.
   let alert: { kind: string; lastGood: string; remote: string } | undefined =
     process.env.MOCK_ALERT === '1'
@@ -781,6 +817,41 @@ export function mockApi(root: string): Plugin {
     return introduced
   }
 
+  // ---- /types, read only: made up from the collections ------------------------------------------------------------
+  const FORMAT_TYPES = ['textarea', 'ip', 'ipv4', 'ipv6', 'cidr', 'port', 'port-spec', 'hostname', 'country', 'subdivision', 'url', 'date']
+  function typeFields(c: Coll) {
+    const fields = Object.entries<any>(c.schema.properties ?? {}).map(([name, p]) => {
+      const ref = refRules.find((r) => r.collection === c.name && r.field === name)
+      const values: { value: string; label?: string }[] | undefined = p.enum?.map((value: string) => ({ value })) ?? (p.oneOf?.every((x: any) => typeof x.const === 'string') ? p.oneOf.map((x: any) => ({ value: x.const, label: x.title })) : undefined)
+      const type = ref ? 'ref' : values ? 'enum' : p.type === 'boolean' ? 'bool' : p.type === 'integer' || p.type === 'number' ? p.type : p.type === 'string' ? (FORMAT_TYPES.includes(p.format) ? p.format : 'text') : 'advanced'
+      return {
+        name, title: p.title, i18n: pickKeys(tagsOnly(p['x-rackbook-i18n']), 'title', 'description'), type,
+        required: (c.schema.required ?? []).includes(name), unique: false, ...(values ? { enum: values } : {}), ...(type === 'advanced' ? { advanced: true } : {}),
+        ...(ref ? { ref: { to: ref.to, toField: ref.toField, many: ref.many, allow: ref.allow, ...(ref.title ? { backrefTitle: ref.title } : {}) } } : {}),
+      }
+    })
+    return everySecond(fields, (f) => ({ ...f, title: `${f.title ?? f.name} ${LONG_TEXT}`, i18n: undefined, advanced: true }))
+  }
+  const typeBase = (c: Coll) => ({
+    name: c.name, title: c.cfg.title ?? c.name, description: c.cfg.description, group: c.cfg.group, i18n: tagsOnly(c.cfg.i18n), icon: c.cfg.icon,
+    file: c.cfg.file ?? `data/${c.name}.yml`, path: c.cfg.path, schemaFile: c.cfg.schema ?? `schemas/${c.name}.json`, count: c.rows.length,
+  })
+  function typeList() {
+    const errors = check()
+    const types = [...colls.values()].map((c) => ({ ...typeBase(c), fields: Object.keys(c.schema.properties ?? {}).length, problems: errors.filter((e) => e.collection === c.name).length }))
+    return {
+      types: everySecond(types, (x) => ({ ...x, path: 'a/very/deep/path/inside/the/data/file/that/is/long', problems: x.problems || 3 })),
+      fieldTypes: ['text', 'textarea', 'integer', 'number', 'ip', 'ipv4', 'ipv6', 'cidr', 'port', 'port-spec', 'hostname', 'country', 'subdivision', 'url', 'enum', 'bool', 'date', 'ref'],
+      formats: FORMAT_TYPES, dataDir: 'docs/ledger', schemaDir: 'schemas', writeMode: writeModePR ? 'pr' : 'push',
+    }
+  }
+  function typeDetail(c: Coll) {
+    return {
+      type: { ...typeBase(c), key: c.cfg.key ?? [], label: c.cfg.label, list: c.cfg.list ?? [], facets: (c.cfg.facets ?? []).map(normFacet), fields: typeFields(c), unique: [], version: '1' },
+      incoming: refRules.filter((r) => r.to === c.name).map((r) => ({ collection: r.collection, field: r.field, ...(r.title ? { title: r.title } : {}), i18n: backrefI18n(r.i18n) })),
+    }
+  }
+
   const pullRequest = { pullRequest: true, commit: 'https://example.org/pulls/1' }
   /** In pull-request mode a write is checked and nothing changes. */
   function writeRows(c: Coll, mutate: (rows: Data[]) => void): CheckErr[] {
@@ -869,7 +940,7 @@ export function mockApi(root: string): Plugin {
         const cap = rolesCap(roleLists, { id, groups: more.groups ?? [], appRoles: more.appRoles ?? [] })
         return {
           id, ...(name ? { name } : {}), ...(hours === undefined ? { seen: false } : { method: more.method ?? 'oidc', seen: true, lastSeen: new Date(Date.now() - hours * 3600000).toISOString() }),
-          role: cap.role, ...(cap.auditor ? { auditor: true } : {}), passkeys: [],
+          role: cap.role, ...(cap.auditor ? { auditor: true } : {}), passkeys: [] as { id: string; name: string; created: string }[],
         }
       }
       const users = [
@@ -886,7 +957,27 @@ export function mockApi(root: string): Plugin {
         const domain = i % 3 === 0 ? 'example.com' : 'example.org'
         users.push(person(`person-${i}@${domain}`, `Person ${i}`, i, i % 7 === 0 ? { groups: [mockGroup] } : {}))
       }
-      return send(res, 200, { passkeysEnabled: false, users }), true
+      const listed = everySecond(users, (u, i) => ({
+        ...u, id: `${LONG_NAME}.${i}@example.com`, name: `${LONG_TEXT.slice(0, 90)} ${i}`, auditor: true,
+        passkeys: [1, 2, 3].map((n) => ({ id: `k${i}-${n}`, name: `Key ${n} ${LONG_NAME}`, created: new Date(Date.now() - n * 86400000).toISOString() })),
+      }))
+      return send(res, 200, { passkeysEnabled: LONG, users: listed }), true
+    }
+    if ((head === 'admin' || head === 'account') && cname === 'grants') {
+      const admin = head === 'admin'
+      if (admin && !user.canAdmin) return send(res, 403, { error: 'forbidden', message: 'only administrators may see everybody\'s clients' }), true
+      if (method === 'GET' && !rest.length) return send(res, 200, { grants: grantsFor(admin) }), true
+      if (method === 'DELETE' && rest.length === 1) {
+        if (!mockGrants.some((g) => g.id === rest[0])) return send(res, 404, { error: 'not_found', message: 'no such grant' }), true
+        mockGrants = mockGrants.filter((g) => g.id !== rest[0])
+        return send(res, 200, { ok: true }), true
+      }
+    }
+    if (head === 'types' && method === 'GET' && !rest.length) {
+      if (!user.canAdmin) return send(res, 403, { error: 'forbidden', message: 'only administrators may manage data types' }), true
+      if (!cname) return send(res, 200, typeList()), true
+      const found = colls.get(cname)
+      return found ? (send(res, 200, typeDetail(found)), true) : (send(res, 404, { error: 'not_found', message: 'no such type' }), true)
     }
     if (head === 'admin' && cname === 'tokens') {
       // API tokens: kept in memory. A creator whose role comes only from groups or app roles is refused, as the server does.
@@ -1023,14 +1114,14 @@ export function mockApi(root: string): Plugin {
         if (!h) return send(res, 404, { error: 'not_found', message: 'no such host' }), true
         return send(res, 200, { repo, hub, ...h }), true
       }
-      if (cname === 'certs') return send(res, 200, { hub, certs: [
+      if (cname === 'certs') return send(res, 200, { hub, certs: everySecond([
         { name: 'alpha.example.org', owner: 'alpha-host', notAfter: ago(-86400 * 60), failing: false },
         { name: 'beta.example.org', owner: 'beta-host', notAfter: ago(-86400 * 3), failing: true, lastError: 'DNS challenge failed' },
-      ] }), true
-      if (cname === 'iplists') return send(res, 200, { hub, lists: [
-        { name: 'cloudflare', version: 'v42', entries: 22, warnings: [] },
+      ], (x) => ({ ...x, name: LONG_NAME, lastError: LONG_TEXT })) }), true
+      if (cname === 'iplists') return send(res, 200, { hub, lists: everySecond([
+        { name: 'cloudflare', version: 'v42', entries: 22, warnings: [] as string[] },
         { name: 'office', version: 'v7', entries: 3, warnings: ['the list shrank by 40%'] },
-      ] }), true
+      ], (x) => ({ ...x, name: LONG_NAME, version: '0123456789abcdef'.repeat(4), warnings: [...x.warnings, LONG_TEXT, 'an entry was skipped'] })) }), true
       if (cname === 'write' && freshMock.kind && !('infraAuditor' in user)) return send(res, 200, { enabled: true, secrets: true, ...freshMock.state() }), true
       if (cname === 'write') return send(res, 200, 'infraAuditor' in user ? { enabled: false, secrets: false, fresh: false, auditor: true, maxAgeSeconds: 43200 } : { enabled: true, secrets: true, fresh: true, maxAgeSeconds: 43200, signedInAt: ago(600) }), true
       if (cname === 'features') return send(res, 200, { invalid: [], features: [{ name: 'beszel-agent', description: 'Monitoring agent', settings: [
@@ -1047,10 +1138,16 @@ export function mockApi(root: string): Plugin {
     // the module list, its one module's last run failed (the demo runs no module)
     if (head === 'modules' && !cname && method === 'GET' && user.canAdmin) {
       const at = (minsAgo: number) => new Date(Date.now() - minsAgo * 60_000).toISOString()
-      const run = { started: at(61), finished: at(60), status: 'failed', counts: { created: 0, updated: 0, revoked: 0, sent: 0 }, error: 'the identity provider refused the request' }
-      return send(res, 200, { now: at(0), historyKept: true, writeMode: writeModePR ? 'pr' : 'push', modules: [...(certsMock ? [certsMock.view()] : []), {
+      const run = { started: at(61), finished: at(60), status: 'failed', counts: { created: 0, updated: 0, revoked: 0, sent: 0 }, error: LONG ? LONG_TEXT : 'the identity provider refused the request' }
+      // MOCK_LONG: a longer history, every second run of it failed
+      const history = (first: object[]) => (LONG ? [...first, ...[1, 2, 3].map((n) => ({ ...run, started: at(n * 1440 + 1), finished: at(n * 1440), ...(n % 2 ? {} : { status: 'ok', error: undefined }) }))] : first)
+      const certs = () => {
+        const view = certsMock!.view()
+        return { ...view, runs: history(view.runs) }
+      }
+      return send(res, 200, { now: at(0), historyKept: true, writeMode: writeModePR ? 'pr' : 'push', modules: [...(certsMock ? [certs()] : []), {
         ...modules.find((m) => m.name === 'entra')!, token: 'entra', tokenStatus: 'active', readOnly: false, settings: {}, version: '1', paused: false, status: 'failed',
-        lastRun: run, lastOk: at(24 * 60), runs: [run], runRequest: null, schedule: { times: ['06:00'], timezone: 'UTC', default: true }, nextRun: null, due: false, keys: [],
+        lastRun: run, lastOk: at(24 * 60), runs: history([run]), runRequest: null, schedule: { times: ['06:00'], timezone: 'UTC', default: true }, nextRun: null, due: false, keys: [],
         problems: 0, toHandOver: 0, stale: false,
       }] }), true
     }
@@ -1086,7 +1183,7 @@ export function mockApi(root: string): Plugin {
         }
       }
       items.sort((a, b) => (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity))
-      return send(res, 200, { today, days, items }), true
+      return send(res, 200, { today, days, items: everySecond(items, (x) => ({ ...x, label: `${x.label} ${LONG_NAME}` })) }), true
     }
     if (head === 'check' && method === 'GET') {
       const errors = check()

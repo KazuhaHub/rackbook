@@ -1,12 +1,23 @@
-import { ArrowDown, ArrowUp, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, KeyRound, Pencil, Plus, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/common'
+import { DataTable, ROW, Td, Th, Thead } from '@/components/DataTable'
 import { t } from '@/i18n'
 import { fieldTypeLabel, type TypeDef } from '@/lib/typedef'
 import { fieldDefTitle } from '@/lib/labels'
+import { cn } from '@/lib/utils'
 
-const dot = <span className="text-primary">●</span>
+function Dot() {
+  return (
+    <>
+      <span aria-hidden className="text-primary">
+        ●
+      </span>
+      <span className="sr-only">{t.common.yes}</span>
+    </>
+  )
+}
 
 export function FieldsTab({
   draft,
@@ -43,58 +54,86 @@ export function FieldsTab({
   }
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-xl border">
-        <table className="w-full border-collapse text-sm">
-          <thead className="bg-muted/60 text-xs tracking-wide text-muted-foreground">
-            <tr className="border-b">
-              {[t.types.fields.name, t.types.fields.title, t.types.fields.type, t.types.fields.required, t.types.fields.unique, t.types.fields.list, t.types.fields.facet].map((h) => (
-                <th key={h} className="h-9 px-3 text-left font-semibold whitespace-nowrap">
-                  {h}
-                </th>
-              ))}
-              <th className="w-px" />
-            </tr>
-          </thead>
-          <tbody>
-            {draft.fields.map((f, i) => (
-              <tr key={f.name || `new-${i}`} style={{ '--i': i } as React.CSSProperties} className="rb-row-in border-b transition-colors last:border-0 hover:bg-muted/30">
-                  <td className="px-3 py-2">
-                    <button type="button" className="flex items-center gap-1.5 font-mono text-[0.8125rem] hover:underline" onClick={() => onEdit(f.name)}>
-                      {f.name}
-                      {draft.key.includes(f.name) && <KeyRound className="size-3 text-muted-foreground" aria-label={t.types.fields.inKey} />}
-                    </button>
-                  </td>
-                  <td className="px-3 py-2">{fieldDefTitle(f) || <span className="text-muted-foreground">—</span>}</td>
-                  <td className="px-3 py-2">
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="secondary">{fieldTypeLabel(f.type)}</Badge>
-                      {f.type === 'ref' && f.ref && <span className="font-mono text-xs text-muted-foreground">→ {f.ref.to}.{f.ref.toField}</span>}
-                      {f.advanced && <Badge variant="outline" title={t.types.fields.advancedHint}>{t.types.fields.advanced}</Badge>}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2">{f.required ? dot : ''}</td>
-                  <td className="px-3 py-2">{f.unique ? dot : ''}</td>
-                  <td className="px-3 py-2">{draft.list.includes(f.name) ? dot : ''}</td>
-                  <td className="px-3 py-2">{draft.facets.some((x) => x.field === f.name) ? dot : ''}</td>
-                  <td className="px-2 py-1.5 whitespace-nowrap">
-                    <Button variant="ghost" size="icon-sm" aria-label={t.types.fields.moveUp} disabled={i === 0} onClick={() => move(i, -1)}>
+      <DataTable label={t.types.tabs.fields}>
+        <Thead>
+          <Th>{t.types.fields.name}</Th>
+          <Th from="4xl" className="w-40">
+            {t.types.fields.title}
+          </Th>
+          <Th from="lg" className="w-40">
+            {t.types.fields.type}
+          </Th>
+          {(
+            [
+              [t.types.fields.required, 'w-22'],
+              [t.types.fields.unique, 'w-18'],
+              [t.types.fields.list, 'w-22'],
+              [t.types.fields.facet, 'w-18'],
+            ] as const
+          ).map(([h, width]) => (
+            <Th key={h} from="2xl" className={width}>
+              {h}
+            </Th>
+          ))}
+          <Th className="w-32 px-1.5" srOnly>
+            {t.types.fields.edit}
+          </Th>
+        </Thead>
+        <tbody>
+          {draft.fields.map((f, i) => {
+            const to = f.type === 'ref' && f.ref ? `→ ${f.ref.to}.${f.ref.toField}` : ''
+            const type = [fieldTypeLabel(f.type), to, f.advanced ? t.types.fields.advanced : ''].filter(Boolean).join(' ')
+            const named = (what: string) => `${what}${t.common.colon}${f.name}`
+            return (
+              <tr key={f.name || `new-${i}`} style={{ '--i': i } as React.CSSProperties} className={cn(ROW, 'rb-row-in transition-colors hover:bg-muted/30')}>
+                <Td plain>
+                  <button type="button" className="flex min-w-0 items-center gap-1.5 font-mono text-[0.8125rem] hover:underline" title={f.name} onClick={() => onEdit(f.name)}>
+                    <span className="truncate">{f.name}</span>
+                    {draft.key.includes(f.name) && <KeyRound className="size-3 shrink-0 text-muted-foreground" aria-label={t.types.fields.inKey} />}
+                  </button>
+                </Td>
+                <Td from="4xl" title={fieldDefTitle(f) || undefined}>
+                  {fieldDefTitle(f) || <span className="text-muted-foreground">—</span>}
+                </Td>
+                <Td from="lg" plain>
+                  <span className="flex min-w-0 items-center gap-1.5" title={type}>
+                    <Badge variant="secondary" className="min-w-0 shrink">
+                      <span className="truncate">{fieldTypeLabel(f.type)}</span>
+                    </Badge>
+                    {to && <span className="min-w-0 shrink-[999] truncate font-mono text-xs text-muted-foreground">{to}</span>}
+                    {f.advanced && (
+                      <span className="shrink-0" title={t.types.fields.advancedHint}>
+                        <SlidersHorizontal aria-hidden className="size-3.5 text-muted-foreground" />
+                        <span className="sr-only">{t.types.fields.advanced}</span>
+                      </span>
+                    )}
+                  </span>
+                </Td>
+                <Td from="2xl">{f.required ? <Dot /> : ''}</Td>
+                <Td from="2xl">{f.unique ? <Dot /> : ''}</Td>
+                <Td from="2xl">{draft.list.includes(f.name) ? <Dot /> : ''}</Td>
+                <Td from="2xl">{draft.facets.some((x) => x.field === f.name) ? <Dot /> : ''}</Td>
+                <td className="px-1.5">
+                  <div className="flex justify-end">
+                    <Button variant="ghost" size="icon-sm" aria-label={named(t.types.fields.moveUp)} disabled={i === 0} onClick={() => move(i, -1)}>
                       <ArrowUp />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={t.types.fields.moveDown} disabled={i === draft.fields.length - 1} onClick={() => move(i, 1)}>
+                    <Button variant="ghost" size="icon-sm" aria-label={named(t.types.fields.moveDown)} disabled={i === draft.fields.length - 1} onClick={() => move(i, 1)}>
                       <ArrowDown />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={t.types.fields.edit} onClick={() => onEdit(f.name)}>
+                    <Button variant="ghost" size="icon-sm" aria-label={named(t.types.fields.edit)} onClick={() => onEdit(f.name)}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={t.types.fields.remove} onClick={() => onRemove(f.name)}>
+                    <Button variant="ghost" size="icon-sm" aria-label={named(t.types.fields.remove)} onClick={() => onRemove(f.name)}>
                       <Trash2 />
                     </Button>
-                  </td>
+                  </div>
+                </td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            )
+          })}
+        </tbody>
+      </DataTable>
       <Button variant="outline" onClick={onAdd}>
         <Plus /> {t.types.fields.add}
       </Button>

@@ -246,14 +246,17 @@ function Editor({ detail, dataDir, schemaDir }: { detail?: TypeDetail; dataDir: 
             </Wizard>
           ) : (
             <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
-              <TabsList>
-                <TabsIndicator />
-                {(['basic', 'fields', 'relations', 'rules', 'preview'] as const).map((k) => (
-                  <TabsTrigger key={k} value={k}>
-                    {t.types.tabs[k]}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
+              {/* on a phone the tabs scroll in their own box; the padding leaves room for the focus ring */}
+              <div className="-m-1 flex max-w-[calc(100%+0.5rem)] overflow-x-auto p-1 [scrollbar-width:thin]">
+                <TabsList className="shrink-0">
+                  <TabsIndicator />
+                  {(['basic', 'fields', 'relations', 'rules', 'preview'] as const).map((k) => (
+                    <TabsTrigger key={k} value={k}>
+                      {t.types.tabs[k]}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </div>
               {(['basic', 'fields', 'relations', 'rules', 'preview'] as const).map((k) => (
                 <TabsContent key={k} value={k} className="rb-page">
                   {tabsBody[k]}

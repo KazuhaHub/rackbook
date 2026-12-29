@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, KeyRound, Search, Trash2, Users as UsersIcon } from 'lucide-react'
@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsIndicator, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState, PageHeader } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { ChangeRoleDialog } from '@/components/users/ChangeRoleDialog'
 import { LocalUsers } from '@/components/users/LocalUsers'
 import { RolesEditor } from '@/components/users/RolesEditor'
@@ -26,8 +27,10 @@ import { t } from '@/i18n'
 import { apiFetch, errorMessage } from '@/lib/api'
 import { useUsers, type ManagedUser, type Passkey } from '@/lib/auth'
 import { manyHosts } from '@/lib/hostFilter'
+import { formatDateTime } from '@/i18n/format'
 import { relativeTime } from '@/lib/ledger'
 import { canName, filterPeople, ROLE_LISTS } from '@/lib/rolesDraft'
+import { cn } from '@/lib/utils'
 import { useMeta } from '@/providers/meta'
 
 /** Users: who has signed in (everyone with a role), and Roles, where an administrator edits the role lists. */
@@ -82,6 +85,7 @@ function People() {
   const [text, setText] = useState('')
   const [role, setRole] = useState('')
   const [removing, setRemoving] = useState<{ user: ManagedUser; key: Passkey } | null>(null)
+  const rows = useOpenRows()
 
   const remove = async () => {
     if (!removing) return
@@ -149,75 +153,114 @@ function People() {
           {shown.length === 0 ? (
             <EmptyState title={U.noMatch} />
           ) : (
-            <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-              <table className="w-full border-collapse text-sm">
-                <thead className="bg-muted/60">
-                  <tr className="border-b text-left text-xs text-muted-foreground">
-                    {[U.id, U.role, U.method, U.lastSeen, ...(showPasskeys ? [U.passkeys] : [])].map((h) => (
-                      <th key={h} className="h-10 px-4 font-semibold tracking-wide whitespace-nowrap">
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((u, i) => (
-                    <tr
-                      key={u.id}
-                      style={{ ['--i' as string]: i }}
-                      className="rb-row-in border-b align-top transition-colors duration-150 last:border-0 even:bg-muted/25 hover:bg-muted/50"
-                    >
-                      <td className="px-4 py-2.5">
-                        <div className="font-mono text-[0.8125rem] break-all">{u.id}</div>
-                        {u.name && <div className="text-xs text-muted-foreground">{u.name}</div>}
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <Badge variant={u.role === 'admin' ? 'default' : u.role === 'none' ? 'destructive' : 'secondary'}>{roleLabel(u.role)}</Badge>
-                        {u.auditor && (
-                          <Badge variant="outline" className="ml-1.5" title={t.auth.auditor.users}>
-                            {t.auth.auditor.label}
-                          </Badge>
-                        )}
-                        {meta.user?.canAdmin && canName(u) && (
-                          <Button variant="link" size="xs" className="ml-2 px-0" aria-label={`${t.auth.changeRole.open}${t.common.colon}${u.id}`} onClick={() => changeRole(u.id)}>
-                            {t.auth.changeRole.open}
-                          </Button>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">{u.method ? (t.auth.method[u.method] ?? u.method) : '—'}</td>
-                      <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground">
-                        {u.seen && u.lastSeen ? relativeTime(u.lastSeen) : U.notSeen}
-                      </td>
-                      {showPasskeys && (
-                        <td className="px-4 py-2.5">
-                          {u.passkeys.length === 0 ? (
-                            <span className="text-muted-foreground">{U.none}</span>
-                          ) : (
-                            <ul className="space-y-1">
-                              {u.passkeys.map((k) => (
-                                <li key={k.id} className="flex items-center gap-2">
-                                  <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
-                                  <span className="min-w-0 truncate">{k.name}</span>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label={`${U.deleteKey}${t.common.colon}${k.name}`}
-                                    title={U.deleteKey}
-                                    onClick={() => setRemoving({ user: u, key: k })}
-                                  >
-                                    <Trash2 />
-                                  </Button>
-                                </li>
-                              ))}
-                            </ul>
+            <DataTable label={U.title}>
+              <Thead>
+                <Th>{U.id}</Th>
+                <Th from="2xl" className="w-32">
+                  {U.name}
+                </Th>
+                <Th className="w-28 @2xl:w-44">{U.role}</Th>
+                <Th from="5xl" className="w-44">
+                  {U.method}
+                </Th>
+                <Th from="2xl" className="w-36">
+                  {U.lastSeen}
+                </Th>
+                <DetailsTh />
+              </Thead>
+              <tbody>
+                {shown.map((u, i) => {
+                  const open = rows.isOpen(u.id)
+                  const panel = `person-${i}`
+                  const method = u.method ? (t.auth.method[u.method] ?? u.method) : '—'
+                  const seen = u.seen && u.lastSeen ? u.lastSeen : undefined
+                  const last = seen ? relativeTime(seen) : U.notSeen
+                  const badge = <Badge variant={u.role === 'admin' ? 'default' : u.role === 'none' ? 'destructive' : 'secondary'}>{roleLabel(u.role)}</Badge>
+                  return (
+                    <Fragment key={u.id}>
+                      <tr
+                        style={{ ['--i' as string]: i }}
+                        className={cn(ROW, 'rb-row-in cursor-pointer transition-colors duration-150 hover:bg-muted/50')}
+                        {...rowToggle(() => rows.toggle(u.id))}
+                      >
+                        <Td title={u.id} className="font-mono text-[0.8125rem]">
+                          {u.id}
+                        </Td>
+                        <Td from="2xl" className="text-muted-foreground">
+                          {u.name || '—'}
+                        </Td>
+                        <Td plain>
+                          {badge}
+                          {u.auditor && (
+                            <Badge variant="outline" className="min-w-0 shrink @max-2xl:hidden" title={t.auth.auditor.users}>
+                              <span className="truncate">{t.auth.auditor.label}</span>
+                            </Badge>
                           )}
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        </Td>
+                        <Td from="5xl">{method}</Td>
+                        <Td from="2xl" className="text-muted-foreground" title={seen ? formatDateTime(seen) : U.notSeen}>
+                          {last}
+                        </Td>
+                        <DetailsTd open={open} panel={panel} name={u.id} onToggle={() => rows.toggle(u.id)} />
+                      </tr>
+                      <PanelRow id={panel} open={open} colSpan={6}>
+                        <Facts
+                          items={[
+                            [U.id, <span className="font-mono break-all">{u.id}</span>],
+                            [U.name, u.name],
+                            [
+                              U.role,
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {badge}
+                                  {u.auditor && <Badge variant="outline">{t.auth.auditor.label}</Badge>}
+                                  {meta.user?.canAdmin && canName(u) && (
+                                    <Button variant="outline" size="sm" aria-label={`${t.auth.changeRole.open}${t.common.colon}${u.id}`} onClick={() => changeRole(u.id)}>
+                                      {t.auth.changeRole.open}
+                                    </Button>
+                                  )}
+                                </div>
+                                {u.auditor && <p className="text-muted-foreground">{t.auth.auditor.users}</p>}
+                              </div>,
+                            ],
+                            [U.method, method],
+                            [U.lastSeen, seen ? <span title={formatDateTime(seen)}>{`${last} · ${formatDateTime(seen)}`}</span> : U.notSeen],
+                            ...(showPasskeys
+                              ? [
+                                  [
+                                    U.passkeys,
+                                    u.passkeys.length === 0 ? (
+                                      <span className="text-muted-foreground">{U.none}</span>
+                                    ) : (
+                                      <ul className="space-y-1">
+                                        {u.passkeys.map((k) => (
+                                          <li key={k.id} className="flex items-center gap-2">
+                                            <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                                            <span className="min-w-0 break-words">{k.name}</span>
+                                            <Button
+                                              variant="ghost"
+                                              size="icon-xs"
+                                              aria-label={`${U.deleteKey}${t.common.colon}${k.name}`}
+                                              title={U.deleteKey}
+                                              onClick={() => setRemoving({ user: u, key: k })}
+                                            >
+                                              <Trash2 />
+                                            </Button>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    ),
+                                  ] as [string, ReactNode],
+                                ]
+                              : []),
+                          ]}
+                        />
+                      </PanelRow>
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </DataTable>
           )}
           <p className="mt-3 text-xs text-muted-foreground" role="status">
             {shown.length < users.length ? U.shownOf(shown.length, users.length) : U.count(users.length)}

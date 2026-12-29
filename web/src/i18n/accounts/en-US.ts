@@ -179,6 +179,7 @@ export default {
     loadFailed: 'The accounts could not be loaded',
     retry: 'Try again',
     you: 'you',
+    attention: 'Needs attention',
     columns: { account: 'Account', state: 'State', role: 'Role', factors: 'Second factors', lastSignIn: 'Last sign-in', actions: 'Actions' },
     states: {
       invited: 'Invited',

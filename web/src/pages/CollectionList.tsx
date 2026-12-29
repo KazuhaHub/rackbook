@@ -347,7 +347,7 @@ function CollectionTable({ col }: { col: Collection }) {
       {refineCore.tableQuery.isLoading ? (
         <div className="space-y-2">
           {Array.from({ length: 6 }, (_, i) => (
-            <Skeleton key={i} className="h-9 w-full" />
+            <Skeleton key={i} className="h-11 w-full" />
           ))}
         </div>
       ) : refineCore.tableQuery.isError ? (
@@ -359,7 +359,7 @@ function CollectionTable({ col }: { col: Collection }) {
           <div className="max-h-[70vh] overflow-auto rounded-xl border bg-card shadow-xs">
             <table className="w-max min-w-full border-collapse text-sm">
               <thead className="sticky top-0 z-10 bg-muted/95 shadow-[0_1px_0_var(--border)] backdrop-blur">
-                <tr className="border-b">
+                <tr>
                   {visibleCols.map((c) => {
                     const dir = c.getIsSorted()
                     return (
@@ -405,9 +405,9 @@ function CollectionTable({ col }: { col: Collection }) {
                       {visibleCols.map((c, i) => {
                         const v = edit.view(rec).data[c.id]
                         return (
-                          <td key={c.id} className={cn('px-4 py-2.5 align-top', i === 0 && 'font-medium')}>
+                          <td key={c.id} className={cn('px-4', i === 0 && 'font-medium')}>
                             {i === 0 && !lookups[c.id] ? (
-                              <Link to={href} title={str(v)} className={cn('line-clamp-2 max-w-[44ch] break-words hover:underline', looksMono(str(v)) && 'font-mono text-[0.8125rem]')}>
+                              <Link to={href} title={str(v)} className={cn('block max-w-64 truncate hover:underline sm:max-w-80', looksMono(str(v)) && 'font-mono text-[0.8125rem]')}>
                                 {fieldText(col, c.id, v) || t.show.empty}
                               </Link>
                             ) : (

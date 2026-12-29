@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { PlugZap, ShieldAlert, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -15,10 +15,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { t } from '@/i18n'
+import { formatDateTime } from '@/i18n/format'
 import { errorMessage } from '@/lib/api'
 import { grantsKey, revokeGrant, useGrants, type Grant, type GrantScope } from '@/lib/grants'
 import { relativeTime } from '@/lib/ledger'
+import { cn } from '@/lib/utils'
 
 /** The MCP clients a person authorized (account page) or everyone did (admin page), with a revoke button. */
 export function GrantsList({ scope }: { scope: GrantScope }) {
@@ -38,6 +41,7 @@ export function GrantsList({ scope }: { scope: GrantScope }) {
       toast.error(errorMessage(e))
     },
   })
+  const rows = useOpenRows()
   const admin = scope === 'admin'
   const grants = q.data ?? []
 
@@ -50,52 +54,68 @@ export function GrantsList({ scope }: { scope: GrantScope }) {
       ) : grants.length === 0 ? (
         <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">{G.empty}</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                {[G.client, admin ? G.user : null, G.scopes, G.created, G.lastUsed, '']
-                  .filter((h) => h !== null)
-                  .map((h, i) => (
-                    <th key={i} className="h-9 px-4 font-semibold tracking-wide whitespace-nowrap">
-                      {h}
-                    </th>
-                  ))}
-              </tr>
-            </thead>
-            <tbody>
-              {grants.map((g) => (
-                <tr key={g.id} className="border-b last:border-0 even:bg-muted/25">
-                  <td className="px-4 py-2.5">
-                    <div className="flex items-center gap-2 font-medium">
-                      <PlugZap className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="max-w-56 truncate" title={g.clientName}>
+        <DataTable label={admin ? G.adminTitle : G.title} boxClassName="rounded-lg shadow-none">
+          <Thead>
+            <Th>{G.client}</Th>
+            {admin && (
+              <Th from="2xl" className="w-48">
+                {G.user}
+              </Th>
+            )}
+            <Th from="lg" className="w-36">
+              {G.scopes}
+            </Th>
+            <Th from="2xl" className="w-36">
+              {G.lastUsed}
+            </Th>
+            <DetailsTh />
+          </Thead>
+          <tbody>
+            {grants.map((g, i) => {
+              const open = rows.isOpen(g.id)
+              const panel = `grant-${scope}-${i}`
+              const access = g.canWrite ? G.readWrite : G.readOnly
+              return (
+                <Fragment key={g.id}>
+                  <tr className={cn(ROW, 'cursor-pointer hover:bg-muted/50')} {...rowToggle(() => rows.toggle(g.id))}>
+                    <Td plain>
+                      <PlugZap aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 truncate font-medium" title={g.clientName}>
                         {g.clientName}
                       </span>
-                    </div>
-                  </td>
-                  {admin && (
-                    <td className="px-4 py-2.5">
-                      <div className="max-w-48 truncate" title={g.user}>
+                    </Td>
+                    {admin && (
+                      <Td from="2xl" title={g.user}>
                         {g.user}
-                      </div>
-                    </td>
-                  )}
-                  <td className="px-4 py-2.5">
-                    <Badge variant="secondary">{g.canWrite ? G.readWrite : G.readOnly}</Badge>
-                  </td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">{relativeTime(g.created)}</td>
-                  <td className="px-4 py-2.5 whitespace-nowrap">{relativeTime(g.lastUsed)}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    <Button variant="ghost" size="sm" onClick={() => setRevoking(g)}>
+                      </Td>
+                    )}
+                    <Td from="lg" title={access}>
+                      <Badge variant="secondary">{access}</Badge>
+                    </Td>
+                    <Td from="2xl" title={formatDateTime(g.lastUsed)}>
+                      {relativeTime(g.lastUsed)}
+                    </Td>
+                    <DetailsTd open={open} panel={panel} name={g.clientName} onToggle={() => rows.toggle(g.id)} />
+                  </tr>
+                  <PanelRow id={panel} open={open} colSpan={admin ? 5 : 4}>
+                    <Facts
+                      items={[
+                        [G.client, <span className="break-all">{g.clientName}</span>],
+                        ...(admin ? [[G.user, <span className="break-all">{g.user}</span>] as [string, ReactNode]] : []),
+                        [G.scopes, access],
+                        [G.created, `${relativeTime(g.created)} · ${formatDateTime(g.created)}`],
+                        [G.lastUsed, `${relativeTime(g.lastUsed)} · ${formatDateTime(g.lastUsed)}`],
+                      ]}
+                    />
+                    <Button variant="outline" size="sm" aria-label={`${G.revoke}${t.common.colon}${g.clientName}`} onClick={() => setRevoking(g)}>
                       <Trash2 /> {G.revoke}
                     </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  </PanelRow>
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </DataTable>
       )}
       <AlertDialog open={revoking !== null} onOpenChange={(o) => !o && setRevoking(null)}>
         <AlertDialogContent>

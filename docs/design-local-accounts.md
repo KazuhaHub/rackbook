@@ -1730,12 +1730,12 @@ piece; its fix is not in a release yet.
   reset by an administrator on the console while local accounts are the only way in as an administrator, that is while `sso_only` is in force **or single sign-on is
   not available** (`last_local_admin`; see the deviations). Enable and the completion of a setup are refused while revocations are pending, as before.
 - **Revocation** is piece 4's (the store's revocation list, `credentials_valid_after`, the record in `.rackbook/tokens.yml` retried every minute and at start);
-  piece 7 shows what is pending on the row (names, ids, or "everything it owns") and adds **Retry now** (`revocations`), which runs `ApplyRevocations` for the
+  piece 7 shows what is pending in the account's opened row (names, ids, or "everything it owns") and adds **Retry now** (`revocations`), which runs `ApplyRevocations` for the
   account at once (`no_revoker` when the server has no revoker, `revocations_failed` when it could not be carried out). Disable, remove and every reset report how
   many tokens and grants were revoked and whether some are still pending. The note of piece 2 that API token names would be "a commit to the data repository,
   piece 7" is closed by piece 4's revoker and its direct commit; nothing is left of it.
 - **An invite's role** is saved as `local:<username>` through the role editor's own write path (`rolesedit.Apply`, with the caller evaluated, so its last-admin and
-  self-lockout refusals apply). If that commit fails the invite stands and the answer says why (`role: {assigned: false, error}`); the row then offers **Assign a role**
+  self-lockout refusals apply). If that commit fails the invite stands and the answer says why (`role: {assigned: false, error}`); the account's opened row then offers **Assign a role**
   (`POST …/role`), which only adds an entry to an account that has none (`has_role` otherwise: the role editor owns changes).
 - **My account** for a local account (`web/src/components/account/LocalAccount.tsx`; the page of everybody else is untouched) and `/api/account/local`: details, last
   sign-in, warnings (`second_factor_failed`, `restricted`, `passkey_only`, `one_factor`), the notices of administrators' actions with *Dismiss*

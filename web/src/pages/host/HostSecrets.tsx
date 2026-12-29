@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, PanelRow, ROW, Td, Th, Thead, rowToggle, useOpenRows } from '@/components/DataTable'
 import { LoadError } from '@/components/infra/InfraFrame'
 import { Section } from '@/components/infra/Section'
 import { ProblemView, ReauthNotice, SavedNotice } from '@/components/infra/EditReview'
@@ -19,6 +20,7 @@ import { ApiError, apiFetch } from '@/lib/api'
 import { problemOf, savedOf, writeNeed, useHostsBefore, useSecrets, useWriteState, type EditProblem, type Outcome, type Saved, type SecretKey } from '@/lib/infraEdit'
 import { revealOffered } from '@/lib/hostPage'
 import { hostTabAllowed } from '@/lib/navPages'
+import { cn } from '@/lib/utils'
 import { useMeta } from '@/providers/meta'
 
 /** A shown value goes away after this long, and with the page. */
@@ -29,6 +31,16 @@ const keyOk = (k: string) => keyRe.test(k) && k !== 'sops' && !k.endsWith('_unen
 
 /** What came of the last save, delete or re-encrypt, shown next to the control used. */
 type Result = { at: 'row' | 'add' | 'reencrypt'; key: string; saved?: Saved; problem?: EditProblem }
+
+/** A button of a key's row: only its icon where the table is narrow, its name for a screen reader always. */
+function RowAction({ name, of, icon, disabled, onClick }: { name: string; of: string; icon: ReactNode; disabled: boolean; onClick: () => void }) {
+  return (
+    <Button size="xs" variant="outline" className="px-1.5 @2xl:px-2" disabled={disabled} aria-label={`${name}${t.common.colon}${of}`} title={name} onClick={onClick}>
+      {icon}
+      <span className="sr-only @2xl:not-sr-only">{name}</span>
+    </Button>
+  )
+}
 
 export default function HostSecrets() {
   const { name = '' } = useParams()
@@ -57,6 +69,8 @@ function Secrets({ name }: { name: string }) {
   const [value, setValue] = useState('')
   const [newKey, setNewKey] = useState('')
   const [newValue, setNewValue] = useState('')
+  // the rows the person opened; a row also stays open while it has something to show
+  const openRows = useOpenRows()
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const hide = () => {
@@ -65,6 +79,7 @@ function Secrets({ name }: { name: string }) {
   }
   // a reveal not yet answered when the tab is left
   const revealing = useRef<AbortController | null>(null)
+  const revealingKey = useRef('')
   useEffect(
     () => () => {
       clearTimeout(timer.current)
@@ -89,6 +104,7 @@ function Secrets({ name }: { name: string }) {
     setBusy(true)
     const ctl = new AbortController()
     revealing.current = ctl
+    revealingKey.current = key
     try {
       const r = await apiFetch<{ key: string; value: string }>(`${base}/reveal`, { method: 'POST', body: JSON.stringify({ key }), signal: ctl.signal })
       if (ctl.signal.aborted) return
@@ -101,6 +117,7 @@ function Secrets({ name }: { name: string }) {
       if (p.kind === 'reauth') void write.refetch()
       setRevealProblem({ key, message: p.kind === 'message' ? p.message : p.kind === 'reauth' ? t.infra.edit.reauth.title : t.infra.edit.failed })
     } finally {
+      revealingKey.current = ''
       setBusy(false)
     }
   }
@@ -146,6 +163,19 @@ function Secrets({ name }: { name: string }) {
     setEditing(key)
     setValue('')
   }
+  /** Closing a row's panel takes away what it shows: the value, a reveal not yet answered, what was typed. */
+  const closeRow = (key: string) => {
+    if (editing === key) {
+      if (value !== '' && !window.confirm(t.infra.secrets.confirmDrop(key))) return
+      setEditing(null)
+      setValue('')
+    }
+    if (revealingKey.current === key) revealing.current?.abort()
+    if (shown?.key === key) hide()
+    if (revealProblem?.key === key) setRevealProblem(null)
+    if (result?.at === 'row' && result.key === key) setResult(null)
+    openRows.close(key)
+  }
   // a value whose row is gone has no box to show it in
   const typed = (value !== '' && !!file?.keys.some((k) => k.name === editing)) || newKey !== '' || newValue !== ''
 
@@ -161,11 +191,47 @@ function Secrets({ name }: { name: string }) {
     </div>
   )
 
-  const row = (k: SecretKey) => (
-    <Fragment key={k.name}>
-      <tr className="border-b align-top last:border-0">
-        <td className="px-4 py-2.5 font-mono text-xs break-all">{k.name}</td>
-        <td className="px-4 py-2.5">
+  const row = (k: SecretKey) => {
+    const open = openRows.isOpen(k.name) || shown?.key === k.name || editing === k.name || revealProblem?.key === k.name || (result?.at === 'row' && result.key === k.name)
+    const panel = `secret-row-${encodeURIComponent(k.name)}`
+    const toggle = () => (open ? closeRow(k.name) : openRows.open(k.name))
+    return (
+      <Fragment key={k.name}>
+        <tr onClick={(e) => rowToggle(toggle).onClick(e)} className={cn(ROW, 'cursor-pointer hover:bg-muted/50')}>
+          <Td className="font-mono text-xs" title={k.name}>
+            {k.name}
+          </Td>
+          <Td plain className="px-1.5 @2xl:px-3">
+            <div className="ml-auto flex min-w-0 justify-end gap-1 @2xl:gap-2">
+              {k.editable ? (
+                <>
+                  {canReveal && file?.canDecrypt && <RowAction name={t.infra.secrets.reveal} of={k.name} icon={<Eye aria-hidden />} disabled={busy || !!stale} onClick={() => void reveal(k.name)} />}
+                  {writable && (
+                    <>
+                      <RowAction name={t.infra.secrets.replace} of={k.name} icon={<Pencil aria-hidden />} disabled={busy || !!stale} onClick={() => replace(k.name)} />
+                      <RowAction
+                        name={t.infra.secrets.delete}
+                        of={k.name}
+                        icon={<Trash2 aria-hidden />}
+                        disabled={busy || !!stale}
+                        onClick={() => {
+                          if (window.confirm(t.infra.secrets.confirmDelete(k.name))) change('row', 'unset', k.name, '')
+                        }}
+                      />
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="hidden min-w-0 truncate text-xs text-muted-foreground @2xl:block" title={t.infra.secrets.notEditable}>
+                  {t.infra.secrets.notEditable}
+                </span>
+              )}
+            </div>
+          </Td>
+          <DetailsTd open={open} panel={panel} name={k.name} onToggle={toggle} />
+        </tr>
+        <PanelRow id={panel} open={open} colSpan={3}>
+          <p className="font-mono break-all">{k.name}</p>
           {shown?.key === k.name && (
             <div className="flex flex-wrap items-center gap-2">
               <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all whitespace-pre-wrap">{shown.value}</code>
@@ -175,7 +241,7 @@ function Secrets({ name }: { name: string }) {
             </div>
           )}
           {revealProblem?.key === k.name && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-destructive">
               {revealProblem.message}
             </p>
           )}
@@ -187,7 +253,7 @@ function Secrets({ name }: { name: string }) {
                 change('row', 'set', k.name, value)
               }}
             >
-              <Textarea autoComplete="off" spellCheck={false} rows={4} aria-label={t.infra.secrets.newValueFor(k.name)} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-w-md font-mono text-xs" />
+              <Textarea autoComplete="off" spellCheck={false} rows={4} aria-label={t.infra.secrets.newValueFor(k.name)} value={value} onChange={(e) => setValue(e.target.value)} className="w-full max-w-md bg-background font-mono text-xs" />
               <Button size="xs" type="submit" disabled={busy || value === ''}>
                 {t.infra.secrets.save}
               </Button>
@@ -196,47 +262,12 @@ function Secrets({ name }: { name: string }) {
               </Button>
             </form>
           )}
-        </td>
-        <td className="px-4 py-2.5 text-right whitespace-nowrap">
-          {k.editable ? (
-            <div className="flex justify-end gap-2">
-              {canReveal && file?.canDecrypt && (
-                <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => void reveal(k.name)}>
-                  <Eye /> {t.infra.secrets.reveal}
-                </Button>
-              )}
-              {writable && (
-                <>
-                  <Button size="xs" variant="outline" disabled={busy || !!stale} onClick={() => replace(k.name)}>
-                    {t.infra.secrets.replace}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busy || !!stale}
-                    onClick={() => {
-                      if (window.confirm(t.infra.secrets.confirmDelete(k.name))) change('row', 'unset', k.name, '')
-                    }}
-                  >
-                    <Trash2 /> {t.infra.secrets.delete}
-                  </Button>
-                </>
-              )}
-            </div>
-          ) : (
-            <span className="text-xs text-muted-foreground">{t.infra.secrets.notEditable}</span>
-          )}
-        </td>
-      </tr>
-      {result?.at === 'row' && result.key === k.name && (
-        <tr className="border-b last:border-0">
-          <td colSpan={3} className="px-4 pb-3">
-            {outcome(result)}
-          </td>
-        </tr>
-      )}
-    </Fragment>
-  )
+          {result?.at === 'row' && result.key === k.name && outcome(result)}
+          {!k.editable && <p className="text-muted-foreground">{t.infra.secrets.notEditable}</p>}
+        </PanelRow>
+      </Fragment>
+    )
+  }
 
   return (
     <>
@@ -293,18 +324,16 @@ function Secrets({ name }: { name: string }) {
             {file.keys.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t.infra.secrets.noKeys}</p>
             ) : (
-              <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-                <table className="w-full border-collapse text-sm">
-                  <thead className="bg-muted/60">
-                    <tr className="border-b text-left text-xs text-muted-foreground">
-                      <th className="h-10 px-4 font-semibold">{t.infra.secrets.columns.key}</th>
-                      <th className="h-10 px-4 font-semibold">{t.infra.secrets.columns.value}</th>
-                      <th className="h-10 px-4" />
-                    </tr>
-                  </thead>
-                  <tbody>{file.keys.map(row)}</tbody>
-                </table>
-              </div>
+              <DataTable label={t.infra.secrets.keysTitle}>
+                <Thead>
+                  <Th>{t.infra.secrets.columns.key}</Th>
+                  <Th className="w-28 @2xl:w-72" srOnly>
+                    {t.infra.secrets.columns.actions}
+                  </Th>
+                  <DetailsTh />
+                </Thead>
+                <tbody>{file.keys.map(row)}</tbody>
+              </DataTable>
             )}
             {/* a deleted key has no row left to say it under */}
             {result?.at === 'row' && !file.keys.some((k) => k.name === result.key) && outcome(result)}

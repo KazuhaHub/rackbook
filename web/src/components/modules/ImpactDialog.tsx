@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import {
   AlertDialog,
@@ -12,16 +13,25 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { t } from '@/i18n'
 import type { Affected, Impact } from '@/lib/modules'
+import { cn } from '@/lib/utils'
 
 function List({ rows }: { rows: Affected[] }) {
+  // a cut label opens to the whole label and id, by click, touch or keyboard
+  const [open, setOpen] = useState('')
   return (
     <ul className="max-h-48 divide-y overflow-auto rounded-lg border text-sm">
       {rows.map((r) => (
-        <li key={r.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5">
-          <span className="min-w-0 truncate font-mono text-xs" title={r.id}>
-            {r.label}
-          </span>
-          <span className="flex items-center gap-2 text-xs text-muted-foreground">
+        <li key={r.id} className={cn('flex items-center justify-between gap-3 px-3', open === r.id ? 'min-h-9 py-1.5' : 'h-9')}>
+          <button
+            type="button"
+            className={cn('min-w-0 cursor-pointer text-left font-mono text-xs', open === r.id ? 'break-all' : 'truncate')}
+            title={`${r.label} (${r.id})`}
+            aria-expanded={open === r.id}
+            onClick={() => setOpen(open === r.id ? '' : r.id)}
+          >
+            {open === r.id ? `${r.label} (${r.id})` : r.label}
+          </button>
+          <span className="flex shrink-0 items-center gap-2 text-xs whitespace-nowrap text-muted-foreground">
             {r.expires}
             <Badge variant={r.effect === 'frozen' ? 'secondary' : 'destructive'}>{r.effect === 'frozen' ? t.modules.impact.frozen : t.modules.impact.maybeRevoked}</Badge>
           </span>

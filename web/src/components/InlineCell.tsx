@@ -13,7 +13,7 @@ import { BoolBadge, CellValue } from './CellValue'
 import { EnumIcon } from './EnumIcon'
 
 const trigger =
-  'group/inline -mx-1.5 inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60'
+  'group/inline -mx-1.5 inline-flex max-w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-left whitespace-nowrap outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60'
 
 function Chevron({ busy }: { busy: boolean }) {
   return busy ? (
@@ -126,7 +126,7 @@ function PickCell({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger render={<button type="button" className={trigger} disabled={busy} aria-label={aria} />}>
-        <CellValue value={value} schema={prop} />
+        <CellValue value={value} schema={prop} inButton />
         <Chevron busy={busy} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-56 gap-0 p-0">
@@ -206,7 +206,7 @@ function DateCell({
       }}
     >
       <PopoverTrigger render={<button type="button" className={trigger} disabled={busy} aria-label={aria} />}>
-        <CellValue value={value} />
+        <CellValue value={value} inButton />
         <Chevron busy={busy} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-56">
