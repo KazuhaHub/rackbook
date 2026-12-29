@@ -1477,7 +1477,7 @@ const messages = {
     emptyBody: '在 rackbook.yml 的 modules: 里添加模块（见 docs/modules.md），它就会出现在这里。',
     notFound: '没有这个模块',
     back: '返回模块列表',
-    types: { entra: 'Entra 同步', notify: '到期提醒', '': '自定义模块' } as Record<string, string>,
+    types: { entra: 'Entra 同步', notify: '到期提醒', certs: '证书同步', '': '自定义模块' } as Record<string, string>,
     columns: { module: '模块', status: '状态', lastRun: '上次运行', next: '下次计划', token: '令牌', target: '写入' },
     status: { ok: '正常', failed: '失败', paused: '已暂停', skipped: '已跳过', never: '未运行' } as Record<string, string>,
     statusHint: {
@@ -1515,7 +1515,7 @@ const messages = {
     runsHint: (n: number) => `最近 ${n} 次`,
     noRuns: '还没有运行记录',
     runCols: { finished: '结束时间', status: '结果', result: '做了什么', took: '用时', error: '错误' },
-    counts: { created: '新增', updated: '更新', revoked: '吊销', sent: '提醒' } as Record<string, string>,
+    counts: { created: '新增', updated: '更新', revoked: '吊销', sent: '提醒', checked: '已检查', problems: '需要处理' } as Record<string, string>,
     nothingDone: '没有变化',
     requestedRun: '手动触发',
     seconds: (n: number) => `${n} 秒`,

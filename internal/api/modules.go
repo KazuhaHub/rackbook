@@ -28,6 +28,7 @@ func (s *server) modulesRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /api/modules/{name}/preview", s.modulePreview)
 	mux.HandleFunc("POST /api/modules/{name}/run-request", s.moduleRunRequest)
 	mux.HandleFunc("POST /api/modules/{name}/runs", s.moduleRuns)
+	mux.HandleFunc("GET /api/modules/{name}/checks", s.moduleChecks)
 }
 
 func (s *server) now() time.Time {
@@ -97,10 +98,7 @@ func (s *server) module(w http.ResponseWriter, r *http.Request) (string, *config
 // defaults of its type.
 func effective(m *config.Module) (times []string, tz string, custom bool) {
 	var set modsettings.Settings = m.ParsedSettings()
-	def := modsettings.DefaultSendAt
-	if m.Type == modsettings.TypeEntra {
-		def = modsettings.DefaultSyncAt
-	}
+	def := modsettings.DefaultTimes(m.Type)
 	if set != nil {
 		times, tz = set.Schedule()
 	}
@@ -150,6 +148,44 @@ type moduleView struct {
 	Due        bool              `json:"due"`     // would run at its next hourly check
 	Keys       []string          `json:"keys"`    // the settings the console edits
 	Effective  map[string]any    `json:"effective"`
+	// Problems and ToHandOver count the last certificate checks a certs module reported, also when a later run failed.
+	Problems   int  `json:"problems"`
+	ToHandOver int  `json:"toHandOver"` // checked records that are still kept by hand
+	Stale      bool `json:"stale"`      // not paused, and no successful run for too long
+}
+
+// stale says a module that is not paused has stopped succeeding. A module that never succeeded is not stale: it says "never", and
+// its failed runs are reported as such.
+func (s *server) stale(paused bool, lastOK time.Time) bool {
+	return !paused && !lastOK.IsZero() && s.now().Sub(lastOK) > modsettings.StaleAfter
+}
+
+// certDetail is the stored detail of a certs module (empty for any other).
+func (s *server) certDetail(name string, m *config.Module) modsettings.CertsDetail {
+	if m.Type == modsettings.TypeCerts {
+		if d := s.o.Modules.Detail(name); d != nil {
+			return *d
+		}
+	}
+	return modsettings.CertsDetail{}
+}
+
+// problems lists the checks that need attention, the longest standing first, so the cut never drops one that was listed before in
+// favour of a newer one.
+func problems(d modsettings.CertsDetail) []modsettings.ModuleProblem {
+	out := []modsettings.ModuleProblem{}
+	for _, c := range d.Checks {
+		if c.Problem {
+			out = append(out, modsettings.ModuleProblem{Record: c.Record, State: c.State, Since: c.Since, Seen: d.Seen, Other: c.Other})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Since.Equal(out[j].Since) {
+			return out[i].Since.Before(out[j].Since)
+		}
+		return out[i].Record < out[j].Record
+	})
+	return out[:min(len(out), modsettings.MaxStatusProblems)]
 }
 
 func (s *server) moduleView(name string, m *config.Module, tokenStatus map[string]string) moduleView {
@@ -174,6 +210,15 @@ func (s *server) moduleView(name string, m *config.Module, tokenStatus map[strin
 	}
 	if ok := s.o.Modules.LastOK(name); !ok.IsZero() {
 		v.LastOK = &ok
+		v.Stale = s.stale(v.Paused, ok)
+	}
+	for _, c := range s.certDetail(name, m).Checks {
+		if c.Problem {
+			v.Problems++
+		}
+		if c.State == modsettings.CertManual {
+			v.ToHandOver++
+		}
 	}
 	if p := s.o.Modules.Pending(name); p != nil {
 		v.RunRequest = &requestOut{ID: p.ID, Requested: p.Requested, By: p.By}
@@ -255,7 +300,7 @@ func (s *server) moduleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cur, ver := modules.Current(m)
-	out := modsettings.Remote{Name: name, Type: m.Type, Settings: cur, Version: ver, LastOK: s.o.Modules.LastOK(name), LastRun: s.o.Modules.LastRun(name), Now: s.now().UTC()}
+	out := modsettings.Remote{Name: name, Type: m.Type, Settings: cur, Version: ver, LastOK: s.o.Modules.LastOK(name), LastRun: s.o.Modules.LastRun(name), Now: s.now().UTC(), Fields: strs(m.Fields)}
 	if p := s.o.Modules.Pending(name); p != nil {
 		out.RunRequest = p.ID
 	}
@@ -379,18 +424,34 @@ func (s *server) moduleRunRequest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"runRequest": requestOut{ID: req.ID, Requested: req.Requested, By: req.By}})
 }
 
+// moduleChecks is what a certs module last found, or null. Administrators only.
+func (s *server) moduleChecks(w http.ResponseWriter, r *http.Request) {
+	if !s.moduleAdmin(w, r) {
+		return
+	}
+	name, m, ok := s.module(w, r)
+	if !ok {
+		return
+	}
+	var out *modsettings.CertsDetail
+	if m.Type == modsettings.TypeCerts {
+		out = s.o.Modules.Detail(name)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // moduleRuns takes a run report. Only the module's own token may send it.
 func (s *server) moduleRuns(w http.ResponseWriter, r *http.Request) {
 	if own, _ := s.callerModule(r); own == "" || own != r.PathValue("name") {
 		writeError(w, http.StatusForbidden, "forbidden", "only the module's own token may report its runs")
 		return
 	}
-	name, _, ok := s.module(w, r)
+	name, m, ok := s.module(w, r)
 	if !ok {
 		return
 	}
-	var run modsettings.Run
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&run); err != nil {
+	var run modsettings.RunReport
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&run); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
@@ -399,10 +460,20 @@ func (s *server) moduleRuns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if run.Certs != nil {
+		if m.Type != modsettings.TypeCerts {
+			writeError(w, http.StatusBadRequest, "bad_request", "only a certs module reports certs")
+			return
+		}
+		if err := run.Certs.Validate(); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+	}
 	if skew := run.Finished.Sub(s.now()); skew > modsettings.SkewWorthLogging {
 		s.log.Warn("module clock is ahead of the server's; run stored as reported", "module", name, "ahead", skew.Round(time.Second).String())
 	}
-	if err := s.o.Modules.AddRun(name, run); err != nil {
+	if err := s.o.Modules.AddReport(name, run); err != nil {
 		s.internal(w, err)
 		return
 	}
@@ -410,7 +481,7 @@ func (s *server) moduleRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 // modulesStatus is the short view rackbook-notify reads: the last run of every
-// module. Administrators and the token of a notify module may read it.
+// module, whether it has stopped, and the certificates that need attention. Administrators and the token of a notify module may read it.
 func (s *server) modulesStatus(w http.ResponseWriter, r *http.Request) {
 	_, m := s.callerModule(r)
 	if !s.isAdmin(r) && (m == nil || m.Type != modsettings.TypeNotify) {
@@ -421,10 +492,11 @@ func (s *server) modulesStatus(w http.ResponseWriter, r *http.Request) {
 	out := []modsettings.ModuleStatus{}
 	for _, n := range sortedModules(cfg) {
 		mod := cfg.Modules[n]
-		st := modsettings.ModuleStatus{Name: n, Type: mod.Type, LastRun: s.o.Modules.LastRun(n)}
+		st := modsettings.ModuleStatus{Name: n, Type: mod.Type, LastRun: s.o.Modules.LastRun(n), LastOK: s.o.Modules.LastOK(n), Problems: problems(s.certDetail(n, mod))}
 		if set := mod.ParsedSettings(); set != nil {
 			st.Paused = set.IsPaused()
 		}
+		st.Stale = s.stale(st.Paused, st.LastOK)
 		out = append(out, st)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"modules": out})

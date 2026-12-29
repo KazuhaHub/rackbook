@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func (c *Config) SecretScanner() *secretscan.Scanner {
 // A module that only reads (rackbook-notify) has neither collection nor
 // fields. Settings are the values an administrator edits in the console.
 type Module struct {
-	// Type says which settings the module has: entra or notify. Load fills it
+	// Type says which settings the module has: entra, notify or certs. Load fills it
 	// in for a module named like a type; any other module without one has no
 	// settings.
 	Type       string         `yaml:"type"`
@@ -194,6 +195,9 @@ func (c *Config) checkModuleSettings(name string, m *Module) error {
 	}
 	if m.Type == modsettings.TypeEntra && m.ReadOnly() {
 		return fmt.Errorf("modules.%s: an entra module writes records, so it needs collection and fields", name)
+	}
+	if m.Type == modsettings.TypeCerts && (m.ReadOnly() || !slices.Contains(m.Fields, "expires")) {
+		return fmt.Errorf("modules.%s: a certs module writes records, so it needs collection, and fields with expires among them", name)
 	}
 	s, err := modsettings.DecodeAndValidate(m.Type, m.Settings, func(col string) bool { return c.Collection(col) != nil })
 	if err != nil {

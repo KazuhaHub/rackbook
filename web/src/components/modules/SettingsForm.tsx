@@ -103,6 +103,10 @@ function toSettings(type: string, d: Draft, base: ModuleSettings): ModuleSetting
     // an unchanged choice keeps the stored spelling (an older rackbook-notify knows only en and zh)
     out.language = typeof base.language === 'string' && notifyLanguage(base.language) === d.language ? base.language : d.language
     out.collections = d.collections
+  } else if (type === 'certs') {
+    out.sync_at = d.times
+    // the form does not edit the monitored certificates; a save must keep them
+    out.certificates = base.certificates
   } else {
     out.sync_at = d.times
     out.service_principals = d.servicePrincipals ? (base.service_principals === true ? true : undefined) : false
@@ -220,7 +224,7 @@ export function SettingsForm({
             <p className="text-xs text-muted-foreground">{s.collectionsHint}</p>
           </fieldset>
         </>
-      ) : (
+      ) : m.type === 'certs' ? null : (
         <>
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div className="space-y-1">

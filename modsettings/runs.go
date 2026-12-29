@@ -21,12 +21,16 @@ const MaxRuns = 30
 const MaxErrorLen = 300
 
 // Counts is what a run did. Only the counts that apply to the module are set:
-// entra creates, updates and revokes records, notify sends messages.
+// entra creates, updates and revokes records, notify sends messages, certs
+// checks certificates, updates records and counts those with a problem.
 type Counts struct {
 	Created int `json:"created"`
 	Updated int `json:"updated"`
 	Revoked int `json:"revoked"`
 	Sent    int `json:"sent"`
+	Checked int `json:"checked"`
+	// Problems is how many of the checked certificates need attention.
+	Problems int `json:"problems"`
 }
 
 // Run is one run of a module, as the module reports it with
@@ -82,7 +86,7 @@ func (r *Run) Validate(now time.Time) error {
 	if r.Finished.After(now.Add(MaxClockSkew)) {
 		return errors.New("finished is more than 24 hours in the future")
 	}
-	for _, n := range []int{r.Counts.Created, r.Counts.Updated, r.Counts.Revoked, r.Counts.Sent} {
+	for _, n := range []int{r.Counts.Created, r.Counts.Updated, r.Counts.Revoked, r.Counts.Sent, r.Counts.Checked, r.Counts.Problems} {
 		if n < 0 || n > 1_000_000_000 {
 			return errors.New("counts must be between 0 and 1000000000")
 		}
@@ -108,6 +112,8 @@ type Remote struct {
 	LastOK  time.Time `json:"lastOk"`
 	LastRun *Run      `json:"lastRun"`
 	Now     time.Time `json:"now"`
+	// Fields are the fields of a record the module may write (its `fields` in rackbook.yml).
+	Fields []string `json:"fields"`
 }
 
 // ModuleStatus is one entry of GET /api/modules/status.
@@ -116,4 +122,27 @@ type ModuleStatus struct {
 	Type    string `json:"type"`
 	Paused  bool   `json:"paused"`
 	LastRun *Run   `json:"lastRun"`
+	// Stale says the module is not paused and its last successful run is too old (StaleAfter).
+	Stale bool `json:"stale"`
+	// LastOK is when the module last started a successful run (zero = never).
+	LastOK time.Time `json:"lastOk"`
+	// Problems are the records whose certificate needs attention, the oldest first, at most MaxStatusProblems.
+	Problems []ModuleProblem `json:"problems"`
 }
+
+// ModuleProblem is one record of a certs module that needs attention.
+type ModuleProblem struct {
+	Record string    `json:"record"`
+	State  string    `json:"state"`
+	Since  time.Time `json:"since"`
+	// Seen is when the server last received a check that found it. Seen minus Since is how long checks have confirmed
+	// the problem; unlike the age of Since it does not grow while the module does not check.
+	Seen  time.Time `json:"seen"`
+	Other string    `json:"other,omitempty"` // the other record, for state duplicate
+}
+
+// MaxStatusProblems is how many problems of one module GET /api/modules/status lists.
+const MaxStatusProblems = 50
+
+// StaleAfter is how old the last successful run of a module that is not paused may be before the module counts as stopped.
+const StaleAfter = 48 * time.Hour

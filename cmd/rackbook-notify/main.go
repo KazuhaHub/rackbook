@@ -58,16 +58,16 @@ func (n *notifier) run(ctx context.Context) error {
 	}
 	due, next := plan(state, res.Items, n.cfg.Thresholds)
 	next.Recipients = state.Recipients
-	failures, seen := n.failures(ctx, state)
+	alerts, seen := n.alerts(ctx, state)
 	next.FailedSeen = seen
-	if len(due) == 0 && len(failures) == 0 {
+	if len(due) == 0 && alerts.count() == 0 {
 		n.log.Info("no reminders due", "listed", len(res.Items))
 		if n.dryRun {
 			return nil
 		}
 		return saveState(n.statePath, next)
 	}
-	digest := buildDigestWith(n.cfg.Language, n.cfg.Rackbook.URL, due, failures)
+	digest := buildDigestWith(n.cfg.Language, n.cfg.Rackbook.URL, due, alerts)
 	text := digest.Subject + "\n\n" + digest.Body
 	if n.dryRun {
 		fmt.Fprintf(n.out, "Subject: %s\n\n%s", digest.Subject, digest.Body)
@@ -85,7 +85,7 @@ func (n *notifier) run(ctx context.Context) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("email: %w", err))
 		} else {
-			n.log.Info("email sent", "items", len(due), "failed_modules", len(failures))
+			n.log.Info("email sent", "items", len(due), "failed_modules", len(alerts.failed), "certificates", len(alerts.problems), "stopped_modules", len(alerts.stale))
 		}
 	}
 	if w := n.cfg.Webhook; w != nil {
@@ -100,13 +100,13 @@ func (n *notifier) run(ctx context.Context) error {
 		if err != nil {
 			errs = append(errs, err)
 		} else {
-			n.log.Info("webhook sent", "items", len(due), "failed_modules", len(failures))
+			n.log.Info("webhook sent", "items", len(due), "failed_modules", len(alerts.failed), "certificates", len(alerts.problems), "stopped_modules", len(alerts.stale))
 		}
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	n.sent = len(due) + len(failures)
+	n.sent = len(due) + alerts.count()
 	return saveState(n.statePath, next)
 }
 

@@ -26,8 +26,10 @@ type State struct {
 	// Recipients are the addresses the last mail went to; a change is announced
 	// once to the old and the new addresses (recipients.go).
 	Recipients []string `json:"recipients,omitempty"`
-	// FailedSeen holds, per module, the finish time of the failed run that a
-	// digest already reported, so one failure is reported once.
+	// FailedSeen holds what a digest already reported, so it is reported once:
+	// per module the finish time of the failed run; per "<module>/<record>"
+	// the state of a certificate problem; per "<module>/stale" the last success
+	// of a module that stopped.
 	FailedSeen map[string]string `json:"failed_seen,omitempty"`
 }
 

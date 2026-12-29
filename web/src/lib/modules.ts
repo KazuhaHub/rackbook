@@ -2,7 +2,7 @@
 // Nothing here imports the app, so scripts/check-modules.mts can run it with node.
 
 export type RunStatus = 'ok' | 'failed' | 'skipped'
-export type RunCounts = { created: number; updated: number; revoked: number; sent: number }
+export type RunCounts = { created: number; updated: number; revoked: number; sent: number; checked?: number; problems?: number }
 export type ModuleRun = {
   started: string
   finished: string
@@ -12,7 +12,7 @@ export type ModuleRun = {
   run_request?: string
 }
 export type ModuleSettings = Record<string, unknown>
-export type ModuleType = '' | 'entra' | 'notify'
+export type ModuleType = '' | 'entra' | 'notify' | 'certs'
 export type TokenState = 'active' | 'revoked' | 'expired' | 'missing'
 
 export type ModuleView = {
@@ -193,8 +193,9 @@ export function tone(m: Pick<ModuleView, 'status' | 'paused'>): Tone {
 /** Modules that need a look: the last run failed. */
 export const failedCount = (mods: Pick<ModuleView, 'status'>[]) => mods.filter((m) => m.status === 'failed').length
 
-/** What a run did, for the module's kind: entra writes records, notify sends reminders. */
-export function countParts(c: RunCounts, type: ModuleType): { key: 'created' | 'updated' | 'revoked' | 'sent'; n: number }[] {
-  const keys: ('created' | 'updated' | 'revoked' | 'sent')[] = type === 'notify' ? ['sent'] : type === 'entra' ? ['created', 'updated', 'revoked'] : ['created', 'updated', 'revoked', 'sent']
+/** What a run did, for the module's kind: entra writes records, notify sends reminders, certs checks certificates. */
+export function countParts(c: RunCounts, type: ModuleType): { key: keyof RunCounts; n: number }[] {
+  const keys: (keyof RunCounts)[] =
+    type === 'notify' ? ['sent'] : type === 'entra' ? ['created', 'updated', 'revoked'] : type === 'certs' ? ['checked', 'updated', 'problems'] : ['created', 'updated', 'revoked', 'sent']
   return keys.map((key) => ({ key, n: c[key] ?? 0 }))
 }

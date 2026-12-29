@@ -40,7 +40,20 @@ func (c *Client) ReportRun(ctx context.Context, name string, run modsettings.Run
 	return c.do(ctx, http.MethodPost, "/api/modules/"+url.PathEscape(name)+"/runs", run, nil)
 }
 
-// ModuleStatus reads GET /api/modules/status: the last run of every module.
+// ReportDetail sends a run with what it found. A server that refuses the
+// detail (400, or 413 for a body too large for it or a proxy in front) gets
+// the run alone, so the run is never lost. dropped is why the detail was left
+// out (nil when it was sent); err says the run itself was not reported.
+func (c *Client) ReportDetail(ctx context.Context, name string, rep modsettings.RunReport) (dropped, err error) {
+	err = c.do(ctx, http.MethodPost, "/api/modules/"+url.PathEscape(name)+"/runs", rep, nil)
+	var e *Error
+	if rep.Certs != nil && errors.As(err, &e) && (e.Status == http.StatusBadRequest || e.Status == http.StatusRequestEntityTooLarge) {
+		return err, c.ReportRun(ctx, name, rep.Run)
+	}
+	return nil, err
+}
+
+// ModuleStatus reads GET /api/modules/status: the state of every module.
 // Only the token of a notify module may.
 func (c *Client) ModuleStatus(ctx context.Context) ([]modsettings.ModuleStatus, error) {
 	var out struct {

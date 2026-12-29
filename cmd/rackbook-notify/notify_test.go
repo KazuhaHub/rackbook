@@ -761,7 +761,7 @@ func TestConfigLanguages(t *testing.T) {
 func TestDigestTextTraditional(t *testing.T) {
 	due := []rbclient.Item{item("credentials", "a", "2026-11-10", -8), item("hosts", "h1", "2026-12-01", 13)}
 	fin := time.Date(2026, 11, 18, 4, 0, 5, 0, time.UTC)
-	d := buildDigestWith("zh-TW", "https://rb.example", due, []modsettings.ModuleStatus{{Name: "entra", LastRun: &modsettings.Run{Finished: fin, Status: "failed"}}})
+	d := buildDigestWith("zh-TW", "https://rb.example", due, alerts{failed: []modsettings.ModuleStatus{{Name: "entra", LastRun: &modsettings.Run{Finished: fin, Status: "failed"}}}})
 	if d.Subject != "Rackbook：1 筆已過期，1 筆即將到期，1 個模組執行失敗" {
 		t.Fatal(d.Subject)
 	}

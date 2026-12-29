@@ -157,7 +157,7 @@ A module that writes keeps to these rules; for modules listed in `modules:`
 ```yaml
 modules:
   entra:                       # the module's name = the source value it writes
-    type: entra                # entra or notify: which settings the console edits (section 7)
+    type: entra                # entra, notify or certs: which settings the console edits (section 7)
     token: entra-sync          # the Rackbook API token it uses
     collection: credentials    # the one collection it may write
     fields: [kind, self_signed, purpose, expires, not_before, kid, ids, revoked]
@@ -516,8 +516,9 @@ push the real history out.
 
 Each run is reported with its start and end time, a result (`ok`, `failed` or
 `skipped`), counts (`created`, `updated`, `revoked` for entra; `sent` for
-notify), a short error text and, when it answers one, the id of the "run now"
-request.
+notify; `checked`, `updated`, `problems` for certs), a short error text and,
+when it answers one, the id of the "run now" request. A `certs` module also
+reports what it found for every certificate ([api.md](api.md#modules-panel)).
 
 The times are checked against the server's clock. A run whose `finished` is
 ahead of the server (a module host with a fast clock) is accepted and its times
@@ -533,7 +534,13 @@ the same `--state-dir` that keeps `token-use.json` (written to a temporary file
 and renamed, so a crash cannot leave half a file; it holds no secrets).
 Without `--state-dir` the history and the waiting requests live in memory and
 are lost when the server restarts; the page says so. Only the module's own
-token may report its runs.
+token may report its runs. The last certificate checks are kept apart, in
+`<state-dir>/module-certs.json`, so `modules.json` stays small; a run that
+carries none (a failed one, say) leaves them in place, and each check keeps the
+time since which it has been in its state. The server also remembers when each
+module last succeeded, after that run has left the last 30. A module that is
+not paused and whose last successful run started more than 48 hours ago is
+**stale**.
 
 A module whose last run failed is red in the list and in the sidebar, and its
 error is shown on its page. `rackbook-notify` also puts failed runs of the
@@ -543,7 +550,9 @@ other modules into its digest (7.6).
 
 The button stores one pending request (an id) in the state file. The module
 sees it at its next hourly check, runs, and reports the run with that id, which
-clears the request. Asking again while one waits does not queue a second.
+clears the request. Asking again while one waits does not queue a second: the
+waiting request gets a new id, so a run that was already in progress cannot
+clear it, and the module runs once more.
 A paused module cannot be asked; resume it first. It takes up to an hour,
 because nothing connects to the module; the page says "waiting".
 
@@ -572,7 +581,7 @@ active record of the module as "may be revoked"; `rackbook-entra --dry-run`
 gives the exact list. The server also refuses an unconfirmed risky change
 (`422 confirm_required`), so a script cannot skip the question.
 
-### 7.6 Recipients, and failures in the digest
+### 7.6 Recipients, and module problems in the digest
 
 When a successful fetch of the settings shows a recipient list that differs
 from the one the module remembers (in its local state file, `recipients`), it
@@ -597,6 +606,17 @@ reachable again, only a real difference to the remembered list is announced.
 For the failed-run lines the notify module reads `GET /api/modules/status` with
 its own token. Only a module of `type: notify` and administrators may read it.
 Each failed run is reported once.
+
+The same answer adds two more sections to the digest:
+
+- **certificates that need attention**, from a `certs` module's checks: the
+  record, what is wrong and a link to the module's page. A problem is listed
+  once a check at least 20 hours after the one that first found it still finds
+  it (the next daily check, not a "run now" soon after). A single failed check
+  sends nothing, even if the module is then paused, stops, or its later runs
+  fail before checking. It is listed again only if its state changes and the
+  new one is confirmed the same way;
+- **modules that have stopped** (stale, 7.3), once per last successful run.
 
 ### 7.7 Migrating from local config
 

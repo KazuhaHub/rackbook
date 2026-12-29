@@ -1482,7 +1482,7 @@ const messages = {
     emptyBody: 'Add a module under modules: in rackbook.yml (see docs/modules.md) and it will appear here.',
     notFound: 'No such module',
     back: 'Back to modules',
-    types: { entra: 'Entra sync', notify: 'Expiry reminders', '': 'Custom module' } as Record<string, string>,
+    types: { entra: 'Entra sync', notify: 'Expiry reminders', certs: 'Certificate sync', '': 'Custom module' } as Record<string, string>,
     columns: { module: 'Module', status: 'Status', lastRun: 'Last run', next: 'Next run', token: 'Token', target: 'Writes to' },
     status: { ok: 'OK', failed: 'Failed', paused: 'Paused', skipped: 'Skipped', never: 'Never run' } as Record<string, string>,
     statusHint: {
@@ -1520,7 +1520,7 @@ const messages = {
     runsHint: (n: number) => `Last ${n} ${pick(n, 'run', 'runs')}`,
     noRuns: 'No runs yet',
     runCols: { finished: 'Finished', status: 'Result', result: 'What it did', took: 'Duration', error: 'Error' },
-    counts: { created: 'Created', updated: 'Updated', revoked: 'Revoked', sent: 'Reminders' } as Record<string, string>,
+    counts: { created: 'Created', updated: 'Updated', revoked: 'Revoked', sent: 'Reminders', checked: 'Checked', problems: 'Problems' } as Record<string, string>,
     nothingDone: 'No changes',
     requestedRun: 'Triggered manually',
     seconds: (n: number) => `${n} ${pick(n, 'second', 'seconds')}`,
