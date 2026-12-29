@@ -1,19 +1,19 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react'
+import { Plus, Search } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
 import { t } from '@/i18n'
 import { useInlineEdit } from '@/hooks/use-inline-edit'
 import { usePageSize } from '@/hooks/use-page-size'
 import { rowClass, useRowNav } from '@/hooks/use-row-nav'
 import { defaultColumns, fieldText, fieldTitle, looksMono, recordHref, str } from '@/lib/ledger'
-import { filterRows, PAGE_SIZES, paginate } from '@/lib/tableView'
+import { filterRows, paginate } from '@/lib/tableView'
 import type { Backref, Collection, LedgerRecord } from '@/lib/types'
 import { useRefLookups } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
 import { RETURN_PARAM } from '@/lib/recordUrl'
+import { PageSizeSelect, Pager } from './Pager'
 import { RecordCell } from './RecordCell'
 
 /** The backref columns of a collection: the ref rule's backref_columns, else the list columns, without the referencing field. */
@@ -90,23 +90,13 @@ export function BackrefTable({
             className="h-8 pl-8"
           />
         </div>
-        <label className="flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
-          {t.show.perPage}
-          <NativeSelect
-            value={size}
-            onChange={(e) => {
-              setSize(Number(e.target.value))
-              setPage(1)
-            }}
-            className="h-8 w-20 text-sm"
-          >
-            {PAGE_SIZES.map((n) => (
-              <option key={n} value={n}>
-                {n === 0 ? t.show.pageAll : n}
-              </option>
-            ))}
-          </NativeSelect>
-        </label>
+        <PageSizeSelect
+          size={size}
+          onSize={(n) => {
+            setSize(n)
+            setPage(1)
+          }}
+        />
         {editable && !generic && (
           <Button size="sm" variant="outline" className="ml-auto" render={<Link to={`/c/${encodeURIComponent(col.name)}/-/new?${prefill}`} />}>
             <Plus /> {t.show.addRelated}
@@ -160,22 +150,7 @@ export function BackrefTable({
               </tbody>
             </table>
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-            <span>{t.show.pageRange(view.from, view.to, view.total, records.length)}</span>
-            {view.pages > 1 && (
-              <span className="flex items-center gap-1">
-                <Button variant="outline" size="icon-sm" aria-label={t.show.prevPage} disabled={view.page <= 1} onClick={() => setPage(view.page - 1)}>
-                  <ChevronLeft />
-                </Button>
-                <span className="px-1">
-                  {view.page} / {view.pages}
-                </span>
-                <Button variant="outline" size="icon-sm" aria-label={t.show.nextPage} disabled={view.page >= view.pages} onClick={() => setPage(view.page + 1)}>
-                  <ChevronRight />
-                </Button>
-              </span>
-            )}
-          </div>
+          <Pager view={view} total={records.length} onPage={setPage} />
         </>
       )}
     </div>

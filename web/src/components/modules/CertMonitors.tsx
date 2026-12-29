@@ -10,7 +10,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
-import { useScrollTop } from '@/hooks/use-host-filter'
+import { PageSizeSelect, Pager } from '@/components/Pager'
+import { usePageSize } from '@/hooks/use-page-size'
 import { t } from '@/i18n'
 import { errorMessage } from '@/lib/api'
 import {
@@ -33,13 +34,14 @@ import {
   type CertRow,
   type FoundRow,
 } from '@/lib/certMonitors'
+import { paginate } from '@/lib/tableView'
 import type { ModuleView } from '@/lib/modules'
 import { modulesKey, useCertChecks, useCertRecords, useModules } from '@/lib/modulesApi'
 import { useMeta } from '@/providers/meta'
 import { ApplyDialog, HandoverAllDialog } from './ApplyDialog'
 import { useCertActions } from './certActions'
 import { Found, Orphans } from './CertExtras'
-import { CertHeader, CertListRow, type RowActions } from './CertList'
+import { CertTable, type RowActions } from './CertList'
 import { CertMonitorDialog, type MonitorEdit } from './CertMonitorDialog'
 
 const FILTER_TEXT: Record<CertFilter, 'filterAll' | 'filterProblem' | 'filterManual' | 'filterFileOnly' | 'filterOk'> = {
@@ -105,12 +107,47 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const search = useRef<HTMLInputElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  // a check that has run may have changed records
+  const finished = m.lastRun?.finished
+  const last = useRef(finished)
+  useEffect(() => {
+    if (last.current === finished) return
+    last.current = finished
+    void qc.invalidateQueries({ queryKey: [...modulesKey, m.name, 'checks'] })
+    void qc.invalidateQueries({ queryKey: ['rb', 'certRecords'] })
+  }, [finished, m.name, qc])
+
+  const detail = checks.data ?? null
+  const rows = certRows({ settings: m.settings, detail, records: records.data ?? [], module: m.name })
+  const shown = filterCertRows(rows, list.filter, list.text)
+  const [size, setSize] = usePageSize(`module.${m.name}`)
+  const [page, setPage] = useState(1)
+  // another search or filter starts on the first page; a page that is gone gives way to the last one
+  const query = `${list.filter}\n${list.text}`
+  const [queried, setQueried] = useState(query)
+  const asked = queried === query ? page : 1
+  let view = paginate(shown, asked, size)
+  // the open rows and the focused one. A refresh that reorders the list takes the page along with the row being read; a page,
+  // search or filter that the person chose does not.
+  const [openRows, setOpenRows] = useState<string[]>([])
+  const [focused, setFocused] = useState('')
+  const [held, setHeld] = useState({ at: '', ids: [] as string[] })
+  const place = (p: number) => `${query}\n${size}\n${p}`
+  if (held.at === place(asked)) {
+    const i = shown.findIndex((r) => r.id === held.ids.find((id) => shown.some((x) => x.id === id)))
+    if (i >= 0 && size > 0 && !view.items.includes(shown[i])) view = paginate(shown, Math.floor(i / size) + 1, size)
+  }
+  const reading = [focused, ...openRows.toReversed()].filter((id) => view.items.some((r) => r.id === id))
+  if (held.at !== place(view.page) || held.ids.join('\n') !== reading.join('\n')) setHeld({ at: place(view.page), ids: reading })
+  if (queried !== query) setQueried(query)
+  if (page !== view.page) setPage(view.page)
   // where the focus was when an action began: what had it, and its row
   const from = useRef<{ opener: Element | null; row: string; at: number } | null>(null)
   const rowButtons = () => [...document.querySelectorAll<HTMLElement>('[data-cert-row]')]
   const remember = (row = '') => {
     const at = rowButtons().findIndex((b) => b.dataset.certRow === row)
-    from.current = { opener: document.activeElement, row, at }
+    // its place in the whole list: the page may not be the same one afterwards
+    from.current = { opener: document.activeElement, row, at: at < 0 ? at : view.from - 1 + at }
   }
   /** The control that began the action while it is still there, else its row, the row now in its place, or the search box. */
   const focusTarget = (): HTMLElement | true => {
@@ -118,7 +155,7 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
     if (!f) return true
     if (f.opener instanceof HTMLElement && f.opener !== document.body && f.opener.isConnected && !f.opener.matches(':disabled')) return f.opener
     const buttons = rowButtons()
-    return buttons.find((b) => b.dataset.certRow === f.row) ?? (f.at >= 0 ? buttons[Math.min(f.at, buttons.length - 1)] : undefined) ?? search.current ?? heading.current ?? true
+    return buttons.find((b) => b.dataset.certRow === f.row) ?? (f.at >= 0 ? buttons[Math.max(0, Math.min(f.at - (view.from - 1), buttons.length - 1))] : undefined) ?? search.current ?? heading.current ?? true
   }
   // a write removes or disables the button that began it; once it is done the focus goes back into the list
   useEffect(() => {
@@ -133,21 +170,6 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
     }, 50)
     return () => clearTimeout(timer)
   })
-
-  // a check that has run may have changed records
-  const finished = m.lastRun?.finished
-  const last = useRef(finished)
-  useEffect(() => {
-    if (last.current === finished) return
-    last.current = finished
-    void qc.invalidateQueries({ queryKey: [...modulesKey, m.name, 'checks'] })
-    void qc.invalidateQueries({ queryKey: ['rb', 'certRecords'] })
-  }, [finished, m.name, qc])
-
-  const detail = checks.data ?? null
-  const rows = certRows({ settings: m.settings, detail, records: records.data ?? [], module: m.name })
-  const shown = filterCertRows(rows, list.filter, list.text)
-  const box = useScrollTop(`${list.filter}\n${list.text}`)
 
   if (!col) return null
   if (checks.isPending || records.isPending) return <Skeleton className="mb-8 h-64 w-full" />
@@ -179,7 +201,6 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
   const orphans = orphanRecords(records.data, m.settings, m.name)
   const found = unmonitoredFound(detail, m.settings)
   const monitored = monitorsOf(m.settings)
-  const many = rows.length > 8
 
   const open = (next: Dialog, row = '') => {
     remember(row)
@@ -280,8 +301,8 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
         />
       ) : (
         <>
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <div className="relative w-full sm:w-72">
+          <div className="mb-2 flex flex-wrap items-center gap-2 @min-[47rem]:flex-nowrap">
+            <div className="relative w-full @min-[47rem]:max-w-72 @min-[47rem]:min-w-0 @min-[47rem]:flex-1">
               <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input ref={search} value={list.text} onChange={(e) => list.setText(e.target.value)} aria-label={c.search} placeholder={c.search} autoComplete="off" spellCheck={false} className="h-8 px-8" />
               {list.text && (
@@ -299,14 +320,14 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
                 </Button>
               )}
             </div>
-            <div role="group" aria-label={c.colState} className="flex flex-wrap gap-1">
+            <div role="group" aria-label={c.colState} className="flex flex-wrap gap-1 @min-[47rem]:ml-auto @min-[47rem]:shrink-0 @min-[47rem]:flex-nowrap">
               {CERT_FILTERS.map((f) => (
                 <Button
                   key={f}
                   size="sm"
                   variant={list.filter === f ? 'secondary' : 'ghost'}
                   aria-pressed={list.filter === f}
-                  className={`${list.filter === f ? 'border-primary/50' : ''} ${f === 'problem' && counts[f] > 0 ? 'text-destructive hover:text-destructive' : ''}`}
+                  className={`h-8 ${list.filter === f ? 'border-primary/50' : ''} ${f === 'problem' && counts[f] > 0 ? 'text-destructive hover:text-destructive' : ''}`}
                   onClick={() => list.setFilter(f)}
                 >
                   {c[FILTER_TEXT[f]]}
@@ -333,16 +354,24 @@ export function CertMonitors({ module: m, writeMode, locked }: { module: ModuleV
               }
             />
           ) : (
-            <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
-              <CertHeader />
-              <div ref={box} role="group" aria-label={c.title} tabIndex={many ? 0 : undefined} className={`outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset ${many ? 'max-h-[min(36rem,70dvh)] overflow-y-auto' : ''}`}>
-                <ul className="divide-y">
-                  {shown.map((row) => (
-                    <CertListRow key={row.id} row={row} certs={detail?.certs ?? []} collection={col.name} actions={rowActions} />
-                  ))}
-                </ul>
-              </div>
-            </div>
+            <>
+              <CertTable
+                rows={view.items}
+                certs={detail?.certs ?? []}
+                collection={col.name}
+                actions={rowActions}
+                state={{ open: openRows, onToggle: (id) => setOpenRows((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id])), onFocusRow: setFocused }}
+              />
+              <Pager view={view} total={rows.length} onPage={setPage}>
+                <PageSizeSelect
+                  size={size}
+                  onSize={(n) => {
+                    setSize(n)
+                    setPage(1)
+                  }}
+                />
+              </Pager>
+            </>
           )}
         </>
       )}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
+import { ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -267,18 +268,34 @@ export function HandoverAllDialog({ rows, module, col, records, actions, onClose
           </DialogDescription>
         </DialogHeader>
         <ul tabIndex={0} className="min-h-0 flex-1 divide-y overflow-y-auto rounded-lg border outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-          {plans.map(({ row, plan }) => (
-            <li key={row.id} className="px-3 py-1.5 text-xs">
-              <div className="font-mono font-medium break-all">{row.label}</div>
-              {plan.changes.map((ch) => (
-                <div key={ch.field} className="break-all text-muted-foreground">
-                  {fieldTitle(col.schema.properties?.[ch.field], ch.field)}
-                  {t.common.colon}
-                  {shownValue(ch.from)} → {shownValue(ch.to)}
-                </div>
-              ))}
-            </li>
-          ))}
+          {plans.map(({ row, plan }) => {
+            const fields = plan.changes.map((ch) => fieldTitle(col.schema.properties?.[ch.field], ch.field)).join(t.common.listSep)
+            return (
+              // one line for each record; what changes in it opens under the line
+              <li key={row.id} className="text-xs">
+                <details className="group">
+                  <summary className="flex h-9 cursor-pointer list-none items-center gap-2 px-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+                    <ChevronRight aria-hidden className="size-3.5 shrink-0 group-open:rotate-90" />
+                    <span className="min-w-0 truncate font-mono font-medium" title={row.label}>
+                      {row.label}
+                    </span>
+                    <span className="ml-auto max-w-[60%] shrink-0 truncate text-muted-foreground" title={fields}>
+                      {fields}
+                    </span>
+                  </summary>
+                  <div className="px-3 pb-2 pl-8">
+                    {plan.changes.map((ch) => (
+                      <div key={ch.field} className="break-all text-muted-foreground">
+                        {fieldTitle(col.schema.properties?.[ch.field], ch.field)}
+                        {t.common.colon}
+                        {shownValue(ch.from)} → {shownValue(ch.to)}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              </li>
+            )
+          })}
         </ul>
         {saving && (
           <p role="status" className="tabular-nums">
