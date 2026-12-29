@@ -104,7 +104,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	log.Info("starting", "version", version, "once", once, "dry_run", dry, "force", force)
 	for {
 		failed := a.cycle(ctx, options{dry: dry, force: force})
-		force = false // --force asks for one check, not one every minute
+		force = false // the flag asks for one check, not one every minute
 		if once || dry {
 			if failed {
 				return exitFailed
