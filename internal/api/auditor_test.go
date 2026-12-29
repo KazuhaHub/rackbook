@@ -255,6 +255,8 @@ var infraRouteClass = map[string]string{
 	"GET /api/infra/groups":                           "read",
 	"GET /api/infra/ssh-keys":                         "read",
 	"POST /api/infra/ssh-keys/inspect":                "secret",
+	"GET /api/infra/ssh-keys/proposals":               "secret",
+	"DELETE /api/infra/ssh-keys/proposals/{id}":       "secret",
 	"POST /api/infra/ssh-keys":                        "write",
 	"GET /api/infra/hosts/{name}/vars":                "secret",
 	"GET /api/infra/hosts/{name}/secrets":             "secret",
@@ -319,7 +321,7 @@ func TestInfraRouteClasses(t *testing.T) {
 
 	head := s.remote(t, "%H")
 	base := s.base(t, "alpha")
-	fill := strings.NewReplacer("{name}", "alpha", "{feature}", "demo", "{hash}", head)
+	fill := strings.NewReplacer("{name}", "alpha", "{feature}", "demo", "{hash}", head, "{id}", "no-such-id")
 	bodies := map[string]map[string]any{
 		"reveal": {"key": "cloudflare_dns_token"}, "set": {"base": base, "key": "k", "value": sNewValue},
 		"unset": {"base": base, "key": "cloudflare_dns_token"}, "reencrypt": {"base": base},

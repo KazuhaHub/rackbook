@@ -45,6 +45,8 @@ export type SSHAdminState = {
   problems: Issue[]
 }
 export type SSHKeyInfo = { key: string; type: string; fingerprint: string; comment?: string }
+/** A public key an AI client proposed with the caller's account; it waits in the server's memory. */
+export type SSHProposal = { id: string; name: string; key: string; type: string; client: string; expiresInSeconds: number }
 export type WriteState = { enabled: boolean; secrets?: boolean; fresh: boolean; signedInAt?: string; maxAgeSeconds: number; method?: string; signin?: string; reason?: string }
 
 /** How to renew the sign-in, from the write state of the server. */
@@ -93,6 +95,18 @@ async function readSSHKeys(): Promise<SSHAdminState & { head?: string }> {
 }
 
 export const useInfraSSHKeys = (enabled: boolean) => useQuery({ queryKey: ['rb', 'infra', 'ssh-keys'], queryFn: readSSHKeys, enabled, ...quiet })
+
+export const sshProposalsKey = ['rb', 'infra', 'ssh-proposals']
+/** The caller's own waiting keys. One may arrive while the page is open, so they are asked for again. */
+export const useSSHProposals = (enabled: boolean) =>
+  useQuery({
+    queryKey: sshProposalsKey,
+    queryFn: async () => (await apiFetch<{ proposals: SSHProposal[] }>('/infra/ssh-keys/proposals')).proposals,
+    enabled,
+    ...quiet,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+  })
 
 /** The English-free text of an issue: the translation of its code, else the server's message. */
 export function issueText(i: Issue): string {

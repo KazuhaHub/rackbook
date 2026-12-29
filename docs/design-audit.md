@@ -105,6 +105,7 @@ Events (each with `time`, `identity`, `method` and `addr` where known):
 | `role_changed` | `from`, `to`, `auditor_from`, `auditor_to`, `cause`: `config` (seen at the person's next request after a `rackbook.yml` commit) or `sign_in` (seen at sign-in, which is when different groups or app roles show; section 4, as built) |
 | `write_refused` | `area` (ledger / infra), `code` (`conflict`, `stale_login`, `forbidden`, `checks_failed`, …) |
 | `secret_revealed`, `secret_reveal_refused`, `reencrypted` | `host`, `key` (never the value) |
+| `ssh_key_proposed` | `area` (infra); `detail` has `name:`, `fingerprint:` and `client:`; only a new proposal over MCP (`sshkeys_propose`) is recorded |
 | `accept_remote`, `history_rewritten` | the commits involved |
 | `commit` | `area`, `repo`, `hash`, `record` (written after Rackbook's own push succeeds; this is what makes a commit *verified*, 3.2) |
 

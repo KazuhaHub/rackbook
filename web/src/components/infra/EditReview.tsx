@@ -157,7 +157,7 @@ export function ProblemView({ problem: p, keep, onReload, onRenewed, reloadLabel
 type Flow = ReturnType<typeof useEditFlow>
 
 /** The diff and the checks of one review, with the secret-scan tick, which starts unticked for every review. */
-function ReviewBody({ flow, commitLabel, closeLabel }: { flow: Flow; commitLabel: string; closeLabel: string }) {
+function ReviewBody({ flow, summary, commitLabel, closeLabel }: { flow: Flow; summary?: React.ReactNode; commitLabel: string; closeLabel: string }) {
   const [confirm, setConfirm] = useState(false)
   const { phase, outcome: o } = flow.state
   const busy = phase === 'committing'
@@ -166,6 +166,7 @@ function ReviewBody({ flow, commitLabel, closeLabel }: { flow: Flow; commitLabel
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
         {o && (
           <>
+            {summary}
             <DiffView diffs={o.diffs} />
             <p className={`text-sm font-medium ${o.blocked ? 'text-destructive' : 'text-emerald-700 dark:text-emerald-400'}`}>{o.blocked ? t.infra.edit.blocked : t.infra.edit.allowed}</p>
             <IssueList issues={o.issues.filter((i) => i.severity !== 'warning')} />
@@ -223,6 +224,7 @@ export function ReviewDialog({
   flow,
   title,
   description,
+  summary,
   commitLabel = t.infra.edit.commit,
   closeLabel = t.infra.edit.back2,
   keep,
@@ -231,6 +233,8 @@ export function ReviewDialog({
   flow: Flow
   title: string
   description?: string
+  /** what the change means, above the diff */
+  summary?: React.ReactNode
   commitLabel?: string
   closeLabel?: string
   keep?: Keep
@@ -284,7 +288,7 @@ export function ReviewDialog({
             />
           </div>
         )}
-        <ReviewBody key={state.seq} flow={flow} commitLabel={commitLabel} closeLabel={closeLabel} />
+        <ReviewBody key={state.seq} flow={flow} summary={summary} commitLabel={commitLabel} closeLabel={closeLabel} />
       </DialogContent>
     </Dialog>
   )

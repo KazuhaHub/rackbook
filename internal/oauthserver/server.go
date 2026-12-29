@@ -88,6 +88,8 @@ type Options struct {
 	// (design-local-accounts.md, 5.11): it is on the account store's revocation list, or the account's credentials_valid_after is
 	// later than the approval. The grant is refused at once, whether or not its state file entry could be removed.
 	Blocked func(id, subject string, approved time.Time) bool
+	// SSHProposals says /mcp offers sshkeys_propose, which the consent page tells an administrator about.
+	SSHProposals bool
 }
 
 // Server is the authorization server.

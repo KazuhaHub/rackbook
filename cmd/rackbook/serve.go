@@ -40,6 +40,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/routes"
 	"github.com/kazuhahub/rackbook/internal/signinedit"
 	"github.com/kazuhahub/rackbook/internal/sops"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/statekey"
 	"github.com/kazuhahub/rackbook/internal/tokens"
 	"github.com/kazuhahub/rackbook/web"
@@ -401,8 +402,9 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	resource := &mcpauth.Resource{Config: store.Config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: registry, Limiter: &tokens.Limiter{}, TrustedProxies: proxies, Log: logger}
 	var oauthSrv api.OAuthServer
 	var grantsSrv *oauthserver.Server
+	sshProposalsOn := offersSSHProposals(infra, readOnly, builtin)
 	if builtin {
-		srv, err := oauthserver.New(oauthserver.Options{Blocked: revokedGrant, Issuer: baseURL, Resource: cfg.Auth.MCP.Resource, StateDir: stateDir,
+		srv, err := oauthserver.New(oauthserver.Options{SSHProposals: sshProposalsOn, Blocked: revokedGrant, Issuer: baseURL, Resource: cfg.Auth.MCP.Resource, StateDir: stateDir,
 			Config: store.Config, Auth: authn, Log: logger, TrustedProxies: proxies, Prefs: prefStore})
 		if err != nil {
 			return err
@@ -412,7 +414,13 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	authn.SetBearer(resource)
 	meta := resource.MetadataHandler()
-	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: store.Ledger, Version: version, Title: cfg.MCPDisplayName(), Backend: store, ReadOnly: readOnly, Logger: logger})
+	var sshProposals *sshpropose.Store
+	if sshProposalsOn {
+		sshProposals = newSSHProposals(grantsSrv.GrantsOf, auditLog, logger)
+		infra.Proposals = sshProposals
+	}
+	mcpSrv := mcpserver.NewWithOptions(mcpserver.Options{Source: store.Ledger, Version: version, Title: cfg.MCPDisplayName(), Backend: store, ReadOnly: readOnly, Logger: logger,
+		SSHProposals: sshProposals, ConsoleURL: strings.TrimRight(baseURL, "/")})
 	// What a local account owns outside the account store is revoked with it: the pending revocations of every account are
 	// carried out now, before the server serves, and retried every minute (5.11).
 	if localSvc != nil {
