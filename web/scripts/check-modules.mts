@@ -91,6 +91,8 @@ eq('failed count', failedCount([{ status: 'failed' }, { status: 'ok' }, { status
 const c = { created: 2, updated: 1, revoked: 0, sent: 5 }
 eq('entra counts', countParts(c, 'entra'), [{ key: 'created', n: 2 }, { key: 'updated', n: 1 }, { key: 'revoked', n: 0 }])
 eq('notify counts', countParts(c, 'notify'), [{ key: 'sent', n: 5 }])
+eq('certs counts', countParts({ ...c, checked: 9, problems: 2 }, 'certs'), [{ key: 'checked', n: 9 }, { key: 'updated', n: 1 }, { key: 'problems', n: 2 }])
+eq('certs monitors are kept', Object.keys(cleanSettings({ sync_at: ['03:00'], certificates: [{ record: 'tls-www' }] })), ['certificates', 'sync_at'])
 
 // editing: the save carries the version the edit started from, not the latest refetch
 const v1 = { version: 'v1', settings: { sync_at: ['03:00'] } }

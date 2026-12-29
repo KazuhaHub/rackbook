@@ -92,15 +92,24 @@ func TestLastOKIsTheStartOfTheRun(t *testing.T) {
 	}
 }
 
-func TestRunRequestIsKeptOnceAndClearedByItsRun(t *testing.T) {
+func TestRunRequestIsReplacedAndClearedOnlyByItsRun(t *testing.T) {
 	now := time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC)
 	s := &State{Path: filepath.Join(t.TempDir(), "modules.json"), Now: func() time.Time { return now }}
 	r1, err := s.Request("entra", "boss@example.com")
 	if err != nil || r1.ID == "" || r1.By != "boss@example.com" || !r1.Requested.Equal(now) {
 		t.Fatalf("%+v %v", r1, err)
 	}
-	if r2, _ := s.Request("entra", "other"); r2.ID != r1.ID {
-		t.Fatal("a second request while one waits must return the same one")
+	first := r1
+	r1, err = s.Request("entra", "other")
+	if err != nil || r1.ID == first.ID || r1.By != "other" {
+		t.Fatalf("a second request must replace the waiting one with a new id: %+v %v", r1, err)
+	}
+	// a run that was already in progress answers the first request; the later one keeps waiting
+	stale := run(now, modsettings.StatusOK)
+	stale.RunRequest = first.ID
+	_ = s.AddRun("entra", stale)
+	if p := s.Pending("entra"); p == nil || p.ID != r1.ID {
+		t.Fatalf("a request made during a run must survive it: %+v", p)
 	}
 	if p := (&State{Path: s.Path}).Pending("entra"); p == nil || p.ID != r1.ID {
 		t.Fatal("the request must survive a restart")

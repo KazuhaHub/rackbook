@@ -148,26 +148,77 @@ func (n *notifier) report(ctx context.Context, run modsettings.Run) {
 	}
 }
 
-// failures reads the last run of every module and returns the failed ones that
-// no digest has reported yet (the module itself is left out), and the
-// FailedSeen map to save once they are reported: every module that still has a
-// failed last run. A server without the status endpoint (older than v0.5.0, or
-// this token is not a notify module's) reports none and changes nothing.
-func (n *notifier) failures(ctx context.Context, st *State) (fresh []modsettings.ModuleStatus, seen map[string]string) {
+// problemAge is how long checks must have kept finding a certificate problem
+// before it is mailed (from its first check to the latest one), so that a single
+// failed check sends nothing, however long ago it was.
+const problemAge = 20 * time.Hour
+
+// alerts is what a digest says about the modules themselves.
+type alerts struct {
+	failed   []modsettings.ModuleStatus // runs that failed
+	problems []certProblem              // certificates that need attention
+	stale    []modsettings.ModuleStatus // modules that stopped succeeding
+}
+
+type certProblem struct {
+	module string
+	modsettings.ModuleProblem
+}
+
+func (a alerts) count() int { return len(a.failed) + len(a.problems) + len(a.stale) }
+
+// problemKey and staleKey are the keys of FailedSeen besides the module name
+// (which cannot hold a slash).
+func problemKey(module, record string) string {
+	if record == "stale" { // not the key of the module itself
+		return module + "//stale"
+	}
+	return module + "/" + record
+}
+
+func staleKey(module string) string { return module + "/stale" }
+
+// alerts reads the state of every module and returns what no digest has
+// reported yet, and the FailedSeen map to save once it is reported: every
+// failed last run, standing problem and stopped module. The module itself is
+// left out of the failed and stopped ones. A server without the status
+// endpoint (older than v0.5.0, or this token is not a notify module's) reports
+// none and changes nothing.
+func (n *notifier) alerts(ctx context.Context, st *State) (fresh alerts, seen map[string]string) {
 	mods, err := n.client.ModuleStatus(ctx)
 	if err != nil {
 		n.log.Debug("module status not available", "err", err)
-		return nil, st.FailedSeen
+		return alerts{}, st.FailedSeen
 	}
 	seen = map[string]string{}
+	// note remembers key=value and says whether it has not been reported yet
+	note := func(key, value string) bool {
+		seen[key] = value
+		return st.FailedSeen[key] != value
+	}
 	for _, m := range mods {
-		if m.Name == n.base.Rackbook.Module || m.LastRun == nil || m.LastRun.Status != modsettings.StatusFailed {
+		for _, p := range m.Problems {
+			key := problemKey(m.Name, p.Record)
+			if p.Seen.Sub(p.Since) < problemAge {
+				// still a problem, not yet confirmed in this state: keep what was reported, so that a passing change
+				// of state does not report the old one again
+				if old, ok := st.FailedSeen[key]; ok {
+					seen[key] = old
+				}
+				continue
+			}
+			if note(key, p.State) {
+				fresh.problems = append(fresh.problems, certProblem{m.Name, p})
+			}
+		}
+		if m.Name == n.base.Rackbook.Module {
 			continue
 		}
-		at := m.LastRun.Finished.UTC().Format(time.RFC3339)
-		seen[m.Name] = at
-		if st.FailedSeen[m.Name] != at {
-			fresh = append(fresh, m)
+		if m.LastRun != nil && m.LastRun.Status == modsettings.StatusFailed && note(m.Name, m.LastRun.Finished.UTC().Format(time.RFC3339)) {
+			fresh.failed = append(fresh.failed, m)
+		}
+		if m.Stale && note(staleKey(m.Name), m.LastOK.UTC().Format(time.RFC3339)) {
+			fresh.stale = append(fresh.stale, m)
 		}
 	}
 	return fresh, seen

@@ -1476,7 +1476,7 @@ const messages = {
     emptyBody: '在 rackbook.yml 的 modules: 中新增模組（見 docs/modules.md），它就會出現在這裡。',
     notFound: '沒有這個模組',
     back: '返回模組清單',
-    types: { entra: 'Entra 同步', notify: '到期提醒', '': '自訂模組' } as Record<string, string>,
+    types: { entra: 'Entra 同步', notify: '到期提醒', certs: '憑證同步', '': '自訂模組' } as Record<string, string>,
     columns: { module: '模組', status: '狀態', lastRun: '上次執行', next: '下次排程', token: '權杖', target: '寫入' },
     status: { ok: '正常', failed: '失敗', paused: '已暫停', skipped: '已略過', never: '未執行' } as Record<string, string>,
     statusHint: {
@@ -1514,7 +1514,7 @@ const messages = {
     runsHint: (n: number) => `最近 ${n} 次`,
     noRuns: '還沒有執行記錄',
     runCols: { finished: '結束時間', status: '結果', result: '做了什麼', took: '耗時', error: '錯誤' },
-    counts: { created: '新增', updated: '更新', revoked: '撤銷', sent: '提醒' } as Record<string, string>,
+    counts: { created: '新增', updated: '更新', revoked: '撤銷', sent: '提醒', checked: '已檢查', problems: '需要處理' } as Record<string, string>,
     nothingDone: '沒有變化',
     requestedRun: '手動觸發',
     seconds: (n: number) => `${n} 秒`,

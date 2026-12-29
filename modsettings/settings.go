@@ -26,6 +26,7 @@ import (
 const (
 	TypeEntra  = "entra"
 	TypeNotify = "notify"
+	TypeCerts  = "certs"
 )
 
 // Defaults used when a setting is absent.
@@ -39,12 +40,20 @@ var (
 const DefaultTimezone = "UTC"
 
 // Types lists the module types that have settings.
-func Types() []string { return []string{TypeEntra, TypeNotify} }
+func Types() []string { return []string{TypeEntra, TypeNotify, TypeCerts} }
+
+// DefaultTimes are the daily times of a module of the type when its settings give none.
+func DefaultTimes(typ string) []string {
+	if typ == TypeEntra || typ == TypeCerts {
+		return DefaultSyncAt
+	}
+	return DefaultSendAt
+}
 
 // Settings is the editable part of one module. A nil slice, a nil pointer, an
 // empty string and false mean "not set in the console".
 type Settings interface {
-	// Type is TypeEntra or TypeNotify.
+	// Type is one of Types().
 	Type() string
 	// Normalize trims, sorts and de-duplicates in place.
 	Normalize()
@@ -98,6 +107,8 @@ func Keys(typ string) []string {
 		return []string{"paused", "send_at", "timezone", "thresholds", "recipients", "language", "collections"}
 	case TypeEntra:
 		return []string{"paused", "sync_at", "timezone", "service_principals", "exclude_app_ids", "name_prefix", "purpose", "defaults"}
+	case TypeCerts:
+		return []string{"paused", "sync_at", "timezone", "certificates"}
 	}
 	return nil
 }
@@ -109,6 +120,8 @@ func New(typ string) (Settings, error) {
 		return &Notify{}, nil
 	case TypeEntra:
 		return &Entra{}, nil
+	case TypeCerts:
+		return &Certs{}, nil
 	}
 	return nil, fmt.Errorf("unknown module type %q (use %s)", typ, strings.Join(Types(), " or "))
 }

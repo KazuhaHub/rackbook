@@ -245,9 +245,11 @@ func TestRunNowAndPause(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("%d %v", code, r)
 	}
-	id := r["runRequest"].(map[string]any)["id"].(string)
-	if _, again, _ := h.do("POST", "/api/modules/bot/run-request", "", map[string]any{}); again["runRequest"].(map[string]any)["id"] != id {
-		t.Fatal("a second request must return the waiting one")
+	first := r["runRequest"].(map[string]any)["id"].(string)
+	_, again, _ := h.do("POST", "/api/modules/bot/run-request", "", map[string]any{})
+	id := again["runRequest"].(map[string]any)["id"].(string)
+	if id == first {
+		t.Fatal("a second request must replace the waiting one with a new id")
 	}
 	_, got, _ := h.do("GET", "/api/modules/bot/settings", p.bot, nil)
 	if got["runRequest"] != id {

@@ -768,13 +768,44 @@ forbidden`). A module uses its own token for the three calls marked *module*.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /api/modules` | admin | `{modules: [...], now, writeMode, historyKept}`. Each module: `{name, type, token, tokenStatus: active\|revoked\|expired\|missing, readOnly, collection?, fields, directPush, settings, version, paused, status: ok\|failed\|skipped\|never, lastRun, lastOk, runs, runRequest, schedule: {times, timezone, default}, nextRun, due, keys}`. `settings` holds only the values that are set; `runs` is the last 30, newest first; `nextRun` is the next daily time (null when paused); `due` says it would run at its next hourly check |
-| `GET /api/modules/{name}/settings` | module, admin | `{name, type, settings, version, runRequest, lastOk, lastRun, now}`. A module token (or any other non-admin caller) gets `403` for every module name but its own, whether the name exists or not, so names cannot be probed; an administrator gets `404` for an unknown one. `lastOk` is when the last successful run **started** |
+| `GET /api/modules` | admin | `{modules: [...], now, writeMode, historyKept}`. Each module: `{name, type, token, tokenStatus: active\|revoked\|expired\|missing, readOnly, collection?, fields, directPush, settings, version, paused, status: ok\|failed\|skipped\|never, lastRun, lastOk, runs, runRequest, schedule: {times, timezone, default}, nextRun, due, keys, problems, toHandOver, stale}`. `problems` (checks that need attention) and `toHandOver` (checked records still kept by hand, state `manual`) count the last certificate checks a `certs` module reported, so a later failed run does not hide them. `stale`: not paused, and the last successful run started more than 48 hours ago (false for a module that never succeeded). `settings` holds only the values that are set; `runs` is the last 30, newest first; `nextRun` is the next daily time (null when paused); `due` says it would run at its next hourly check |
+| `GET /api/modules/{name}/settings` | module, admin | `{name, type, settings, version, runRequest, lastOk, lastRun, now, fields}` (`fields`: the record fields the module may write). A module token (or any other non-admin caller) gets `403` for every module name but its own, whether the name exists or not, so names cannot be probed; an administrator gets `404` for an unknown one. `lastOk` is when the last successful run **started** |
 | `PUT /api/modules/{name}/settings` | admin | body `{version, settings, confirm_impact?}` (the complete new settings; keys left out are removed; `version` is required). One Git commit: `{name, changed, commit, pullRequest, settings, version}`; nothing is written when nothing changed (`changed: false`). `409 conflict` with `current: {settings, version}` when the settings changed since; `422 refused` (the reason in `message`) for an unknown key or a value that is not valid; `422 confirm_required` with `impact` for a risky change that is not confirmed; `422 no_settings` for a module without a `type`; secret detections as for records; `403 read_only` in `--read-only` mode |
 | `POST /api/modules/{name}/preview` | admin | body `{settings}` → `{records: [{id, label, expires, effect: frozen\|maybe_revoked}], risky}`: what the change would do to the module's records; writes nothing |
-| `POST /api/modules/{name}/run-request` | admin | stores one pending "run now" request → `{runRequest: {id, requested, by}}`. Asking again returns the same one. `409 paused` while the module is paused |
-| `POST /api/modules/{name}/runs` | module | body `{started, finished, status: ok\|failed\|skipped, counts: {created, updated, revoked, sent}, error?, run_request?}` (RFC 3339 times, `finished` more than 24 hours ahead of the server clock is refused; one that is merely ahead (a fast module clock) is accepted and stored exactly as reported, with a log line when more than 10 minutes ahead) → `201 {ok: true}`. Only the module's own token (`403` otherwise, an administrator included); `400` for an invalid body. `error` is cut to 300 characters on one line. A run that carries the pending request's id clears it; consecutive `skipped` runs replace each other. The server keeps the last 30 runs per module in `<state-dir>/modules.json` |
-| `GET /api/modules/status` | admin, notify module | `{modules: [{name, type, paused, lastRun}]}`: the last run of every module, for rackbook-notify's digest. `403` for any other token |
+| `POST /api/modules/{name}/run-request` | admin | stores one pending "run now" request → `{runRequest: {id, requested, by}}`. Asking again replaces it with a new id, so a run that is already in progress cannot clear the later request. `409 paused` while the module is paused |
+| `POST /api/modules/{name}/runs` | module | body `{started, finished, status: ok\|failed\|skipped, counts: {created, updated, revoked, sent, checked, problems}, error?, run_request?, certs?}` (RFC 3339 times, `finished` more than 24 hours ahead of the server clock is refused; one that is merely ahead (a fast module clock) is accepted and stored exactly as reported, with a log line when more than 10 minutes ahead) → `201 {ok: true}`. Only the module's own token (`403` otherwise, an administrator included); `400` for an invalid body, and for `certs` (below) from a module that is not of type `certs`; the body is at most 1 MiB. `error` is cut to 300 characters on one line. A run that carries the pending request's id clears it; consecutive `skipped` runs replace each other. The server keeps the last 30 runs per module in `<state-dir>/modules.json` |
+| `GET /api/modules/{name}/checks` | admin | what a `certs` module last reported (`certs` below, with `since` on every check and `seen`), or `null` |
+| `GET /api/modules/status` | admin, notify module | `{modules: [{name, type, paused, lastRun, stale, lastOk, problems}]}`: for rackbook-notify's digest. `problems` is `[{record, state, since, seen, other?}]`, the longest standing first, at most 50 (`seen`: when the server received the last check that found it; `other`: the second record of state `duplicate`). `403` for any other token |
+
+### Certificate checks (`certs`)
+
+A module of type `certs` has the settings `paused`, `sync_at`, `timezone` and
+`certificates: [{record, files?, online?: [{host, port?, server_name?, connect?}]}]`.
+Each entry has at least one file (an absolute, clean path on the module's host)
+or address (a host name or IP; `port` 0 means 443). A record, a file and an
+address (connect address or host, port, server name) appear once each. At most
+200 entries, 50 files and 50 addresses per entry, and 500 files and 500
+addresses in all. Its `modules:` entry needs `collection`, and `fields` with
+`expires` among them. A record that does not exist is reported by the module,
+not refused here.
+
+The `certs` object of a run report:
+
+```json
+{"version": "<settings version checked>", "finished": "<RFC 3339>",
+ "certs":  [{"names": [], "more_names": 0, "subject": "", "issuer": "", "not_before": "", "not_after": "", "serial": "", "fingerprint": "", "self_signed": false}],
+ "checks": [{"record": "tls-www", "state": "ok", "notes": [], "problem": false, "values": {}, "changed": [], "cert": 0, "other": "",
+             "sources": [{"kind": "file", "target": "", "address": "", "error": "", "skipped": false, "cert": 0, "trusted": true, "name_ok": true}]}],
+ "found":  [{"path": "", "error": "", "cert": 0, "suggest": []}],
+ "allow":  []}
+```
+
+`cert` is an index in `certs`. The server refuses (`400`) more than 200 checks,
+500 found files or 20 names per certificate, an index out of range, a record
+listed twice, and a record id or state that is not one plain line. It sets
+`since` itself: the time from which the record has had this state and `problem`
+value. It also sets `seen` on the detail: when it received it. The last detail of each module is kept in
+`<state-dir>/module-certs.json`; a run without `certs` leaves it in place.
 
 ## Activity and the audit log
 
