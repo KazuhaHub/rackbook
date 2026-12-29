@@ -56,7 +56,7 @@ export default function Modules() {
             <Th from="4xl" className="w-36">
               {t.modules.columns.type}
             </Th>
-            <Th className="w-40">{t.modules.columns.status}</Th>
+            <Th className="w-48 @lg:w-52">{t.modules.columns.status}</Th>
             <Th from="2xl" className="w-44">
               {t.modules.columns.lastRun}
             </Th>
