@@ -18,7 +18,7 @@ func SyncDir(dir string) error { return nil }
 // FlushFile opens the file and flushes it (FlushFileBuffers), trying again for a short time over a sharing or lock violation. Rename does it for the file it moved, and the key file of
 // "rekey --generate", which is hard-linked into place and not renamed, is flushed with it after the link.
 func FlushFile(path string) error {
-	return retryFlush(func() error {
+	return retryShared(func() error {
 		f, err := os.OpenFile(path, os.O_WRONLY, 0)
 		if err != nil {
 			return err

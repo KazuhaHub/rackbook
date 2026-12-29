@@ -135,11 +135,11 @@ func TestRetryIsBounded(t *testing.T) {
 	}
 }
 
-func TestFlushRetriesOnSharingAndGivesUpAtTheBound(t *testing.T) {
+func TestRetriesOnSharingAndGivesUpAtTheBound(t *testing.T) {
 	var slept time.Duration
 	sleep := func(d time.Duration) { slept += d }
 	calls := 0
-	err := retryFlush(func() error {
+	err := retryShared(func() error {
 		calls++
 		if calls < 3 {
 			return fmt.Errorf("flush: %w", errorSharingViolation)
@@ -152,12 +152,12 @@ func TestFlushRetriesOnSharingAndGivesUpAtTheBound(t *testing.T) {
 	// access denied, or another error, is not retried here
 	for _, e := range []error{errorAccessDenied, syscall.Errno(2), errors.New("boom")} {
 		calls = 0
-		if err := retryFlush(func() error { calls++; return e }, sleep); err == nil || calls != 1 {
+		if err := retryShared(func() error { calls++; return e }, sleep); err == nil || calls != 1 {
 			t.Errorf("%v: err=%v calls=%d", e, err, calls)
 		}
 	}
 	calls, slept = 0, 0
-	err = retryFlush(func() error { calls++; return errorLockViolation }, sleep)
+	err = retryShared(func() error { calls++; return errorLockViolation }, sleep)
 	if err == nil || calls != maxRetries+1 || slept > 160*time.Millisecond {
 		t.Fatalf("err=%v calls=%d slept=%v", err, calls, slept)
 	}

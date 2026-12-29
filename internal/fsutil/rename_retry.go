@@ -90,12 +90,24 @@ func FlushLogged(path string) {
 	}
 }
 
-// retryFlush runs flush and runs it again while it fails with a sharing or lock violation. Its retries are a budget of
-// their own, after the rename's: a rename and its flush can together take about twice the 155 ms of maxRetries.
-func retryFlush(flush func() error, sleep func(time.Duration)) error {
+// ReadFile is os.ReadFile, tried again for at most 155 ms while Windows answers that another process is using the file, which
+// happens when Git or a rename replaces it at that moment. It does not judge what it read: a file being replaced can also be
+// missing or empty for an instant, on every system.
+func ReadFile(path string) ([]byte, error) {
+	var b []byte
+	err := retryShared(func() (err error) {
+		b, err = os.ReadFile(path)
+		return err
+	}, time.Sleep)
+	return b, err
+}
+
+// retryShared runs op and runs it again while it fails with a sharing or lock violation. For a flush, its retries are a budget
+// of their own, after the rename's: a rename and its flush can together take about twice the 155 ms of maxRetries.
+func retryShared(op func() error, sleep func(time.Duration)) error {
 	delay := 5 * time.Millisecond
 	for i := 0; ; i++ {
-		err := flush()
+		err := op()
 		if err == nil {
 			return nil
 		}

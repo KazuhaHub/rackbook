@@ -3,10 +3,14 @@ package gitstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/testutil"
@@ -178,5 +182,91 @@ func TestStateSettledIsFalseWhileAnUpdateRuns(t *testing.T) {
 	s.mu.Unlock()
 	if settled {
 		t.Fatal("not settled while a write, pull or replay holds the store")
+	}
+}
+
+// Git replaces a file by removing it, creating it empty and writing it. A read between those steps must not say that the file is
+// missing or empty: for tokens.yml that refuses every valid token.
+func TestStateFileIsNeverMissingOrEmptyWhileGitReplacesIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a reader without a pause holds the file open, and Git cannot remove an open file on Windows")
+	}
+	t.Parallel()
+	e := newEnv(t)
+	s := open(t, e.server, nil)
+	for _, l := range []string{"a: 1", "b: 2"} {
+		if err := s.updateState(context.Background(), stateRel, editor, "x", appendLine(l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop, failed := make(chan struct{}), make(chan error, 1)
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if b, exists, err := s.StateFile(stateRel); err != nil || !exists || len(b) == 0 {
+				failed <- fmt.Errorf("read %q, exists %v, err %v", b, exists, err)
+				return
+			}
+		}
+	})
+	func() { // as a write that is taken back does, with the store locked
+		defer reader.Wait()
+		defer close(stop)
+		for range 25 {
+			func() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				sh(t, e.server, "reset", "-q", "--hard", "HEAD~1")
+				sh(t, e.server, "reset", "-q", "--hard", "ORIG_HEAD")
+			}()
+		}
+	}()
+	select {
+	case err := <-failed:
+		t.Fatal(err)
+	default:
+	}
+}
+
+func TestStateFileWaitsOnlyWhileTheStoreIsBusy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	s := open(t, e.server, nil)
+	path := filepath.Join(e.server, filepath.FromSlash(stateRel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// busy, and the file appears: its content, not "missing"
+	s.mu.Lock()
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		_ = os.WriteFile(path+".new", []byte("a: 1\n"), 0o600)
+		_ = os.Rename(path+".new", path)
+		time.Sleep(500 * time.Millisecond) // busy for longer than a read waits
+		s.mu.Unlock()
+	}()
+	if b, exists, err := s.StateFile(stateRel); err != nil || !exists || string(b) != "a: 1\n" {
+		t.Fatalf("%q, %v, %v", b, exists, err)
+	}
+
+	// busy, and the file is not there: the answer comes although the store stays busy
+	s.mu.Lock()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	b, exists, err := s.StateFile(stateRel)
+	s.mu.Unlock()
+	if err != nil || exists || b != nil {
+		t.Fatalf("%q, %v, %v", b, exists, err)
+	}
+	// the caller that holds the store reads it without waiting for itself
+	if _, exists, err := s.StateFileSettled(stateRel); err != nil || exists {
+		t.Fatalf("%v, %v", exists, err)
 	}
 }
