@@ -141,7 +141,7 @@ jobs:
         env:
           EXE: ${{ matrix.exe }}
         run: |
-          for cmd in rackbook rackbook-entra rackbook-notify; do
+          for cmd in rackbook rackbook-entra rackbook-notify rackbook-certs; do
             CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::7}" -o "$cmd$EXE" "./cmd/$cmd"
           done
       - name: Smoke test
@@ -151,3 +151,4 @@ jobs:
           bash scripts/smoke.sh "./rackbook$EXE" examples/homelab/rackbook.yml
           "./rackbook-entra$EXE" --version
           "./rackbook-notify$EXE" --version
+          "./rackbook-certs$EXE" --version

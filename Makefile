@@ -27,6 +27,7 @@ go-build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook ./cmd/rackbook
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook-entra ./cmd/rackbook-entra
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook-notify ./cmd/rackbook-notify
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o rackbook-certs ./cmd/rackbook-certs
 
 # The hub and the agent (docs/fleet): Linux only, so they are not part of
 # go-build. Built as their release is (static, -trimpath, version set) and run
@@ -72,7 +73,7 @@ pkgs-check:
 	  && missing="$$(printf '%s\n' "$$all" | grep -v /node_modules/ | grep -vxF -e "$$listed" || true)" \
 	  && if [ -n "$$missing" ]; then echo "packages missing from GOPKGS in the Makefile:"; echo "$$missing"; exit 1; fi
 
-# Builds the three binaries as releases are built (static, -trimpath) and runs
+# Builds the four binaries as releases are built (static, -trimpath) and runs
 # each once (CI job go-lint, and cross-compile for every target).
 smoke-build:
 	CGO_ENABLED=0 go build -trimpath -o rackbook ./cmd/rackbook
@@ -80,8 +81,10 @@ smoke-build:
 	./rackbook check --config examples/homelab/rackbook.yml
 	CGO_ENABLED=0 go build -trimpath -o rackbook-entra ./cmd/rackbook-entra
 	CGO_ENABLED=0 go build -trimpath -o rackbook-notify ./cmd/rackbook-notify
+	CGO_ENABLED=0 go build -trimpath -o rackbook-certs ./cmd/rackbook-certs
 	./rackbook-entra --version
 	./rackbook-notify --version
+	./rackbook-certs --version
 
 # The Go checks other than the tests (CI job go-lint).
 go-lint: pkgs-check fmt-check vet staticcheck actionlint smoke-build
@@ -147,4 +150,4 @@ docker:
 	docker build --build-arg VERSION=$(VERSION) -t rackbook:$(VERSION) .
 
 clean:
-	rm -rf rackbook rackbook-entra rackbook-notify infra-hub infra-agent dist dist-fleet
+	rm -rf rackbook rackbook-entra rackbook-notify rackbook-certs infra-hub infra-agent dist dist-fleet

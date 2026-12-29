@@ -2133,8 +2133,9 @@ tokens, domains, contracts). Design and module contract: [docs/modules.md](docs/
   **到期** list the expired and expiring records; `/api/meta` shows each
   collection's `expiryField` and `revokedField`.
 - Modules are separate programs (`rackbook-entra` reads Microsoft Entra ID,
-  `rackbook-notify` sends reminders) that use only the public API with an API
-  token; the server contains no code for any upstream system.
+  `rackbook-notify` sends reminders, `rackbook-certs` reads certificates from
+  files and TLS addresses and updates their records) that use only the public
+  API with an API token; the server contains no code for any upstream system.
 - `rackbook-notify` greets the mail server with this host's name (or
   `smtp.helo`), because some relays offer no STARTTLS to a client that says
   `localhost`, and it never sends mail without STARTTLS.
@@ -2759,7 +2760,7 @@ Rackbook 永远不会 force push，也不会改写或删除远端分支和标签
 到期跟踪：在集合的 Schema 里给日期字段加 `"x-rackbook": {"expires": true}`（可选再给“已吊销”字段加
 `{"revoked": true}`），Rackbook 就能列出已过期和即将到期的记录：`GET /api/expiring`、MCP 工具
 `expiry_list`、控制台“到期”页。日期格式 `YYYY-MM-DD`，留空表示永不过期，`待补` 之类视为日期未知。
-自动录入由独立的模块程序完成（`rackbook-entra` 读取 Entra ID，`rackbook-notify` 发送提醒），
+自动录入由独立的模块程序完成（`rackbook-entra` 读取 Entra ID，`rackbook-notify` 发送提醒，`rackbook-certs` 从文件和 TLS 地址读取证书并更新记录），
 它们只通过公开 API 和 API 令牌工作。`rackbook.yml` 的 `modules:` 是白名单：列出的令牌只能在指定集合里
 新建记录并更新自己的记录，每条记录必须带 `source: <模块名>`，只能改 `fields` 里列出的字段，且不能删除；
 服务器在每次写入时强制检查。`direct_push: true` 让模块的新增和更新直接提交到分支而不是每次开一个 PR

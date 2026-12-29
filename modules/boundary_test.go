@@ -46,7 +46,7 @@ func TestBoundary(t *testing.T) {
 			t.Errorf("cmd/rackbook imports module code: %s", p)
 		}
 	}
-	for _, m := range []string{"cmd/rackbook-entra", "cmd/rackbook-notify"} {
+	for _, m := range []string{"cmd/rackbook-entra", "cmd/rackbook-notify", "cmd/rackbook-certs"} {
 		for _, p := range deps(t, mod+"/"+m) {
 			if strings.HasPrefix(p, mod+"/internal") || p == mod+"/web" {
 				t.Errorf("%s imports %s; modules use only the public HTTP API", m, p)
@@ -67,7 +67,7 @@ func TestFleetBoundary(t *testing.T) {
 		return p == mod+"/internal/fleet" || strings.HasPrefix(p, mod+"/internal/fleet/") ||
 			strings.HasPrefix(p, mod+"/cmd/infra-")
 	}
-	for _, m := range []string{"cmd/rackbook", "cmd/rackbook-entra", "cmd/rackbook-notify", "web", "modsettings"} {
+	for _, m := range []string{"cmd/rackbook", "cmd/rackbook-entra", "cmd/rackbook-notify", "cmd/rackbook-certs", "web", "modsettings"} {
 		// For Linux, the one system the hub and agent packages exist on.
 		for _, p := range depsFor(t, "linux", mod+"/"+m) {
 			if fleet(p) {
@@ -96,7 +96,7 @@ func TestSharedSettingsAreSelfContained(t *testing.T) {
 			t.Errorf("modsettings imports %s", p)
 		}
 	}
-	for _, m := range []string{"cmd/rackbook", "cmd/rackbook-entra", "cmd/rackbook-notify"} {
+	for _, m := range []string{"cmd/rackbook", "cmd/rackbook-entra", "cmd/rackbook-notify", "cmd/rackbook-certs"} {
 		found := false
 		for _, p := range deps(t, mod+"/"+m) {
 			found = found || p == mod+"/modsettings"
