@@ -433,14 +433,24 @@ func TestApplyKillsTheWholeProcessGroup(t *testing.T) {
 	old := killGrace
 	killGrace = 300 * time.Millisecond
 	defer func() { killGrace = old }()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		// stop it once the child runs: the pid file is written last
+		for i := 0; i < 600; i++ {
+			if raw, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(raw), "\n") {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		cancel()
+	}()
 	start := time.Now()
 	err := Apply(ctx, stub, rel, "web1", "/age", "/restart", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "stopped") {
 		t.Fatalf("err %v", err)
 	}
-	if time.Since(start) > 5*time.Second {
+	if time.Since(start) > time.Minute {
 		t.Errorf("took %s", time.Since(start))
 	}
 	raw, _ := os.ReadFile(pidFile)

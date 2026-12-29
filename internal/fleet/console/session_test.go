@@ -1224,14 +1224,20 @@ func TestSessionUpgradeOutlivesTheSessionContext(t *testing.T) {
 // When the agent itself stops, the upgrade gets SIGTERM (and its process may end in an orderly way).
 func TestSessionUpgradeGetsSIGTERMWhenTheAgentStops(t *testing.T) {
 	e := newSessEnv(t)
+	e.s.runner.killGrace = 10 * time.Second // the trap needs time to run before SIGKILL
 	termed := filepath.Join(t.TempDir(), "termed")
-	e.st.ctrl("apt-get", `trap "touch '`+termed+`'; exit 0" TERM; while true; do sleep 0.05; done`)
+	// the stub records its call before it runs the snippet: only this file says that the trap is set
+	ready := filepath.Join(t.TempDir(), "ready")
+	e.st.ctrl("apt-get", `trap "touch '`+termed+`'; exit 0" TERM; touch '`+ready+`'; while true; do sleep 0.05; done`)
 	s := e.open()
 	s.run(1, ActionAptUpgrade, nil)
 	if m := s.recvMap(); m["type"] != "started" {
 		t.Fatalf("%v", m)
 	}
-	e.waitCall("apt-get")
+	waitFor(t, 20*time.Second, "the trap to be set", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
 	e.rootCancel()
 	waitFor(t, 20*time.Second, "the upgrade to get SIGTERM", func() bool {
 		_, err := os.Stat(termed)
