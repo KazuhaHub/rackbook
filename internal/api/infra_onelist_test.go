@@ -11,6 +11,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/api"
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/gitstore"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 	"github.com/kazuhahub/rackbook/internal/testutil"
 )
 
@@ -40,6 +41,8 @@ type oneListEnv struct {
 type oneListOpts struct {
 	git  bool
 	pins *auth.OIDCPins
+	// proposals are the keys proposed over MCP (nil = none)
+	proposals *sshpropose.Store
 	// extra changes the environment before it is built (seed files, a SOPS reader, options of the store)
 	extra func(x *wExtra)
 }
@@ -75,6 +78,7 @@ func newOneListEnv(t *testing.T, block string, oo oneListOpts) *oneListEnv {
 	e.wEnv = newWEnvX(t, x, func(o *api.Options, io *api.InfraOptions) {
 		io.Admins = nil
 		io.Access = &auth.InfraAccess{OneList: true, Pins: oo.pins}
+		io.Proposals = oo.proposals
 		io.Access.Bind(o.Auth)
 		e.store = o.Store
 	})

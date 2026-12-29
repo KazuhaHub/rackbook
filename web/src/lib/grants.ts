@@ -38,6 +38,8 @@ export type ConsentInfo = {
   scopes: string[]
   /** the person's role, limited by the scopes, lets the client write */
   canWrite: boolean
+  /** the client can propose SSH keys for the person to check */
+  canProposeSSHKeys?: boolean
   /** a host label starts with xn--: it may be shown as look-alike letters */
   punycode: boolean
   user: { id: string; name?: string }

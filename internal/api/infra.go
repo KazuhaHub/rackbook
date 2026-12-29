@@ -10,6 +10,7 @@ import (
 	"github.com/kazuhahub/rackbook/internal/ansiblerepo"
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/hubstatus"
+	"github.com/kazuhahub/rackbook/internal/sshpropose"
 )
 
 // The infra pages (README, "Infrastructure"): a read-only view of an Ansible +
@@ -63,6 +64,8 @@ type InfraOptions struct {
 	RevealStatePath string
 	// Console turns the remote console of the machines on (nil = off: its routes do not exist).
 	Console *ConsoleOptions
+	// Proposals holds the SSH public keys proposed over MCP that wait for a person (nil = none ever).
+	Proposals *sshpropose.Store
 }
 
 // access is who may use /infra: Access, or the pair of lists Admins and Auditors.

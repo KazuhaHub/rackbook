@@ -304,7 +304,9 @@ func ValidateSSHAdmin(file string, keys any, keysPresent bool, hosts any, hostsP
 
 // parseSSHBlob decodes the base64 part of an authorized_keys line and checks it is a public key of the stated type.
 func parseSSHBlob(typ, b64 string) (ssh.PublicKey, error) {
-	blob, err := base64.StdEncoding.DecodeString(b64)
+	// Strict: unused bits must be zero, or one key could be written several ways with one fingerprint and slip past the
+	// duplicate check, which compares the text
+	blob, err := base64.StdEncoding.Strict().DecodeString(b64)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +319,9 @@ func parseSSHBlob(typ, b64 string) (ssh.PublicKey, error) {
 	}
 	return pub, nil
 }
+
+// ValidSSHKeyName says whether name may name an entry of infra_ssh_admin_keys.
+func ValidSSHKeyName(name string) bool { return sshNameRe.MatchString(name) }
 
 // SSHKeyInfo is what a key line says about itself.
 type SSHKeyInfo struct {

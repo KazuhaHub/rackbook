@@ -50,6 +50,9 @@ type Identity struct {
 	// that name the identity matched. Set by Authenticator.Evaluate.
 	FromClaims bool
 
+	// Grant is the built-in OAuth grant this request used; empty for everything else.
+	Grant string
+
 	// OIDC sessions only: the issuer and client ID the login was made under
 	// (the values of the running server at that moment) and when the person
 	// last signed in. /infra checks them against its own pinned values.

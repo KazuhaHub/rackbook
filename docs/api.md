@@ -726,7 +726,9 @@ reports what this server offers. Tools: `ledger_info`, `ledger_search`,
 `rackbook://info`, `rackbook://collections`, `rackbook://collections/{collection}`,
 `rackbook://records/{collection}/{id}`, `rackbook://export/markdown`,
 `rackbook://llms.txt`; prompts `audit_record`, `prepare_change`,
-`explain_collection`. Auth: the console's mode,
+`explain_collection`. Where the infra editors and the built-in authorization
+server are on, `sshkeys_propose` too, for an administrator's grant with the
+write scope (`mcp-surface.md`). Auth: the console's mode,
 an OAuth access token of a trusted issuer (`auth.mcp`, README), or an API token.
 `/.well-known/oauth-protected-resource` (RFC 9728, public) describes the
 resource; a missing or invalid token gets `401` with `WWW-Authenticate: Bearer
@@ -849,13 +851,14 @@ whose pins and `--infra-claims-absolute` do not apply to `--infra-dir`.
 Only with `--infra-repo` or `--infra-dir` (README, *Infrastructure view and editors*); without it every path below is `404`.
 Each call needs a person listed in `--infra-admins`, or, for the read class below, in `--infra-auditors` (by exact identity, or through the one `group:<id>` or `app-role:<value>` entry either flag may also have: the group or app role must be among the values their OIDC session kept, and counts only until `--infra-claims-absolute` (1h to 24h, default 24h, a deploy flag) after the sign-in; an overage that dropped or cut it matches nobody; see README, *Infra administrators by one group or app role*), who signed in with the OIDC login **under the issuer and
 client ID pinned by `--infra-oidc-issuer` and `--infra-oidc-client-id`, with the identity claim and tenant of `--infra-oidc-identity-claim` and `--infra-oidc-tenant`**: any other caller, a token of the
-listed person included, gets `403 forbidden`. None is on `/mcp`. `/api/meta` tells such a person with
+listed person included, gets `403 forbidden`. None of these calls is on `/mcp`: `/infra` cannot be read or changed there, and
+an agent can only leave an SSH public key for a person to check (`sshkeys_propose`). `/api/meta` tells such a person with
 `user.canInfra: true`, and with `user.canInfraWrite: true` when the editors are on (`--infra-write`, not `--read-only`).
 
 Every route is in one of three classes:
 
 - **read**: infra administrators and infra auditors (`--infra-auditors`, the same pinned provider and OIDC sessions only): `GET /api/infra/hosts`, `…/hosts/{name}`, `…/certs`, `…/iplists`, `…/commits`, `…/groups`, `…/features`, `…/write`, and `GET /api/activity/commit/infra/{hash}`. For an infra auditor `GET /api/infra/write` answers `{enabled: false, secrets: false, fresh: false, auditor: true}` and `canRevert` in the commits is false; `user.infraAuditor: true` marks them in `/api/meta`.
-- **secret**: infra administrators only; an infra auditor gets `403 forbidden`: `GET …/hosts/{name}/secrets`, `POST …/secrets/reveal|set|unset|reencrypt`, and `GET …/hosts/{name}/vars` (the editor's raw host_vars file; what the hide scan finds is masked or the content left out, and is admin-only as defence in depth). The hide scan is the boundary: a plaintext secret it does not recognise reaches an infra auditor through `GET /api/infra/hosts/{name}` (`vars`) and infra commit diffs, as it reaches infra administrators.
+- **secret**: infra administrators only; an infra auditor gets `403 forbidden`: `GET …/hosts/{name}/secrets`, `POST …/secrets/reveal|set|unset|reencrypt`, `GET /api/infra/ssh-keys/proposals`, `DELETE /api/infra/ssh-keys/proposals/{id}`, and `GET …/hosts/{name}/vars` (the editor's raw host_vars file; what the hide scan finds is masked or the content left out, and is admin-only as defence in depth). The hide scan is the boundary: a plaintext secret it does not recognise reaches an infra auditor through `GET /api/infra/hosts/{name}` (`vars`) and infra commit diffs, as it reaches infra administrators.
 - **write**: infra administrators only (with a recent sign-in): every other `POST` (`…/vars`, `…/features/{feature}`, `…/groups`, `…/commits/{hash}/revert`). A refused attempt is audited.
 
 `hub` is `{state: ok|stale|missing|invalid, error?, time?, ageSeconds, unconfigured?}` (`unconfigured`: no `--hub-status-file`, the state is then `missing`), the state of the hub's
@@ -893,6 +896,8 @@ sign-in). `base` is the object ID the `GET` returned for the file; a file that c
 | `GET /api/infra/ssh-keys` | Readable by infra auditors too (public keys are not secret). `{base, configured, keys: [{name, key, options?, from?, type, fingerprint, comment?}], hosts: [name], managed: [name], problems: [issue]}` for `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` in `inventory/group_vars/all.yml`. `base` is the object ID of that file (`""` = it does not exist yet); `configured` is true when either variable is set; `fingerprint` is `SHA256:...` as `ssh-keygen -l` prints it; `managed` are the hosts the list may name; `problems` are what the checks find in the list now |
 | `POST /api/infra/ssh-keys/inspect` | `{key}` (a pasted public key line, administrators only, no fresh sign-in needed, changes nothing): `{key, type, fingerprint, comment?}` with the line normalised to single spaces; `422 invalid` `{issues: [{code: ssh.key_format\|ssh.key_rsa\|ssh.key_decode, ...}]}` when the role would not take it |
 | `POST /api/infra/ssh-keys` | `{base, keys: [{name, key, options?, from?}], hosts: [name], preview?, confirmSecretScan?}`: replaces `infra_ssh_admin_keys` and `infra_ssh_admin_hosts` and nothing else in `inventory/group_vars/all.yml` (the only call that can write that file); an unknown field is `400 bad_request`. The commit subject names what changed (`infra(group_vars/all): ssh admin keys +a -b; hosts +h`). Answer as for the other editors |
+| `GET /api/infra/ssh-keys/proposals` | Administrators only, no fresh sign-in (it grants nothing). `{proposals: [{id, name, key, type, client, expiresInSeconds}]}`: the SSH public keys that AI clients proposed with `sshkeys_propose` under the caller's own account, oldest first; empty where the tool is off. `key` is `<type> <base64>`; the fingerprint is not given |
+| `DELETE /api/infra/ssh-keys/proposals/{id}` | Administrators only, same-origin like every write: `{ok: true}`, or `404 not_found` for a proposal that is unknown, expired or somebody else's. Nothing is committed |
 | `POST /api/infra/commits/{hash}/revert` | `{preview?}`: commits the files that commit touched back to how they were before it |
 
 Errors of a write: `409 conflict` `{reason: changed|later_commits, files, later, diffs}` (diffs: the

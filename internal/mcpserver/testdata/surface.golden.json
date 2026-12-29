@@ -3356,6 +3356,66 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Propose an SSH public key for the fleet's root key list. This changes nothing: the proposal waits in the server's memory for one hour. The person who connected you must open the SSH keys page of the console, check the key's fingerprint on the computer it belongs to, choose the hosts and save. Do not open the page, paste the fingerprint or confirm on their behalf. Send only a public key (the line of a .pub file), never a private key. Whether the key or the name is already in the list is not checked here; the page says so.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "one public key line: ed25519, ecdsa-p256 or their security-key (sk-) forms; no RSA, no options",
+            "type": "string"
+          },
+          "name": {
+            "description": "who and which computer, such as alice-laptop: a-z, 0-9 and dashes, starting with a letter or digit, at most 64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "sshkeys_propose",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "sign_in_as": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "url",
+          "expires_at",
+          "sign_in_as",
+          "next"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Deprecated: use records_update; removed in v0.17.0. Replace a record. Needs the hash from get_record; data is the whole new record. Fails with a conflict (and the current record) if it changed meanwhile.",
       "inputSchema": {
         "additionalProperties": false,

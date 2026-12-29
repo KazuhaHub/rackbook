@@ -267,6 +267,7 @@ func (s *Server) consentInfo(w http.ResponseWriter, r *http.Request) {
 		"redirectUri": p.redirectURI, "redirectHost": redirectHost(p.redirectURI),
 		// What the grant could do: the role of the person, limited by the scopes.
 		"scopes": p.scopes, "canWrite": s.canWrite(who, p.scopes),
+		"canProposeSSHKeys": s.o.SSHProposals && s.canWrite(who, p.scopes) && s.role(who).Allows(roles.Manage),
 		// A host label starting xn-- may display as look-alike letters.
 		"punycode": hasPunycode(redirectHostname(p.redirectURI)) || hasPunycode(clientHost),
 		"user":     map[string]string{"id": who.ID, "name": who.Name},
