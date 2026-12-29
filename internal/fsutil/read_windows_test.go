@@ -8,32 +8,38 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
 
-// Another process that rewrites the file (Git, here a handle that shares nothing) delays a read and does not fail it.
-func TestReadFileWaitsForAFileHeldByAnotherProcess(t *testing.T) {
+// A file that another handle holds delays a read and does not fail it. The first byte is locked, which Windows enforces for
+// every other handle, also one of the same process.
+func TestReadFileWaitsForAFileHeldByAnotherHandle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.yml")
 	if err := os.WriteFile(path, []byte("tokens: []\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	name, err := windows.UTF16PtrFromString(path)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
+	released := make(chan struct{})
+	release := func() {
+		_ = f.Close()
+		close(released)
+	}
+	if err := lockFile(f); err != nil {
+		release()
 		t.Fatal(err)
 	}
-	if _, err := os.ReadFile(path); !errors.Is(err, errorSharingViolation) {
-		t.Fatalf("the file is not held, so the test shows nothing: %v", err)
+	if b, err := os.ReadFile(path); !errors.Is(err, errorLockViolation) {
+		release()
+		t.Fatalf("the file is not held, so the test shows nothing: %q, %v", b, err)
 	}
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		_ = windows.CloseHandle(h)
+		release()
 	}()
 	b, err := ReadFile(path)
+	<-released
 	if err != nil || string(b) != "tokens: []\n" {
 		t.Fatalf("%q, %v", b, err)
 	}
