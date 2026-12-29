@@ -22,17 +22,20 @@ export function Orphans({ records, col, disabled, onMonitor, onGiveBack }: { rec
       <p className="text-xs text-muted-foreground">{c.orphansBody}</p>
       <ul className="mt-2 max-h-64 divide-y overflow-y-auto rounded-lg border bg-card">
         {records.map((r) => (
-          <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm">
-            <Link to={recordHref(col.name, r.id)} className="min-w-0 font-mono text-xs break-all hover:underline">
-              {recordName(r)}
-            </Link>
-            <span className="text-xs text-muted-foreground tabular-nums">{String(r.data.expires ?? '')}</span>
-            <span className="ml-auto flex flex-wrap gap-1">
+          // every row the same height: the buttons go under the name on a narrow page
+          <li key={r.id} className="flex h-18 flex-col justify-center gap-1 px-3 text-sm @2xl:h-11 @2xl:flex-row @2xl:items-center @2xl:gap-3">
+            <div className="flex min-w-0 items-center gap-3 @2xl:flex-1">
+              <Link to={recordHref(col.name, r.id)} title={recordName(r)} className="min-w-0 truncate font-mono text-xs hover:underline">
+                {recordName(r)}
+              </Link>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{String(r.data.expires ?? '')}</span>
+            </div>
+            <span className="flex min-w-0 gap-1">
               <Button size="sm" variant="outline" disabled={disabled} onClick={() => onMonitor(r)} aria-label={`${c.monitor}${t.common.colon}${recordName(r)}`}>
                 {c.monitor}
               </Button>
-              <Button size="sm" variant="outline" disabled={disabled} onClick={() => onGiveBack(r)} aria-label={`${c.giveBack}${t.common.colon}${recordName(r)}`}>
-                {c.giveBack}
+              <Button size="sm" variant="outline" disabled={disabled} onClick={() => onGiveBack(r)} title={c.giveBack} aria-label={`${c.giveBack}${t.common.colon}${recordName(r)}`} className="min-w-0 shrink">
+                <span className="truncate">{c.giveBack}</span>
               </Button>
             </span>
           </li>
@@ -64,34 +67,33 @@ export function Found({ rows, col, records, disabled, readOnly, onMonitor }: { r
             <p className="text-sm text-muted-foreground">{c.noMatches}</p>
           ) : (
             <ul tabIndex={0} className="max-h-80 divide-y overflow-y-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-              {shown.map((f) => (
-                <li key={f.path} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-                  <div className="min-w-0 flex-1 basis-60">
-                    <div className="font-mono text-xs break-all">{f.path}</div>
-                    {f.error ? (
-                      <div className="text-xs text-destructive">{c.sourceErrors[f.error] ?? f.error}</div>
-                    ) : (
-                      f.info && (
-                        <div className="text-xs break-all text-muted-foreground">
-                          {namesText(f.info)} · {f.info.not_after.slice(0, 10)}
-                        </div>
-                      )
-                    )}
-                  </div>
-                  {!f.error && !readOnly && (
-                    <span className="flex gap-1">
-                      <Button size="sm" variant="outline" disabled={disabled} onClick={() => onMonitor(f)} aria-label={`${c.monitor}${t.common.colon}${f.path}`}>
-                        {c.monitor}
-                      </Button>
-                      {f.info && (
-                        <Button size="sm" variant="ghost" nativeButton={false} render={<Link to={`/c/${encodeURIComponent(col.name)}/-/new?${newRecordQuery(f.info, properties, records)}`} />} aria-label={`${c.newRecord}${t.common.colon}${f.path}`}>
-                          {c.newRecord}
+              {shown.map((f) => {
+                const info = f.error ? (c.sourceErrors[f.error] ?? f.error) : f.info ? `${namesText(f.info)} · ${f.info.not_after.slice(0, 10)}` : ''
+                return (
+                  <li key={f.path} className="flex h-24 flex-col justify-center gap-1 px-3 @2xl:h-14 @2xl:flex-row @2xl:items-center @2xl:gap-3">
+                    <div className="min-w-0 @2xl:flex-1">
+                      <div className="truncate font-mono text-xs leading-5" title={f.path}>
+                        {f.path}
+                      </div>
+                      <div className={`h-4 truncate text-xs ${f.error ? 'text-destructive' : 'text-muted-foreground'}`} title={info}>
+                        {info}
+                      </div>
+                    </div>
+                    {!f.error && !readOnly && (
+                      <span className="flex gap-1">
+                        <Button size="sm" variant="outline" disabled={disabled} onClick={() => onMonitor(f)} aria-label={`${c.monitor}${t.common.colon}${f.path}`}>
+                          {c.monitor}
                         </Button>
-                      )}
-                    </span>
-                  )}
-                </li>
-              ))}
+                        {f.info && (
+                          <Button size="sm" variant="ghost" nativeButton={false} render={<Link to={`/c/${encodeURIComponent(col.name)}/-/new?${newRecordQuery(f.info, properties, records)}`} />} aria-label={`${c.newRecord}${t.common.colon}${f.path}`}>
+                            {c.newRecord}
+                          </Button>
+                        )}
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

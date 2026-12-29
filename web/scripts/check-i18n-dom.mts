@@ -327,6 +327,8 @@ async function open(url: string, lang: string) {
   await settle()
   // the browser's choice and the signed-in person's saved preference (which wins)
   await evaluate(`localStorage.setItem('rackbook.locale', ${JSON.stringify(lang)})`)
+  // every certificate on one page
+  await evaluate(`localStorage.setItem('rackbook.pageSize.module.certs', '0')`)
   await evaluate(
     `fetch('/api/account/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locale: ${JSON.stringify(lang)} }) }).then((r) => r.status)`,
   )
@@ -334,6 +336,11 @@ async function open(url: string, lang: string) {
   await settle()
   await synced()
   await settle()
+  // most texts of the certificate list are in the panels its rows open
+  if (url === `${BASE}/modules/certs`) {
+    await evaluate(`document.querySelectorAll('[data-cert-row][aria-expanded=false]').forEach((b) => b.click())`)
+    await settle()
+  }
 }
 
 // --- the pages -----------------------------------------------------------------------

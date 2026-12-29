@@ -63,6 +63,7 @@ const wanted: [string, string, string, string][] = [
   ['internal/accountview/codes.go', 'Code', 'accounts.errors', 'My account and Users refusal'],
   // what a certs module reports
   ['modsettings/certsreport.go', 'Cert', 'modules.certs.states', 'certificate state'],
+  ['modsettings/certsreport.go', 'Cert', 'modules.certs.statesShort', 'short certificate state'],
   ['modsettings/certsreport.go', 'Note', 'modules.certs.notes', 'certificate note'],
   ['modsettings/certsreport.go', 'Err', 'modules.certs.sourceErrors', 'certificate source error'],
 ]
@@ -75,6 +76,15 @@ for (const [name, msgs] of [['zh-CN', zhCN], ['zh-TW', zhTW], ['en-US', enUS]] a
       if (code === 'manual') continue // two states of its own, manual_equal and manual_differs
       if (!table || !(code in table)) problems.push(`${name}: ${at} has no words for the ${what} code ${code} (${file})`)
     }
+  }
+}
+
+// the list of certificates shows every state of the console in a few words, so that its rows stay one line
+for (const [name, msgs, max] of [['zh-CN', zhCN, 8], ['zh-TW', zhTW, 8], ['en-US', enUS, 20]] as const) {
+  const { states, statesShort, waitingShort } = msgs.modules.certs
+  for (const code of Object.keys(states)) if (!statesShort[code]) problems.push(`${name}: modules.certs.statesShort has no words for ${code}`)
+  for (const [code, words] of Object.entries({ ...statesShort, waiting: waitingShort })) {
+    if (words.length > max) problems.push(`${name}: the short state ${code} is longer than ${max} characters: ${JSON.stringify(words)}`)
   }
 }
 

@@ -889,12 +889,20 @@ WantedBy=timers.target
 The module's page (**Modules**, then the module; administrators only) has the list
 **Monitored certificates** above the settings.
 
-- **The list.** One row for each entry: the record, the expiry date in the
-  ledger, the date the check read, the sources, the state and since when. Search
-  it by record, name or path, or pick a filter: all, needs attention, to hand
-  over, not confirmed online, OK. Each filter shows its count. A row opens to
-  every source with its address, names, issuer, serial number, fingerprint,
-  trust and error.
+- **The list.** A table with one row for each entry: the record, the state in a
+  few words, the expiry date in the ledger (with the date the check read, when it
+  is another one), the sources and **Details**. Every row is one line of the same
+  height (two on a phone); text that does not fit is cut off and shown on hover.
+  Where the page is too narrow for the record names, the sources are only in the
+  opened row. An open row stays open on another page, and the list follows it
+  when a new result moves it.
+  What needs attention comes first. Search it by record, name or path, or pick a
+  filter: all, needs attention, to hand over, not confirmed online, OK. Each
+  filter shows its count. The list has pages, with the rows-per-page choice under
+  it. **Details** opens a panel under the row: the full state and since when, the
+  failure reason and notes, the actions that settle it, every source with its
+  address, expiry and result, the certificate's names, issuer, serial number and
+  fingerprint, and **Edit**, **Remove** and the ledger record.
 - **Add certificate / Edit.** Choose the record, then files on the module's
   host, addresses to check online, or both. The host's allowed file patterns are
   shown. **Also check on this server** adds an online check of the file's name
@@ -913,7 +921,7 @@ The module's page (**Modules**, then the module; administrators only) has the li
   records with a file or a `connect` address and no other record with the same
   names.
 - **Removing.** **Remove** asks whether to return the record to manual. A file
-  that no longer exists has **Remove this file** on its row. Records the module
+  that no longer exists has **Remove this file** in its row's panel. Records the module
   keeps but no longer checks are listed under **No longer checked**.
 - **Certificates without a record** lists the other files the collector found,
   with **Monitor** and **New record** (a filled-in form; nothing is created by
