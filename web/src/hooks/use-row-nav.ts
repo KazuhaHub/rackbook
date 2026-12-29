@@ -1,9 +1,11 @@
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { useNavigate } from 'react-router'
+import { ROW } from '@/lib/rowClasses'
+import { cn } from '@/lib/utils'
 
 // Anything inside a row that does its own thing on click: links, buttons, form
 // controls and the cells that edit in place.
-const OWN_CLICK = 'a,button,input,select,textarea,label,[role="combobox"],[role="menuitem"],[data-no-row-click]'
+export const OWN_CLICK = 'a,button,input,select,textarea,label,[role="combobox"],[role="menuitem"],[data-no-row-click]'
 
 /**
  * Props that make a table row open `href` when clicked or when Enter is pressed on
@@ -49,5 +51,7 @@ export function useRowNav() {
 }
 
 /** Class names for a navigable row: pointer, hover and a visible keyboard focus ring. */
-export const rowClass =
-  'cursor-pointer border-b transition-colors duration-150 last:border-0 even:bg-muted/25 hover:bg-brand/[0.07] focus-visible:bg-brand/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+export const rowClass = cn(
+  ROW,
+  'cursor-pointer transition-colors duration-150 hover:bg-brand/[0.07] focus-visible:bg-brand/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+)

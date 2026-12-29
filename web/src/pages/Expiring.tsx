@@ -4,8 +4,10 @@ import { Badge } from '@/components/ui/badge'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, NotFound, PageHeader } from '@/components/common'
+import { DataTable, Td, Th, Thead } from '@/components/DataTable'
 import { t } from '@/i18n'
 import { errorMessage } from '@/lib/api'
+import { rowClass, useRowNav } from '@/hooks/use-row-nav'
 import { useExpiring } from '@/lib/hooks'
 import { hasExpiry, recordHref, sourceLabel } from '@/lib/ledger'
 import { collectionTitle } from '@/lib/labels'
@@ -39,6 +41,7 @@ function Section({
   tone: 'bad' | 'warn' | 'muted'
 }) {
   const { byName } = useMeta()
+  const rowNav = useRowNav()
   return (
     <section className="mb-8">
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -52,65 +55,61 @@ function Section({
           {empty}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                {[t.expiring.collection, t.expiring.record, t.expiring.expires, t.expiring.daysLeft, t.expiring.source].map((h) => (
-                  <th key={h} className="h-10 px-4 font-semibold tracking-wide whitespace-nowrap">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((it) => {
-                const col = byName.get(it.collection)
-                return (
-                  <tr
-                    key={`${it.collection}/${it.id}`}
-                    className={cn(
-                      'border-b align-top transition-colors duration-150 last:border-0 even:bg-muted/25',
-                      tone === 'bad' ? 'hover:bg-destructive/5' : 'hover:bg-muted/50',
-                    )}
-                  >
-                    <td className="px-4 py-2.5 whitespace-nowrap">
+        <DataTable label={title}>
+          <Thead>
+            <Th>{t.expiring.record}</Th>
+            <Th from="2xl" className="w-40">
+              {t.expiring.collection}
+            </Th>
+            <Th from="lg" className="w-28">
+              {t.expiring.expires}
+            </Th>
+            <Th className="w-44 @lg:w-40">{t.expiring.daysLeft}</Th>
+            <Th from="2xl" className="w-32">
+              {t.expiring.source}
+            </Th>
+          </Thead>
+          <tbody>
+            {items.map((it, i) => {
+              const col = byName.get(it.collection)
+              const href = recordHref(it.collection, it.id)
+              const label = it.label || displayId(it.id)
+              const colName = col ? collectionTitle(col) : it.collection
+              const source = sourceLabel(it.source)
+              return (
+                <tr key={`${it.collection}/${it.id}`} className={cn(rowClass, tone === 'bad' ? 'hover:bg-destructive/5' : 'hover:bg-muted/50')} {...rowNav(href, i === 0)}>
+                  <Td plain>
+                    <Link to={href} title={label} className="min-w-0 truncate font-mono text-[0.8125rem] text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300">
+                      {label}
+                    </Link>
+                  </Td>
+                  <Td from="2xl" plain>
+                    <span className="min-w-0 truncate" title={colName}>
                       {col ? (
                         <Link to={`/c/${encodeURIComponent(col.name)}`} className="hover:underline">
-                          {collectionTitle(col)}
+                          {colName}
                         </Link>
                       ) : (
-                        it.collection
+                        colName
                       )}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <Link
-                        to={recordHref(it.collection, it.id)}
-                        className="font-mono text-[0.8125rem] text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300"
-                      >
-                        {it.label || displayId(it.id)}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap tabular-nums">{isTbd(it.expires) ? <TbdText /> : it.expires || '—'}</td>
-                    <td
-                      className={cn(
-                        'px-4 py-2.5 whitespace-nowrap tabular-nums',
-                        tone === 'bad' && 'font-medium text-destructive',
-                        tone === 'warn' && 'font-medium',
-                        tone === 'muted' && 'text-muted-foreground',
-                      )}
-                    >
-                      {daysLeftText(it)}
-                    </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
-                      <Badge variant="outline">{sourceLabel(it.source)}</Badge>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                    </span>
+                  </Td>
+                  <Td from="lg" className="tabular-nums">
+                    {isTbd(it.expires) ? <TbdText /> : it.expires || '—'}
+                  </Td>
+                  <Td className={cn('tabular-nums', tone === 'bad' && 'font-medium text-destructive', tone === 'warn' && 'font-medium', tone === 'muted' && 'text-muted-foreground')}>
+                    {daysLeftText(it)}
+                  </Td>
+                  <Td from="2xl" plain>
+                    <Badge variant="outline" className="max-w-full shrink" title={source}>
+                      <span className="truncate">{source}</span>
+                    </Badge>
+                  </Td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </DataTable>
       )}
     </section>
   )
@@ -140,7 +139,7 @@ export default function Expiring() {
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
             <span className="whitespace-nowrap">{t.expiring.window}</span>
             <NativeSelect
-              className="w-28"
+              className="w-44"
               value={days}
               onChange={(e) => {
                 const next = new URLSearchParams(sp)

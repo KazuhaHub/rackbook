@@ -112,7 +112,7 @@ export function BackrefTable({
           <div className="overflow-x-auto rounded-lg border">
             <table className="w-full border-collapse text-sm">
               <thead className="bg-muted/60">
-                <tr className="border-b">
+                <tr>
                   {cols.map((c) => (
                     <th key={c} scope="col" className="h-9 px-3 text-left text-xs font-semibold tracking-wide whitespace-nowrap text-muted-foreground">
                       {fieldTitle(col, c)}
@@ -127,9 +127,9 @@ export function BackrefTable({
                   return (
                     <tr key={r.id} className={rowClass} {...rowNav(href, ri === 0)}>
                       {cols.map((c, i) => (
-                        <td key={c} className="px-3 py-2.5 align-top">
+                        <td key={c} className="px-3">
                           {i === 0 && !lookups[c] ? (
-                            <Link to={href} title={str(shown.data[c])} className={cn('line-clamp-2 max-w-[44ch] font-medium break-words hover:underline', looksMono(str(shown.data[c])) && 'font-mono text-[0.8125rem]')}>
+                            <Link to={href} title={str(shown.data[c])} className={cn('block max-w-64 truncate font-medium hover:underline sm:max-w-80', looksMono(str(shown.data[c])) && 'font-mono text-[0.8125rem]')}>
                               {fieldText(col, c, shown.data[c]) || t.show.empty}
                             </Link>
                           ) : (

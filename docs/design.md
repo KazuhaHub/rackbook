@@ -431,7 +431,8 @@ selected tab is kept in the URL hash (`#<collection>`, `#<collection>+generic`),
 so a link or a reload opens the same tab. Each tab has a quick search (matches
 across the columns it shows), a rows-per-page choice (10 / 25 / 50 / all, kept in
 `localStorage` per collection) and simple paging. On a narrow screen the tab bar
-and the tables scroll sideways inside their cards, never the page.
+and these tables, whose columns the person picks, scroll sideways inside their
+cards, never the page.
 
 **Adding a related record.** *Add* on a tab opens the form with the reference
 filled in. After saving or cancelling, the person is back on the record and tab
@@ -470,6 +471,29 @@ when clicked anywhere, and by keyboard: up / down move between rows, Home / End
 jump to the first / last, Enter opens, and the focused row has a visible ring.
 Links and buttons inside a row work as usual, and selecting text does not
 navigate.
+
+**Tables.** One rule for every table of the console: a body row is one line and
+44 px high (36 px in the tables that are ticked or scanned in a small scroll box:
+the host and group matrix, the list of hosts that get the SSH keys, the console's
+package list), at every page width and in every language. The one other exception
+is the certificate list, whose rows are two lines on a phone. A row has a line
+above it, no zebra stripes, and its cells are centred and do not wrap. Text that
+does not fit is cut with an ellipsis and given as a title; because a title is out
+of reach by keyboard and touch, the whole text is also in the row's opened panel,
+its record or detail page, or its edit dialog. Several values show the first that
+fit, then **+N**, a button that opens all of them. Rows that open a page or a
+dialog have no panel; in the other tables **Details** opens one under the row,
+which holds every field of the row, long reasons, paths, notes and the buttons
+that do not fit. A state that needs action stays visible in the closed row.
+Columns are taken away by the width of the table's box, not of the window (below
+512, 672, 896 and 1024 px), and what is taken away is in the panel or the page;
+such a table never scrolls sideways. Only the tables whose columns the person
+picks (a collection, related records) and the host and group matrix do, inside
+their box; the page itself never does. A new table is made with
+`web/src/components/DataTable.tsx`: eslint refuses a `<table>` of its own, and
+`npm run check:i18n-dom` loads every page with long demo values (`MOCK_LONG=1`)
+and fails on a table with rows of more than one height, or a page that scrolls
+sideways at 390 px.
 
 **Edit in place.** When the user may edit, a list cell of an enum, boolean or
 date field, or of an array of enum values, edits without leaving the page:

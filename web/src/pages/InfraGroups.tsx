@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
 import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
+import { HostPeek } from '@/components/infra/HostPeek'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
 import { ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
@@ -35,13 +37,13 @@ function GroupsTable({ data, now, changes, onToggle }: { data: InventoryFile; no
           aria-label={t.infra.edit.groups.title}
           tabIndex={filter.toolbar ? 0 : undefined}
           // the padding keeps a focused box clear of the heading row and the host column, which stay put
-          className={`scroll-pt-10 scroll-pl-48 overflow-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${filter.toolbar ? 'max-h-[min(32rem,65dvh)]' : ''}`}
+          className={`scroll-pt-10 scroll-pl-44 sm:scroll-pl-80 overflow-auto rounded-xl border bg-card shadow-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 ${filter.toolbar ? 'max-h-[min(32rem,65dvh)]' : ''}`}
         >
           {/* separate borders: collapsed ones do not stay with a sticky cell */}
-          <table className="w-full border-separate border-spacing-0 text-sm">
+          <table className="w-full border-separate border-spacing-0 text-sm whitespace-nowrap">
             <thead>
               <tr className="text-left text-xs text-muted-foreground">
-                <th className="sticky top-0 left-0 z-20 h-10 border-r border-b bg-muted px-4 font-semibold">{t.infra.edit.groups.host}</th>
+                <th className="sticky top-0 left-0 z-20 h-10 border-r border-b bg-muted px-2 font-semibold sm:px-4">{t.infra.edit.groups.host}</th>
                 {m.groups.map((g) => (
                   <th key={g} className="sticky top-0 z-10 h-10 border-b bg-muted px-3 text-center font-mono font-semibold whitespace-nowrap">
                     {g}
@@ -51,12 +53,20 @@ function GroupsTable({ data, now, changes, onToggle }: { data: InventoryFile; no
             </thead>
             <tbody>
               {filter.shown.map(({ name: h }) => (
-                <tr key={h} className="[&:last-child>td]:border-b-0">
-                  <td className="sticky left-0 z-[1] border-r border-b bg-card px-4 py-2 font-mono text-xs">
-                    <div className="w-max max-w-40 break-all">{h}</div>
+                // every cell is h-9 and keeps its border, clear in the last row, so that all rows measure the same
+                <tr key={h} className="[&:last-child>td]:border-b-transparent">
+                  <td className="sticky left-0 z-[1] h-9 border-r border-b bg-card px-2 py-0 font-mono text-xs sm:px-4">
+                    <div className="flex items-center gap-1">
+                      {/* cut in the middle: names that differ only at the end stay apart */}
+                      <Link to={`/infra/hosts/${encodeURIComponent(h)}`} title={h} aria-label={h} className="flex max-w-32 min-w-0 hover:underline sm:max-w-72">
+                        <span className="truncate">{h.length > 16 ? h.slice(0, -6) : h}</span>
+                        {h.length > 16 && <span className="shrink-0">{h.slice(-6)}</span>}
+                      </Link>
+                      <HostPeek name={h} className="ml-auto sm:hidden" />
+                    </div>
                   </td>
                   {m.groups.map((g) => (
-                    <td key={g} className="border-b px-3 py-2 text-center">
+                    <td key={g} className="h-9 border-b px-3 py-0 text-center">
                       {/* the box is not inline: text-align does not move it under its heading */}
                       <div className="flex justify-center">
                         <Checkbox

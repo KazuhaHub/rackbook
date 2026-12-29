@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Link } from 'react-router'
 import { CheckCircle2, CircleAlert, RefreshCw } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -5,6 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, PageHeader } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { t } from '@/i18n'
 import { errorMessage } from '@/lib/api'
 import { canEdit } from '@/lib/ledger'
@@ -21,8 +23,17 @@ export default function Problems() {
   const { data, isPending, isError, error, isFetching } = useCheck()
   const qc = useQueryClient()
   const rowNav = useRowNav()
+  const panels = useOpenRows()
   const editable = canEdit(meta)
   const rows = (data?.errors ?? []).map((e) => ({ e, href: problemHref(e, editable, byName) }))
+  // an open panel stays with its problem when others are fixed: keyed by content, with a count for equal ones
+  const seen = new Map<string, number>()
+  const keys = rows.map(({ e }) => {
+    const base = JSON.stringify(e)
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    return `${base}#${n}`
+  })
   const firstOpen = rows.findIndex((r) => r.href)
 
   return (
@@ -43,75 +54,98 @@ export default function Problems() {
       ) : data.ok ? (
         <EmptyState icon={<CheckCircle2 className="size-8 text-success" />} title={t.problems.okTitle} body={t.problems.okBody} />
       ) : (
-        <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                {(
-                  [
-                    [t.problems.collection, 'max-sm:hidden'],
-                    [t.problems.record, ''],
-                    [t.problems.field, ''],
-                    [t.problems.rule, 'max-sm:hidden'],
-                    [t.problems.message, ''],
-                  ] as const
-                ).map(([h, hide]) => (
-                  <th key={h} className={cn('h-10 px-2 font-semibold tracking-wide whitespace-nowrap sm:px-4', hide)}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(({ e, href }, i) => {
-                const col = e.collection ? byName.get(e.collection) : undefined
-                const place = issuePlace(e, col?.schema)
-                return (
-                  <tr key={i} className={cn('align-top', href ? rowClass : 'border-b last:border-0 even:bg-muted/25')} {...(href ? rowNav(href, i === firstOpen) : {})}>
-                    <td className="px-4 py-2.5 whitespace-nowrap max-sm:hidden">
-                      {col ? (
-                        <Link to={`/c/${encodeURIComponent(col.name)}`} className="hover:underline">
-                          {collectionTitle(col)}
-                        </Link>
-                      ) : (
-                        e.collection || '—'
-                      )}
-                    </td>
-                    <td className="px-2 py-2.5 break-all sm:px-4">
-                      {href ? (
-                        <Link to={href} className="font-mono text-[0.8125rem] text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300">
-                          {displayId(e.id!)}
-                        </Link>
-                      ) : e.id ? (
-                        <>
-                          <span className="font-mono text-[0.8125rem]">{displayId(e.id)}</span>
-                          <span className="mt-0.5 block text-xs break-normal text-muted-foreground">{t.problems.notOpenable}</span>
-                        </>
+        <DataTable label={t.problems.title}>
+          <Thead>
+            <Th className="w-32 @2xl:w-40">{t.problems.record}</Th>
+            <Th from="4xl" className="w-32">
+              {t.problems.collection}
+            </Th>
+            <Th from="2xl" className="w-44">
+              {t.problems.field}
+            </Th>
+            <Th>{t.problems.message}</Th>
+            <DetailsTh />
+          </Thead>
+          <tbody>
+            {rows.map(({ e, href }, i) => {
+              const col = e.collection ? byName.get(e.collection) : undefined
+              const colName = col ? collectionTitle(col) : e.collection
+              const id = e.id ? displayId(e.id) : ''
+              const place = issuePlace(e, col?.schema)
+              const pointer = place ? toPointer(issueTarget(e)) : ''
+              const message = issueText(e, meta.collections)
+              const recordTitle = [colName, id].filter(Boolean).join(' · ')
+              const key = keys[i]
+              const open = panels.isOpen(key)
+              const panel = `problem-${i}`
+              const colLink = col ? (
+                <Link to={`/c/${encodeURIComponent(col.name)}`} className="hover:underline">
+                  {colName}
+                </Link>
+              ) : (
+                colName
+              )
+              const record = href ? (
+                <Link to={href} title={recordTitle} className="min-w-0 truncate font-mono text-[0.8125rem] text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300">
+                  {id}
+                </Link>
+              ) : id ? (
+                <span title={recordTitle} className="min-w-0 truncate font-mono text-[0.8125rem]">
+                  {id}
+                </span>
+              ) : (
+                <span className="text-muted-foreground">—</span>
+              )
+              return (
+                <Fragment key={key}>
+                  <tr
+                    className={href ? rowClass : cn(ROW, 'cursor-pointer hover:bg-muted/50')}
+                    {...(href ? rowNav(href, i === firstOpen) : rowToggle(() => panels.toggle(key)))}
+                  >
+                    <Td plain>{record}</Td>
+                    <Td from="4xl" plain>
+                      {colName ? (
+                        <span className="min-w-0 truncate" title={colName}>
+                          {colLink}
+                        </span>
                       ) : (
                         <span className="text-muted-foreground">—</span>
                       )}
-                      {e.collection && <span className="mt-0.5 block text-xs break-normal text-muted-foreground sm:hidden">{col ? collectionTitle(col) : e.collection}</span>}
-                    </td>
-                    <td className="px-2 py-2.5 sm:px-4 sm:whitespace-nowrap">
-                      {place ? (
-                        <>
-                          {place}
-                          <span className="ml-1 font-mono text-xs text-muted-foreground max-sm:hidden">{toPointer(issueTarget(e))}</span>
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 max-sm:hidden">
-                      <Badge variant="outline">{t.problems.rules[e.rule ?? ''] ?? e.rule}</Badge>
-                    </td>
-                    <td className="px-2 py-2.5 break-words sm:px-4">{issueText(e, meta.collections)}</td>
+                    </Td>
+                    <Td from="2xl" title={place ? `${place} ${pointer}` : undefined}>
+                      {place || <span className="text-muted-foreground">—</span>}
+                    </Td>
+                    <Td title={place ? `${message} · ${place}` : message}>
+                      {message}
+                      {/* without the field column the place follows, so that the cut takes it and not the problem */}
+                      {place && <span className="text-muted-foreground @2xl:hidden"> · {place}</span>}
+                    </Td>
+                    <DetailsTd open={open} panel={panel} name={[id || colName, place].filter(Boolean).join(' ') || message} onToggle={() => panels.toggle(key)} />
                   </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                  <PanelRow id={panel} open={open} colSpan={5}>
+                    <p className="text-sm break-words">{message}</p>
+                    <Facts
+                      items={[
+                        [t.problems.collection, colLink],
+                        [t.problems.record, href ? <Link to={href} className="font-mono break-all underline underline-offset-4">{id}</Link> : <span className="font-mono break-all">{id || '—'}</span>],
+                        [
+                          t.problems.field,
+                          place && (
+                            <>
+                              {place} <span className="font-mono break-all text-muted-foreground">{pointer}</span>
+                            </>
+                          ),
+                        ],
+                        [t.problems.rule, <Badge variant="outline">{t.problems.rules[e.rule ?? ''] ?? e.rule}</Badge>],
+                      ]}
+                    />
+                    {!href && e.id && <p className="text-muted-foreground">{t.problems.notOpenable}</p>}
+                  </PanelRow>
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </DataTable>
       )}
     </div>
   )

@@ -39,3 +39,18 @@ export function paginate<T>(rows: T[], page: number, size: number): Page<T> {
   const items = size > 0 ? rows.slice(start, start + size) : rows
   return { items, page: p, pages, total, from: total ? start + 1 : 0, to: total ? start + items.length : 0 }
 }
+
+/**
+ * How many leading texts of a list fit on one line of `budget` characters: a text costs its characters (wide ones, such
+ * as Chinese, count 2) and 3 for the gap around it. At least one is shown when there is any.
+ */
+export function fitCount(texts: string[], budget: number): number {
+  let used = 0
+  let n = 0
+  for (const text of texts) {
+    used += [...text].reduce((w, ch) => w + (ch.codePointAt(0)! > 0x2e7f ? 2 : 1), 3)
+    if (used > budget) break
+    n++
+  }
+  return texts.length ? Math.max(1, n) : 0
+}

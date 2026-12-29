@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW_DENSE, Td, Th, Thead, rowToggle, useOpenRows } from '@/components/DataTable'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -33,6 +34,7 @@ import {
 import type { ConsoleRun, ConsoleSnapshot, Run } from '@/lib/consoleRun'
 import { refusalHolds, refusedSignInStands } from '@/lib/hostPage'
 import { hostTabPath } from '@/lib/navPages'
+import { cn } from '@/lib/utils'
 
 const alertBox = 'rounded-lg border px-3 py-2 text-sm'
 const amberBox = `${alertBox} border-amber-500/40 bg-amber-500/10`
@@ -109,8 +111,9 @@ function Field({ label, error, children }: { label: string; error: ArgError; chi
   )
 }
 
-function PackageTable({ result }: { result: Record<string, unknown> | undefined }) {
+function PackageTable({ result, label }: { result: Record<string, unknown> | undefined; label: string }) {
   const c = t.infra.console.packages
+  const rows = useOpenRows()
   const list = readPackages(result)
   if (!list) return null
   return (
@@ -118,36 +121,59 @@ function PackageTable({ result }: { result: Record<string, unknown> | undefined 
       {list.rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{c.none}</p>
       ) : (
-        <div className="max-h-72 overflow-auto rounded-xl border bg-card shadow-xs">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-muted/60">
-              <tr className="border-b text-left text-xs text-muted-foreground">
-                {[c.name, c.current, c.candidate, c.origin].map((h) => (
-                  <th key={h} scope="col" className="h-9 px-3 font-semibold whitespace-nowrap">
-                    {h}
-                  </th>
-                ))}
+        <DataTable label={label} boxClassName="max-h-72 overflow-auto">
+          <Thead>
+            <Th>{c.name}</Th>
+            <Th from="2xl" className="w-44">{c.current}</Th>
+            <Th className="w-32 @2xl:w-44">{c.candidate}</Th>
+            <Th from="4xl" className="w-32">{c.origin}</Th>
+            <DetailsTh />
+          </Thead>
+          <tbody>
+            {list.rows.map((p) => {
+              const open = rows.isOpen(p.name)
+              const panel = `package-${encodeURIComponent(p.name)}`
+              const toggle = () => rows.toggle(p.name)
+              const current = p.current || <span className="font-sans text-muted-foreground">{c.isNew}</span>
+              return (
+                <Fragment key={p.name}>
+                  <tr {...rowToggle(toggle)} className={cn(ROW_DENSE, 'cursor-pointer hover:bg-muted/50')}>
+                    <Td className="font-mono text-xs" title={p.name}>
+                      {p.name}
+                    </Td>
+                    <Td from="2xl" className="font-mono text-xs" title={p.current || c.isNew}>
+                      {current}
+                    </Td>
+                    <Td className="font-mono text-xs" title={p.candidate}>
+                      {p.candidate}
+                    </Td>
+                    <Td from="4xl" className="text-xs text-muted-foreground" title={p.origin}>
+                      {p.origin}
+                    </Td>
+                    <DetailsTd open={open} panel={panel} name={p.name} onToggle={toggle} size="xs" />
+                  </tr>
+                  <PanelRow id={panel} open={open} colSpan={5}>
+                    <Facts
+                      items={[
+                        [c.name, <span className="font-mono break-all">{p.name}</span>],
+                        [c.current, <span className="font-mono break-all">{current}</span>],
+                        [c.candidate, <span className="font-mono break-all">{p.candidate}</span>],
+                        [c.origin, p.origin],
+                      ]}
+                    />
+                  </PanelRow>
+                </Fragment>
+              )
+            })}
+            {list.more && (
+              <tr className="border-t">
+                <td colSpan={5} className="px-3 py-1.5 text-xs text-muted-foreground">
+                  {c.more(list.total ?? 0)}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {list.rows.map((p) => (
-                <tr key={p.name} className="border-b align-top last:border-0">
-                  <td className="px-3 py-1.5 font-mono text-xs break-all">{p.name}</td>
-                  <td className="px-3 py-1.5 font-mono text-xs break-all">{p.current || <span className="font-sans text-muted-foreground">{c.isNew}</span>}</td>
-                  <td className="px-3 py-1.5 font-mono text-xs break-all">{p.candidate}</td>
-                  <td className="px-3 py-1.5 text-xs break-words text-muted-foreground">{p.origin}</td>
-                </tr>
-              ))}
-              {list.more && (
-                <tr>
-                  <td colSpan={4} className="px-3 py-1.5 text-xs text-muted-foreground">
-                    {c.more(list.total ?? 0)}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+            )}
+          </tbody>
+        </DataTable>
       )}
     </div>
   )
@@ -193,7 +219,7 @@ function RunOutput({ run, out, info, name, canWrite, onStop }: { run: Run; out: 
         )}
         {running && !cancellable && <span className="text-xs text-muted-foreground">{c.cannotStop}</span>}
       </div>
-      {run.action === 'apt.upgradable' && done?.ok && <PackageTable result={done.result} />}
+      {run.action === 'apt.upgradable' && done?.ok && <PackageTable result={done.result} label={label(run.action)} />}
       <pre
         ref={logRef}
         role="log"

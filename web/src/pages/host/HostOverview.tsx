@@ -69,6 +69,22 @@ export default function HostOverview() {
           <p className="text-sm text-muted-foreground">{t.infra.host.noReport}</p>
         )}
       </Section>
+      <Section title={t.infra.host.features} hint={t.infra.host.featuresHint}>
+        {!host.hasVars && <p className="mb-2 text-sm text-muted-foreground">{t.infra.host.noVars}</p>}
+        {host.features.some((f) => f.enabled) ? (
+          <div className="flex flex-wrap gap-1">
+            {host.features
+              .filter((f) => f.enabled)
+              .map((f) => (
+                <Badge key={f.name} variant="outline">
+                  {f.name}
+                </Badge>
+              ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">{t.infra.host.noFeatures}</p>
+        )}
+      </Section>
       <Section title={t.infra.host.groups}>
         {host.groups.length ? (
           <div className="flex flex-wrap gap-1">

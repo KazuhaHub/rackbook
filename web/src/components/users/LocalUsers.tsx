@@ -22,6 +22,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { ActionError } from '@/components/ActionError'
 import { EmptyState } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { roleLabel } from '@/components/layout/UserMenu'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
@@ -38,6 +39,8 @@ import {
   type Row,
 } from '@/lib/accountsApi'
 import { ApiError } from '@/lib/api'
+import { relativeTime } from '@/lib/ledger'
+import { cn } from '@/lib/utils'
 
 /** The words for what became of the role an invite asked for (a code of the server, never its sentence). */
 function roleErrorText(code: string): string {
@@ -64,6 +67,7 @@ export function LocalUsers() {
   const [link, setLink] = useState<Link | null>(null)
   const [busyUser, setBusyUser] = useState('')
   const [failed, setFailed] = useState<{ username: string; action: Action; error: unknown } | null>(null)
+  const rows = useOpenRows()
 
   const refresh = () => qc.invalidateQueries({ queryKey: accountsKey })
 
@@ -169,20 +173,53 @@ export function LocalUsers() {
       {v.accounts.length === 0 ? (
         <EmptyState icon={<KeyRound className="size-8" />} title={U.empty} />
       ) : (
-        <ul className="divide-y rounded-xl border bg-card shadow-xs" data-testid="accounts">
-          {v.accounts.map((a) => (
-            <AccountItem
-              key={a.username}
-              a={a}
-              v={v}
-              busy={busyUser === a.username}
-              auditUp={v.auditUp}
-              onAction={(action) => (action === 'reset' ? setResetting(a) : action === 'assign' ? setAssigning(a) : setConfirm({ user: a, action }))}
-              onRetry={() => void retry(a)}
-              retryError={failed?.username === a.username && failed.action === 'revocations' ? failed.error : null}
-            />
-          ))}
-        </ul>
+        <div data-testid="accounts">
+          <DataTable label={t.accounts.users.tab}>
+            <Thead>
+              <Th>{U.columns.account}</Th>
+              <Th className="w-36 @2xl:w-40">{U.columns.state}</Th>
+              <Th from="2xl" className="w-28">
+                {U.columns.role}
+              </Th>
+              <Th from="2xl" className="w-36">
+                {U.columns.lastSignIn}
+              </Th>
+              <Th className="w-10 px-1" srOnly>
+                {U.columns.actions}
+              </Th>
+              <DetailsTh />
+            </Thead>
+            <tbody>
+              {v.accounts.map((a, i) => {
+                const retryError = failed?.username === a.username && failed.action === 'revocations' ? failed.error : null
+                const open = rows.isOpen(a.username) || retryError != null
+                return (
+                  <AccountRow
+                    key={a.username}
+                    a={a}
+                    v={v}
+                    panel={`account-panel-${i}`}
+                    open={open}
+                    onToggle={() => {
+                      if (!open) return rows.open(a.username)
+                      rows.close(a.username)
+                      // closing a panel that a failed retry holds open also puts the failure away
+                      if (retryError != null) setFailed(null)
+                    }}
+                    busy={busyUser === a.username}
+                    auditUp={v.auditUp}
+                    onAction={(action) => (action === 'reset' ? setResetting(a) : action === 'assign' ? setAssigning(a) : setConfirm({ user: a, action }))}
+                    onRetry={() => {
+                      rows.open(a.username)
+                      void retry(a)
+                    }}
+                    retryError={retryError}
+                  />
+                )
+              })}
+            </tbody>
+          </DataTable>
+        </div>
       )}
 
       <InviteDialog
@@ -261,7 +298,7 @@ function stateVariant(s: string): 'default' | 'secondary' | 'destructive' | 'out
   return 'secondary'
 }
 
-function AccountItem({ a, v, busy, auditUp, onAction, onRetry, retryError }: { a: Row; v: AccountsView; busy: boolean; auditUp: boolean; onAction: (a: MenuAction) => void; onRetry: () => void; retryError: unknown }) {
+function AccountRow({ a, v, panel, open, onToggle, busy, auditUp, onAction, onRetry, retryError }: { a: Row; v: AccountsView; panel: string; open: boolean; onToggle: () => void; busy: boolean; auditUp: boolean; onAction: (a: MenuAction) => void; onRetry: () => void; retryError: unknown }) {
   const U = t.accounts.users
   const live = a.state === 'active' || a.state === 'restricted' || a.state === 'passkey_only'
   const pend = a.revocations.tokens.length + a.revocations.grants.length > 0 || !!a.revocations.all
@@ -276,94 +313,124 @@ function AccountItem({ a, v, busy, auditUp, onAction, onRetry, retryError }: { a
     if (!a.self && a.state !== 'disabled') actions.push(['disable', true])
     if (!a.self) actions.push(['remove', true])
   }
+  const flags: { key: string; text: string; variant: 'outline' | 'destructive' }[] = []
+  if (a.pending?.held) flags.push({ key: 'held', text: U.flags.link_held, variant: 'outline' })
+  if (a.pending && !a.pending.issued) flags.push({ key: 'none', text: U.flags.link_none, variant: 'outline' })
+  if (a.pending?.issued && a.pending.expired) flags.push({ key: 'expired', text: U.flags.link_expired, variant: 'outline' })
+  if (a.locked && a.lockedUntil) flags.push({ key: 'locked', text: U.flags.locked(formatDateTime(a.lockedUntil)), variant: 'destructive' })
+  if (a.totpLocked) flags.push({ key: 'totp', text: U.flags.totp_locked, variant: 'destructive' })
+  const noRole = !a.role && a.state !== 'removed'
+  const warnings = [...flags.map((x) => x.text), ...(pend ? [U.revocations.title] : [])]
+  // the Role column is hidden when narrow, so a missing role then has to be said here
+  const attention = [...warnings, ...(noRole ? [U.noRole] : [])]
+  const state = <Badge variant={stateVariant(a.state)}>{U.states[a.state] ?? a.state}</Badge>
+  const role = a.role ? <Badge variant={a.role === 'admin' ? 'default' : 'secondary'}>{roleLabel(a.role)}</Badge> : <Badge variant="destructive">{U.noRole}</Badge>
+  const attentionText = `${U.attention}${t.common.colon}${attention.join(t.common.listSep)}`
   return (
-    <li className="min-w-0 space-y-2 px-4 py-3" data-testid={`account-${a.username}`}>
-      <div className="flex items-start gap-x-3">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-[0.8125rem] break-all">{a.username}</span>
-              {a.self && <Badge variant="outline">{U.you}</Badge>}
-            </div>
-            {a.name && <div className="text-xs break-words text-muted-foreground">{a.name}</div>}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant={stateVariant(a.state)}>{U.states[a.state] ?? a.state}</Badge>
-            {a.pending?.held && <Badge variant="outline">{U.flags.link_held}</Badge>}
-            {a.pending && !a.pending.issued && <Badge variant="outline">{U.flags.link_none}</Badge>}
-            {a.pending?.issued && a.pending.expired && <Badge variant="outline">{U.flags.link_expired}</Badge>}
-            {a.locked && a.lockedUntil && <Badge variant="destructive">{U.flags.locked(formatDateTime(a.lockedUntil))}</Badge>}
-            {a.totpLocked && <Badge variant="destructive">{U.flags.totp_locked}</Badge>}
-          </div>
-        </div>
-        {actions.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0" disabled={busy || !auditUp} aria-label={U.actions.menu(a.username)} title={U.actions.menu(a.username)} />}>
-              <Ellipsis />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {actions.map(([act, danger], i) => (
-                <div key={act}>
-                  {danger && i > 0 && !actions[i - 1][1] && <DropdownMenuSeparator />}
-                  <DropdownMenuItem variant={danger ? 'destructive' : undefined} onClick={() => onAction(act)}>
-                    {U.actions[act === 'end-sessions' ? 'endSessions' : (act as 'reset')]}
-                  </DropdownMenuItem>
-                </div>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
-        <div className="min-w-0">
-          <dt className="sr-only">{U.columns.role}</dt>
-          <dd className="flex flex-wrap items-center gap-1.5">
-            {a.role ? (
-              <>
-                <Badge variant={a.role === 'admin' ? 'default' : 'secondary'}>{roleLabel(a.role)}</Badge>
-                {!a.roleEntry && <span>{U.wildcardRole(roleLabel(a.role))}</span>}
-              </>
-            ) : (
-              <>
-                <Badge variant="destructive">{U.noRole}</Badge>
-                {v.canAssignRole && a.state !== 'removed' && (
-                  <Button variant="link" size="xs" className="h-auto p-0" onClick={() => onAction('assign')} disabled={!auditUp}>
+    <>
+      <tr className={cn(ROW, 'cursor-pointer hover:bg-muted/50')} data-testid={`account-${a.username}`} {...rowToggle(onToggle)}>
+        <Td plain>
+          <span className="min-w-0 truncate font-mono text-[0.8125rem]" title={a.username}>
+            {a.username}
+          </span>
+          {/* a phone has no room for it beside the name; the panel shows it */}
+          {a.self && <Badge variant="outline" className="@max-lg:hidden">{U.you}</Badge>}
+        </Td>
+        <Td plain>
+          <span className="min-w-0 overflow-hidden" title={U.states[a.state] ?? a.state}>
+            {state}
+          </span>
+          {attention.length > 0 && (
+            <span className={cn('shrink-0', warnings.length === 0 && '@2xl:hidden')} title={attentionText}>
+              <TriangleAlert aria-hidden className="size-4 text-amber-600 dark:text-amber-400" />
+              <span className="sr-only">{attentionText}</span>
+            </span>
+          )}
+        </Td>
+        <Td from="2xl" title={a.role ? roleLabel(a.role) : U.noRole}>
+          {role}
+        </Td>
+        <Td from="2xl" title={a.lastLogin ? formatDateTime(a.lastLogin.time) : U.never}>
+          {a.lastLogin ? relativeTime(a.lastLogin.time) : U.never}
+        </Td>
+        <td className="px-1">
+          {actions.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy || !auditUp} aria-label={U.actions.menu(a.username)} title={U.actions.menu(a.username)} />}>
+                <Ellipsis />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {actions.map(([act, danger], i) => (
+                  <div key={act}>
+                    {danger && i > 0 && !actions[i - 1][1] && <DropdownMenuSeparator />}
+                    <DropdownMenuItem variant={danger ? 'destructive' : undefined} onClick={() => onAction(act)}>
+                      {U.actions[act === 'end-sessions' ? 'endSessions' : (act as 'reset')]}
+                    </DropdownMenuItem>
+                  </div>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </td>
+        <DetailsTd open={open} panel={panel} name={a.username} onToggle={onToggle} />
+      </tr>
+      <PanelRow id={panel} open={open} colSpan={6}>
+        <Facts
+          items={[
+            [
+              U.columns.account,
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                <span className="font-mono break-all">{a.username}</span>
+                {a.self && <Badge variant="outline">{U.you}</Badge>}
+              </span>,
+            ],
+            [t.auth.users.name, a.name],
+            [
+              U.columns.state,
+              <div className="flex flex-wrap items-center gap-1.5">
+                {state}
+                {flags.map((x) => (
+                  <Badge key={x.key} variant={x.variant} className="h-auto whitespace-normal">
+                    {x.text}
+                  </Badge>
+                ))}
+              </div>,
+            ],
+            [
+              U.columns.role,
+              <div className="flex flex-wrap items-center gap-1.5">
+                {role}
+                {a.role && !a.roleEntry && <span>{U.wildcardRole(roleLabel(a.role))}</span>}
+                {!a.role && v.canAssignRole && a.state !== 'removed' && (
+                  <Button variant="outline" size="sm" onClick={() => onAction('assign')} disabled={!auditUp}>
                     {U.assign}
                   </Button>
                 )}
-              </>
+              </div>,
+            ],
+            [U.columns.factors, [a.hasPassword ? U.factors.password : '', a.totp ? U.factors.totp : '', a.passkeys > 0 ? U.factors.passkeys(a.passkeys) : ''].filter(Boolean).join(t.common.listSep) || U.factors.none],
+            [U.columns.lastSignIn, a.lastLogin ? formatDateTime(a.lastLogin.time) : U.never],
+          ]}
+        />
+        {pend && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-muted/60 px-3 py-2 text-xs" data-testid="revocations">
+            <span className="min-w-0 flex-1 basis-56">
+              <strong className="font-medium">{U.revocations.title}</strong> {U.revocations.body(a.revocations.tokens.length, a.revocations.grants.length, !!a.revocations.all)} {U.revocations.blocked}
+            </span>
+            {v.revoker && (
+              <Button variant="outline" size="sm" onClick={onRetry} disabled={busy || !auditUp}>
+                <RefreshCw /> {busy ? U.revocations.retrying : U.revocations.retry}
+              </Button>
             )}
-          </dd>
-        </div>
-        <div className="min-w-0">
-          <dt className="sr-only">{U.columns.factors}</dt>
-          <dd>
-            {[a.hasPassword ? U.factors.password : '', a.totp ? U.factors.totp : '', a.passkeys > 0 ? U.factors.passkeys(a.passkeys) : ''].filter(Boolean).join(t.common.listSep) || U.factors.none}
-          </dd>
-        </div>
-        <div className="min-w-0">
-          <dt className="sr-only">{U.columns.lastSignIn}</dt>
-          <dd>{a.lastLogin ? formatDateTime(a.lastLogin.time) : U.never}</dd>
-        </div>
-      </dl>
-      {pend && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-muted/60 px-3 py-2 text-xs" data-testid="revocations">
-          <span className="min-w-0 flex-1 basis-56">
-            <strong className="font-medium">{U.revocations.title}</strong> {U.revocations.body(a.revocations.tokens.length, a.revocations.grants.length, !!a.revocations.all)} {U.revocations.blocked}
-          </span>
-          {v.revoker && (
-            <Button variant="outline" size="sm" onClick={onRetry} disabled={busy || !auditUp}>
-              <RefreshCw /> {busy ? U.revocations.retrying : U.revocations.retry}
-            </Button>
-          )}
-          {retryError != null && (
-            <div className="w-full">
-              <ActionError error={retryError} again={U.revocations.retry} text={accountError} />
-            </div>
-          )}
-        </div>
-      )}
-    </li>
+            {retryError != null && (
+              <div className="w-full">
+                <ActionError error={retryError} again={U.revocations.retry} text={accountError} />
+              </div>
+            )}
+          </div>
+        )}
+      </PanelRow>
+    </>
   )
 }
 

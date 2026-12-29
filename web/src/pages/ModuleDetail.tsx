@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { Fragment, useCallback, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ArrowLeft, KeyRound, Pause, Play, PlayCircle, ShieldAlert } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +12,7 @@ import { ModuleStatus, RunStatusBadge } from '@/components/modules/ModuleStatus'
 import { SettingsForm } from '@/components/modules/SettingsForm'
 import { doneText, took, when } from '@/components/modules/format'
 import { EmptyState, PageHeader } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { t } from '@/i18n'
 import { ApiError, errorMessage } from '@/lib/api'
 import { changedElsewhere, cleanSettings, editBase, isRiskyChange, pinAfterLoadLatest, pinAfterSave, type EditBase, type Impact, type ModuleSettings, type ModuleView } from '@/lib/modules'
@@ -19,6 +20,7 @@ import { modulesKey, previewSettings, saveSettings, useModules, useRequestRun } 
 import { useMeta } from '@/providers/meta'
 import { nextText, typeLabel } from './Modules'
 import { collectionTitleOf } from '@/lib/labels'
+import { cn } from '@/lib/utils'
 
 function Item({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -274,33 +276,58 @@ function ModuleDetailPage({ name }: { name: string }) {
 }
 
 function RunsTable({ m }: { m: ModuleView }) {
+  const rows = useOpenRows()
   return (
-    <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-      <table className="w-full border-collapse text-sm">
-        <thead className="bg-muted/60">
-          <tr className="border-b text-left text-xs text-muted-foreground">
-            {[t.modules.runCols.finished, t.modules.runCols.status, t.modules.runCols.result, t.modules.runCols.took, t.modules.runCols.error].map((h) => (
-              <th key={h} className="h-9 px-4 font-semibold tracking-wide whitespace-nowrap">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {m.runs.map((r, i) => (
-            <tr key={r.finished + i} className="border-b align-top last:border-0 even:bg-muted/25">
-              <td className="px-4 py-2 whitespace-nowrap">{when(r.finished)}</td>
-              <td className="px-4 py-2 whitespace-nowrap">
-                <RunStatusBadge status={r.status} />
-                {r.run_request && <span className="ml-2 text-xs text-muted-foreground">{t.modules.requestedRun}</span>}
-              </td>
-              <td className="px-4 py-2 whitespace-nowrap">{r.status === 'skipped' ? '—' : doneText(r, m.type)}</td>
-              <td className="px-4 py-2 whitespace-nowrap tabular-nums">{r.status === 'skipped' ? '—' : took(r)}</td>
-              <td className="max-w-md px-4 py-2 text-xs text-destructive">{r.status === 'failed' ? r.error : ''}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable label={t.modules.runs}>
+      <Thead>
+        <Th className="@lg:w-44">{t.modules.runCols.finished}</Th>
+        <Th className="w-28">{t.modules.runCols.status}</Th>
+        <Th from="lg">{t.modules.runCols.result}</Th>
+        <Th from="2xl" className="w-24">
+          {t.modules.runCols.took}
+        </Th>
+        <DetailsTh />
+      </Thead>
+      <tbody>
+        {m.runs.map((r, i) => {
+          const id = `${r.started}/${r.finished}`
+          const open = rows.isOpen(id)
+          const panel = `run-${i}`
+          const failed = r.status === 'failed'
+          const done = r.status === 'skipped' ? '—' : doneText(r, m.type)
+          const duration = r.status === 'skipped' ? '—' : took(r)
+          const what = failed ? r.error || done : done
+          return (
+            <Fragment key={id}>
+              <tr className={cn(ROW, 'cursor-pointer hover:bg-muted/50')} {...rowToggle(() => rows.toggle(id))}>
+                <Td>{when(r.finished)}</Td>
+                <Td>
+                  <RunStatusBadge status={r.status} />
+                </Td>
+                <Td from="lg" title={what} className={failed ? 'text-destructive' : undefined}>
+                  {what}
+                </Td>
+                <Td from="2xl" className="tabular-nums">
+                  {duration}
+                </Td>
+                <DetailsTd open={open} panel={panel} name={when(r.finished)} onToggle={() => rows.toggle(id)} />
+              </tr>
+              <PanelRow id={panel} open={open} colSpan={5}>
+                <Facts
+                  items={[
+                    [t.modules.runCols.finished, when(r.finished)],
+                    [t.modules.runCols.status, <RunStatusBadge status={r.status} />],
+                    [t.modules.runCols.trigger, r.run_request ? t.modules.requestedRun : t.modules.scheduledRun],
+                    [t.modules.runCols.result, done],
+                    [t.modules.runCols.took, duration],
+                    ...(failed && r.error ? [[t.modules.runCols.error, <span className="break-words text-destructive">{r.error}</span>] as [string, React.ReactNode]] : []),
+                  ]}
+                />
+              </PanelRow>
+            </Fragment>
+          )
+        })}
+      </tbody>
+    </DataTable>
   )
 }

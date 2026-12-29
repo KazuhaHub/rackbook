@@ -1,4 +1,6 @@
-// Switching the language leaves no text of the old one on the page.
+// Switching the language leaves no text of the old one on the page. And while each page is loaded: the rows of every
+// table are of one height (docs/design.md, Tables), with the demo's long values (MOCK_LONG), and at the width of a phone
+// the page does not scroll sideways.
 //
 // For each page and each pair of languages (A -> B) this loads the page fresh
 // in B, then loads it in A and switches to B the way the language menu does.
@@ -156,8 +158,8 @@ for (const [port, url] of [[PORT, `${BASE}/`], [DEBUG_PORT, `http://127.0.0.1:${
 const vite = spawn(path.join(root, 'node_modules', '.bin', 'vite'), ['--mode', 'mock', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort', '--bypass-lock'], {
   cwd: root,
   // MOCK_INFRA_*: the account page shows /infra access through an app role, the Roles tab the claim entries; MOCK_CONSOLE: the Console tab;
-  // MOCK_SSH_PROPOSALS: keys waiting on the SSH keys page; MOCK_CERTS: a certificate module and its page
-  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1', MOCK_CONSOLE: 'listening', MOCK_SSH_PROPOSALS: '2', MOCK_CERTS: '3', MOCK_ACCOUNTS: 'warnings,evidence,revocations,sso-only,audit-down' },
+  // MOCK_SSH_PROPOSALS: keys waiting on the SSH keys page; MOCK_CERTS: a certificate module and its page; MOCK_LONG: values that do not fit
+  env: { ...process.env, MOCK_LOGIN: '1', MOCK_INFRA_VIA: 'app-role', MOCK_INFRA_CLAIMS: '1', MOCK_CONSOLE: 'listening', MOCK_SSH_PROPOSALS: '2', MOCK_CERTS: '3', MOCK_LONG: '1', MOCK_ACCOUNTS: 'warnings,evidence,revocations,sso-only,audit-down' },
   stdio: 'ignore',
   detached: true,
 })
@@ -343,13 +345,47 @@ async function open(url: string, lang: string) {
   }
 }
 
+// The tables of the page whose rows are not all equally high. Panel rows and single-cell rows (notices) are not rows of
+// the list, and a table inside a row's panel is not one of the console's tables.
+const UNEVEN = `[...document.querySelectorAll('main table')]
+  .filter((t) => t.getClientRects().length && !t.parentElement.closest('table'))
+  .map((t) => {
+    const rows = [...t.querySelectorAll(':scope > tbody > tr')].filter((r) => r.getClientRects().length && !r.hasAttribute('data-row-panel') && !(r.cells.length === 1 && r.cells[0].colSpan > 1))
+    return { label: t.getAttribute('aria-label') ?? '', heights: [...new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height * 10) / 10))] }
+  })
+  .filter((t) => t.heights.length > 1)`
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, mobile: false }
+
+/** Checks the rows of the loaded page at the browser's width, then at a phone's; returns how much is wrong. */
+async function checkTables(lang: string, p: string): Promise<number> {
+  let wrong = 0
+  const rows = async () => {
+    for (const { label, heights } of await evaluate<{ label: string; heights: number[] }[]>(UNEVEN)) {
+      console.log(`${lang} ${p}: rows of ${heights.join(', ')} px in table "${label}"`)
+      wrong++
+    }
+  }
+  await rows()
+  await cdp('Emulation.setDeviceMetricsOverride', PHONE)
+  await settle()
+  await rows()
+  const over = await evaluate<number>('document.documentElement.scrollWidth - innerWidth')
+  if (over > 0) {
+    console.log(`${lang} ${p}: the page scrolls ${over} px sideways at ${PHONE.width} px`)
+    wrong++
+  }
+  await cdp('Emulation.clearDeviceMetricsOverride')
+  await settle()
+  return wrong
+}
+
 // --- the pages -----------------------------------------------------------------------
 const meta = (await (await fetch(`${BASE}/api/meta`)).json()) as { collections: { name: string }[]; modules?: { name: string }[] }
 const first = meta.collections[0]?.name
 const rec = first ? ((await (await fetch(`${BASE}/api/c/${first}`)).json()) as { records: { id: string }[] }).records[0] : undefined
 const pages = [
   '/',
-  ...(first ? [`/c/${first}`, `/c/${first}/-/new`] : []),
+  ...(first ? [`/c/${first}`, `/c/${first}/-/new`, `/c/${first}/-/deleted`] : []),
   ...(first && rec ? [`/c/${first}/${encodeURIComponent(rec.id)}`, `/c/${first}/${encodeURIComponent(rec.id)}/edit`] : []),
   '/check',
   '/expiring',
@@ -435,6 +471,7 @@ for (const [a, b] of pairs) {
     const url = BASE + p
     await open(url, b)
     const fresh = new Set(await evaluate<string[]>(TEXT))
+    failures += await checkTables(b, p)
     await open(url, a)
     await evaluate(`window.__rbChooseLocale(${JSON.stringify(b)})`)
     await settle()

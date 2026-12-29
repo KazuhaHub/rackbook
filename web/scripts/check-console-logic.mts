@@ -4,7 +4,7 @@ import { FOLDS, changedKeys, isSSOKey, mustOpen } from '../src/lib/signinDraft.t
 import type { SignInSettings } from '../src/lib/signinApi.ts'
 import { displayId, idParts } from '../src/lib/recordId.ts'
 import { isGeneric, parseTabHash, pickTab, splitGeneric, tabHash, type GenericRule } from '../src/lib/backrefs.ts'
-import { filterRows, paginate, parsePageSize } from '../src/lib/tableView.ts'
+import { filterRows, fitCount, paginate, parsePageSize } from '../src/lib/tableView.ts'
 import {
   enumEntries,
   enumForm,
@@ -1485,6 +1485,13 @@ eq('typed and cleared again is not a decision', unresolvedHidden(['/token'], {},
   eq('attention: certificate modules', mods([{ name: 'certs', status: 'ok', problems: 3, toHandOver: 2, stale: true }]), [['bad', 'certChecks', 3, '/modules/certs?filter=problem'], ['bad', 'modulesStale', 1, '/modules/certs'], ['warn', 'certHandover', 2, '/modules/certs?filter=manual']])
   eq('attention: two modules link to the list', mods([{ name: 'a', status: 'ok', problems: 1 }, { name: 'b', status: 'ok', problems: 2 }]), [['bad', 'certChecks', 3, '/modules']])
 }
+
+// values on one line of a table cell: each costs its characters and 3
+eq('fit nothing', fitCount([], 24), 0)
+eq('fit one overlong', fitCount(['x'.repeat(40), 'y'], 24), 1)
+eq('fit all', fitCount(['ab', 'cd'], 10), 2)
+eq('fit some', fitCount(['abcd', 'efgh', 'ijkl'], 20), 2)
+eq('fit wide text counts double', [fitCount(['abc', 'def', 'ghi'], 18), fitCount(['中文字', '中文字', '中文字'], 18)], [3, 2])
 
 if (failed) process.exit(1)
 console.log('console logic: ok')

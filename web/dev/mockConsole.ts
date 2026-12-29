@@ -1,6 +1,7 @@
 // The remote console of /infra/hosts/{name} for the demo (MOCK_CONSOLE, see the header of dev/mock.ts): the state answer, and a run
 // answered as the server does, as a text/event-stream with timers, with sample output for each action.
 import type { ServerResponse } from 'node:http'
+import { everySecond } from './mockLong.ts'
 
 const FRESH_SECONDS = 43200
 const NON_CANCELLABLE = new Set(['apt.upgrade', 'packages.repair', 'system.reboot'])
@@ -26,6 +27,10 @@ const PACKAGES = [
   { name: 'libcurl4', current: '7.88.1-10+deb12u5', candidate: '7.88.1-10+deb12u8', origin: 'Debian-Security:12/stable-security' },
   { name: 'systemd', current: '252.26-1~deb12u2', candidate: '252.30-1~deb12u2', origin: 'Debian:12.7/stable' },
 ]
+
+// MOCK_LONG: versions too long to fit
+const longVersion = (v: string) => v && `${v}+really-long-rebuild-suffix.20261201.g0123456789abcdef~bpo12+1`
+const LISTED = everySecond(PACKAGES, (p) => ({ ...p, current: longVersion(p.current), candidate: longVersion(p.candidate) }))
 
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d+Z$/, '+0000')
 
@@ -130,9 +135,9 @@ export function createConsoleMock(scenarios: Set<string>, gate?: FreshGate) {
       case 'apt.upgradable': {
         out('Reading package lists...\nBuilding dependency tree...\nReading state information...\n', 300)
         out('Calculating upgrade...\n', 300)
-        for (const p of PACKAGES) out(`Inst ${p.name} [${p.current}] (${p.candidate} ${p.origin} [amd64])\n`, 60)
+        for (const p of LISTED) out(`Inst ${p.name} [${p.current}] (${p.candidate} ${p.origin} [amd64])\n`, 60)
         const more = scenarios.has('more')
-        return { steps, end: done({ result: { packages: PACKAGES, total: more ? 342 : PACKAGES.length, more } }) }
+        return { steps, end: done({ result: { packages: LISTED, total: more ? 342 : LISTED.length, more } }) }
       }
       case 'apt.upgrade': {
         out('Reading package lists...\nBuilding dependency tree...\nCalculating upgrade...\n', 400)

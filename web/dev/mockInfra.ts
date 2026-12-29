@@ -4,6 +4,7 @@
 // for the secret-scan confirmation.
 import { createHash } from 'node:crypto'
 import { parse, stringify } from 'yaml'
+import { everySecond, LONG, LONG_NAME, LONG_TEXT } from './mockLong.ts'
 
 const APPLY_AFTER_MS = 12_000
 const sha = (s: string) => createHash('sha1').update(s).digest('hex')
@@ -95,6 +96,17 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     if (i % 23 !== 11) reports[name] = { applied: i % 19 === 7 ? oldHead : head, result: i % 29 === 3 ? 'failed' : 'ok', at: start - (i % 37 === 9 ? 2 * 86400_000 : 299_000) }
     if (i % 31 !== 5) extra.push(name)
   }
+  // MOCK_LONG: many groups and features on every second host (every fourth has no host_vars file), and a key name too long to fit
+  const longGroups = LONG ? ['web', 'database', 'monitoring', 'edge-nodes', 'backup'] : []
+  if (LONG) {
+    hosts.forEach((h, i) => {
+      if (!(i % 2)) return
+      h.groups = [...new Set(['managed', ...longGroups])]
+      if (i > 2 && i % 4 === 1) h.content = null
+      else if (h.content !== null) h.content = h.content.replace('features: {}\n', 'features:\n  beszel-agent: {}\n  fail2ban: {}\n  docker: {}\n  tailscale: {}\n  node-exporter: {}\n')
+    })
+    hosts[0].secrets.splice(1, 0, ('feature_' + 'long_'.repeat(20)).slice(0, 94) + '_token')
+  }
   const fp = (s: string) => 'SHA256:' + s.padEnd(43, 'x').slice(0, 43)
   let ssh: { configured: boolean; keys: Key[]; hosts: string[] } = {
     configured: sshMode !== 'none',
@@ -104,6 +116,7 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     ],
     hosts: sshMode === 'none' || sshMode === 'hosts-empty' ? [] : ['alpha-host', ...extra],
   }
+  if (LONG && ssh.keys[1]) ssh.keys[1] = { ...ssh.keys[1], name: LONG_NAME, options: ['no-touch-required', 'verify-required'], from: '100.64.0.0/10,192.0.2.0/24,198.51.100.0/24' }
   // MOCK_SSH_PROPOSALS: keys an AI client proposed, each for an hour, at most five as the server keeps
   let proposals = ['carol-desktop', 'dave-laptop', 'erin-workstation', 'frank-laptop', 'grace-desktop']
     .slice(0, Math.max(0, proposalCount))
@@ -115,7 +128,7 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
 
   const sshText = (s = ssh) => stringify({ ntp: 'pool', infra_ssh_admin_keys: s.keys.map(({ name, key, options, from }) => ({ name, key, ...(options ? { options } : {}), ...(from ? { from } : {}) })), infra_ssh_admin_hosts: s.hosts })
   const sshBase = () => (ssh.configured ? sha(sshText()) : '')
-  const groupNames = ['hub', 'managed', ...(hostCount > 3 ? roles : [])]
+  const groupNames = [...new Set(['hub', 'managed', ...(hostCount > 3 ? roles : []), ...longGroups])]
   const inventory = (of = hosts) => stringify({ all: { children: Object.fromEntries(groupNames.map((g) => [g, { hosts: Object.fromEntries(of.filter((h) => h.groups.includes(g)).map((h) => [h.name, {}])) }])) } })
   const varsBase = (h: Host) => sha(h.content ?? '')
   const varsPath = (h: Host) => `inventory/host_vars/${h.name}.yml`
@@ -142,7 +155,7 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
       r.applyAt = undefined
     }
     const at = new Date(r.at).toISOString()
-    return { appliedCommit: r.applied, result: r.result, message: r.result === 'ok' ? 'applied' : 'feature beszel-agent failed', time: at, receivedAt: at, features: [{ name: 'beszel-agent', result: r.result }] }
+    return { appliedCommit: r.applied, result: r.result, message: LONG && hosts.findIndex((h) => h.name === name) % 2 ? LONG_TEXT : r.result === 'ok' ? 'applied' : 'feature beszel-agent failed', time: at, receivedAt: at, features: [{ name: 'beszel-agent', result: r.result }] }
   }
   const row = (h: Host) => {
     const rep = report(h.name)
@@ -309,6 +322,10 @@ export function createInfraMock(sshMode: string, hostCount = 0, unmasked = false
     },
     ssh: () => ({ base: sshBase(), configured: ssh.configured, keys: ssh.keys, hosts: ssh.hosts, managed: hosts.filter((h) => h.groups.includes('managed')).map((h) => h.name), problems: [] }),
     groups: () => ({ base: sha(inventory()), membership: { groups: groupNames, hosts: hosts.filter((h) => h.name !== 'gamma-host' || h.groups.length).map((h) => h.name), direct: Object.fromEntries(hosts.filter((h) => h.groups.length).map((h) => [h.name, h.groups])) } }),
-    commits: () => commits.map((c) => ({ ...c, undo: undefined })),
+    commits: () =>
+      everySecond(
+        commits.map((c) => ({ ...c, undo: undefined })),
+        (c) => ({ ...c, subject: `${c.subject}: ${LONG_TEXT}`, files: Array.from({ length: 12 }, (_, i) => `inventory/host_vars/host-${i + 1}.yml`) }),
+      ),
   }
 }

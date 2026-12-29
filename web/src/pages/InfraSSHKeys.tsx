@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+import { Plus, ShieldAlert } from 'lucide-react'
 import { Link } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,8 +11,10 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { EmptyState } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, Td, Th, Thead, Values, rowToggle, useOpenRows } from '@/components/DataTable'
 import { InfraFrame, LoadError } from '@/components/infra/InfraFrame'
 import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
+import { HostPeek } from '@/components/infra/HostPeek'
 import { IssueList, ReauthNotice, RestoredNote, ReviewDialog, SaveBar, SavedNotice } from '@/components/infra/EditReview'
 import { UnsavedGuard, useStoredDraft, writeStoredDraft } from '@/components/UnsavedGuard'
 import { useHostFilter, useScrollTop } from '@/hooks/use-host-filter'
@@ -24,6 +26,7 @@ import { useInfraHosts } from '@/lib/infra'
 import { addPending, emptyAdd, keepSSH, keyKind, parseSSH, partlyLost, sshChanges, type SSHAdd, type SSHList, type SSHRow as Row } from '@/lib/draftStore'
 import { sshProposalsKey, useEditFlow, writeNeed, useInfraSSHKeys, useSSHProposals, useWriteState, type SSHAdminKey, type SSHAdminState, type SSHKeyInfo, type SSHProposal, type Saved } from '@/lib/infraEdit'
 import { fingerprintIn, isProposed, keyFile, proposalState, sameKey } from '@/lib/sshProposals'
+import { cn } from '@/lib/utils'
 import { useMeta } from '@/providers/meta'
 
 // The rules are the role's (docs/ssh-admin-keys.md of the infra repository); the server checks them all, these only guide typing.
@@ -229,9 +232,11 @@ function AddKey({ rows, value, onChange, onAdd, onClose }: { rows: Row[]; value:
   )
 }
 
-const NotSaved = () => <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.badgeNew}</span>
+const NotSaved = ({ className }: { className?: string }) => <span className={cn('shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-amber-700 dark:text-amber-400', className)}>{t.infra.edit.ssh.badgeNew}</span>
 
-const ProposedBadge = () => <span className="rounded border border-amber-500/50 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">{t.infra.edit.ssh.proposals.proposedBadge}</span>
+const ProposedBadge = ({ className }: { className?: string }) => <span className={cn('shrink-0 rounded border border-amber-500/50 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-amber-700 dark:text-amber-400', className)}>{t.infra.edit.ssh.proposals.proposedBadge}</span>
+
+const RemovedBadge = () => <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-destructive">{t.infra.edit.ssh.badgeRemoved}</span>
 
 /** A key type in short, as the lists show it. */
 const shortType = (type: string) => {
@@ -239,9 +244,31 @@ const shortType = (type: string) => {
   return kind === 'sk' ? t.infra.edit.ssh.securityKey : (kind ?? type)
 }
 
-function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => void; canRemove: boolean; readOnly: boolean }) {
-  const [show, setShow] = useState(false)
+const NO_TOUCH = 'no-touch-required'
+const touchLook = 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+
+/** What a key may do and from where, the option that weakens it first. */
+function accessOf(r: Row) {
+  const option = (o: string) => ({ text: o, node: <span className={cn('rounded border px-1.5 font-mono', o === NO_TOUCH ? touchLook : 'border-foreground/30')}>{o}</span> })
+  const from = r.from
+    ? {
+        text: `${t.infra.edit.ssh.from}${t.common.colon}${r.from}`,
+        node: (
+          <span className="rounded border border-foreground/30 px-1.5">
+            {t.infra.edit.ssh.from}
+            {t.common.colon}
+            <span className="font-mono">{r.from}</span>
+          </span>
+        ),
+      }
+    : { text: t.infra.edit.ssh.anyAddress, node: <span className="text-muted-foreground">{t.infra.edit.ssh.anyAddress}</span> }
+  const options = r.options ?? []
+  return [...options.filter((o) => o === NO_TOUCH).map(option), from, ...options.filter((o) => o !== NO_TOUCH).map(option)]
+}
+
+function KeyRow({ r, id, open, onOpen, onToggle, canRemove, readOnly }: { r: Row; id: string; open: boolean; onOpen: () => void; onToggle: () => void; canRemove: boolean; readOnly: boolean }) {
   const details: [string, string | undefined][] = [
+    [t.infra.edit.ssh.name, r.name],
     [t.infra.edit.ssh.fingerprint, r.fingerprint],
     [t.infra.edit.ssh.type, r.type],
     [t.infra.edit.ssh.commentIs, r.comment],
@@ -249,53 +276,59 @@ function KeyRow({ r, onToggle, canRemove, readOnly }: { r: Row; onToggle: () => 
     [t.infra.edit.ssh.from, r.from || t.infra.edit.ssh.anyAddress],
     [t.infra.edit.ssh.keyLabel, r.key],
   ]
+  const panel = `ssh-key-${id}`
   return (
-    <li className={`px-3 py-2 sm:px-4 ${r.removed ? 'bg-destructive/5' : ''}`}>
-      <div className="flex items-start gap-3">
-        <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <span className={`font-mono font-medium break-all ${r.removed ? 'text-muted-foreground line-through' : ''}`}>{r.name}</span>
-          <span className="text-muted-foreground">{shortType(r.type)}</span>
-          {/* a restriction and an option stand out without opening the details */}
-          {r.from ? (
-            <span className="rounded border border-foreground/30 px-1.5 py-0.5 break-all">
-              {t.infra.edit.ssh.from}
-              {t.common.colon}
-              <span className="font-mono">{r.from}</span>
+    <>
+      <tr {...rowToggle(onOpen)} className={cn(ROW, 'cursor-pointer hover:bg-muted/50', r.removed && 'bg-destructive/5')}>
+        <Td plain className="text-xs">
+          <span className={cn('min-w-0 truncate font-mono font-medium', r.removed && 'text-muted-foreground line-through')} title={r.name}>
+            {r.name}
+          </span>
+          {r.options?.includes(NO_TOUCH) && (
+            <span className="shrink-0" title={t.infra.edit.ssh.needsNoTouch}>
+              <ShieldAlert aria-hidden className="size-4 text-amber-600 dark:text-amber-400" />
+              <span className="sr-only">{t.infra.edit.ssh.needsNoTouch}</span>
             </span>
-          ) : (
-            <span className="text-muted-foreground">{t.infra.edit.ssh.anyAddress}</span>
           )}
-          {r.options?.map((o) => (
-            <span key={o} className={`rounded border px-1.5 py-0.5 font-mono break-all ${o === 'no-touch-required' ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'border-foreground/30'}`}>
-              {o}
-            </span>
-          ))}
-          {r.fresh && <NotSaved />}
-          {r.proposed && <ProposedBadge />}
-          {r.removed && <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-[11px] text-destructive">{t.infra.edit.ssh.badgeRemoved}</span>}
-        </div>
-        <div className="flex shrink-0 flex-col-reverse items-end gap-1 sm:flex-row sm:items-center">
-          <Button size="sm" variant="ghost" aria-expanded={show} aria-label={`${t.infra.edit.ssh.details} ${r.name}`} onClick={() => setShow((v) => !v)}>
-            {t.infra.edit.ssh.details}
-          </Button>
-          {!readOnly && (
-            <Button size="sm" variant="outline" disabled={!canRemove} aria-describedby={canRemove ? undefined : LAST_KEY_ID} onClick={onToggle}>
-              {r.fresh || r.removed ? t.infra.edit.ssh.undo : t.infra.edit.ssh.remove}
-            </Button>
-          )}
-        </div>
-      </div>
-      {show && (
-        <dl className="mt-2 space-y-1.5 rounded-lg border bg-muted/30 p-2 text-xs">
-          {details.map(([label, v]) => (
-            <div key={label}>
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="font-mono break-all">{v || t.infra.edit.ssh.none}</dd>
+          {/* a narrow table has room for one: removed, else not saved, else proposed; the panel says all */}
+          {r.removed && <RemovedBadge />}
+          {r.fresh && <NotSaved className={r.removed ? '@max-4xl:hidden' : undefined} />}
+          {r.proposed && <ProposedBadge className={r.removed || r.fresh ? '@max-4xl:hidden' : undefined} />}
+        </Td>
+        <Td from="2xl" className="text-xs text-muted-foreground" title={r.type}>
+          {shortType(r.type)}
+        </Td>
+        <Td from="2xl" plain className="text-xs">
+          <Values label={`${r.name}${t.common.colon}${t.infra.edit.ssh.access}`} budget={26} items={accessOf(r)} />
+        </Td>
+        {!readOnly && (
+          <td className="px-1.5">
+            <div className="flex justify-end">
+              <Button size="sm" variant="outline" className="px-2" disabled={!canRemove} aria-describedby={canRemove ? undefined : LAST_KEY_ID} aria-label={`${r.fresh || r.removed ? t.infra.edit.ssh.undo : t.infra.edit.ssh.remove}${t.common.colon}${r.name}`} onClick={onToggle}>
+                {r.fresh || r.removed ? t.infra.edit.ssh.undo : t.infra.edit.ssh.remove}
+              </Button>
             </div>
-          ))}
-        </dl>
-      )}
-    </li>
+          </td>
+        )}
+        <DetailsTd open={open} panel={panel} name={r.name} onToggle={onOpen} />
+      </tr>
+      <PanelRow id={panel} open={open} colSpan={readOnly ? 4 : 5}>
+        {r.options?.includes(NO_TOUCH) && (
+          <p className="flex items-start gap-1.5 text-amber-700 dark:text-amber-400">
+            <ShieldAlert aria-hidden className="size-4 shrink-0" />
+            {t.infra.edit.ssh.needsNoTouch}
+          </p>
+        )}
+        {(r.fresh || r.proposed || r.removed) && (
+          <p className="flex flex-wrap gap-1">
+            {r.removed && <RemovedBadge />}
+            {r.fresh && <NotSaved />}
+            {r.proposed && <ProposedBadge />}
+          </p>
+        )}
+        <Facts items={details.map(([label, v]) => [label, <span className="font-mono break-all">{v || t.infra.edit.ssh.none}</span>])} />
+      </PanelRow>
+    </>
   )
 }
 
@@ -384,18 +417,21 @@ function Hosts({
             {filter.shown.map(({ name: h, groups, changed, state }) => {
               const label = state === 'last_failed' ? t.infra.edit.ssh.lastFailed : state && t.infra.edit.apply.state[state]
               return (
-                <li key={h} className="flex min-h-9 items-center gap-3 px-3 py-1.5">
+                <li key={h} className="flex h-9 items-center gap-3 px-3">
                   <Checkbox id={`ssh-host-${h}`} checked={on.has(h)} disabled={readOnly} onCheckedChange={(v) => tick([h], !!v)} />
-                  <Label htmlFor={`ssh-host-${h}`} className="min-w-0 flex-1 font-mono text-xs leading-snug break-all sm:w-56 sm:flex-none">
+                  <Label htmlFor={`ssh-host-${h}`} title={h} className="block min-w-0 flex-1 truncate font-mono text-xs leading-snug sm:grow-0 sm:basis-80">
                     {h}
                   </Label>
-                  <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">{groups.join(', ')}</span>
+                  <span className="hidden min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground sm:block" title={groups.join(', ')}>
+                    {groups.join(', ')}
+                  </span>
                   {changed && <NotSaved />}
                   {state && (
-                    <Link to={`/infra/hosts/${encodeURIComponent(h)}`} aria-label={`${h}${t.common.colon}${label}`}>
+                    <Link to={`/infra/hosts/${encodeURIComponent(h)}`} className="shrink-0" aria-label={`${h}${t.common.colon}${label}`}>
                       <Badge variant={state === 'failed' || state === 'last_failed' ? 'destructive' : state === 'applied' ? 'secondary' : 'outline'}>{label}</Badge>
                     </Link>
                   )}
+                  <HostPeek name={h} groups={groups} className="-mr-1.5 ml-auto" />
                 </li>
               )
             })}
@@ -556,6 +592,7 @@ function SSHEditor({
   onList: (f: (l: SSHList) => SSHList) => void
   onOpenAdd: (opener: HTMLElement) => void
 }) {
+  const openRows = useOpenRows()
   const rows = list.rows
   const live = rows.filter((r) => !r.removed)
   const unticked = data.hosts.some((h) => !list.hosts.includes(h))
@@ -588,21 +625,41 @@ function SSHEditor({
       {rows.length === 0 ? (
         <EmptyState title={t.infra.edit.ssh.keysNone} />
       ) : (
-        <ul className="divide-y rounded-xl border bg-card shadow-xs">
-          {rows.map((r, i) => (
-            <KeyRow
-              key={`${r.name}-${r.fingerprint}-${i}`}
-              r={r}
-              canRemove={canRemove(r)}
-              readOnly={readOnly}
-              onToggle={() => {
-                // the row of a new key goes away with its button, so the focus moves first
-                if (r.fresh) document.getElementById(ADD_ID)?.focus()
-                onList((l) => ({ ...l, rows: r.fresh ? l.rows.filter((_, j) => j !== i) : l.rows.map((x, j) => (j === i ? { ...x, removed: !x.removed } : x)) }))
-              }}
-            />
-          ))}
-        </ul>
+        <DataTable label={t.infra.edit.ssh.keysTitle}>
+          <Thead>
+            <Th>{t.infra.edit.ssh.name}</Th>
+            <Th from="2xl" className="w-28">{t.infra.edit.ssh.type}</Th>
+            <Th from="2xl" className="w-64">{t.infra.edit.ssh.access}</Th>
+            {!readOnly && (
+              <Th className="w-20 px-1.5 @2xl:w-24" srOnly>
+                {t.infra.edit.ssh.remove}
+              </Th>
+            )}
+            <DetailsTh />
+          </Thead>
+          <tbody>
+            {rows.map((r, i) => {
+              const key = `${r.name}-${r.fingerprint}-${i}`
+              return (
+                <Fragment key={key}>
+                  <KeyRow
+                    r={r}
+                    id={String(i)}
+                    open={openRows.isOpen(key)}
+                    onOpen={() => openRows.toggle(key)}
+                    canRemove={canRemove(r)}
+                    readOnly={readOnly}
+                    onToggle={() => {
+                      // the row of a new key goes away with its button, so the focus moves first
+                      if (r.fresh) document.getElementById(ADD_ID)?.focus()
+                      onList((l) => ({ ...l, rows: r.fresh ? l.rows.filter((_, j) => j !== i) : l.rows.map((x, j) => (j === i ? { ...x, removed: !x.removed } : x)) }))
+                    }}
+                  />
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </DataTable>
       )}
       {lastKept && (
         <p id={LAST_KEY_ID} className="mt-2 text-xs text-muted-foreground">

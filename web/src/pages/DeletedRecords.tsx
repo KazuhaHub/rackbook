@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import { ArchiveRestore, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react'
+import { ArchiveRestore, ChevronRight, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { CellValue } from '@/components/CellValue'
 import { VerifiedBadge, Who } from '@/components/CommitWho'
 import { EmptyState, NotFound, PageHeader } from '@/components/common'
+import { DataTable, DetailsTd, DetailsTh, Facts, PanelRow, ROW, rowToggle, Td, Th, Thead, useOpenRows } from '@/components/DataTable'
 import { RestoreDialog } from '@/components/RestoreDialog'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
@@ -14,8 +15,8 @@ import { useDeleted, useVersionDetail, type DeletedItem } from '@/lib/history'
 import { canEdit, fieldTitle, relativeTime, schemaProps } from '@/lib/ledger'
 import { collectionTitle } from '@/lib/labels'
 import { displayId } from '@/lib/recordId'
-import { shortHash } from '@/lib/versionValue'
 import type { Collection } from '@/lib/types'
+import { cn } from '@/lib/utils'
 import { useCollection, useMeta } from '@/providers/meta'
 
 /** The last version of a deleted record, opened. */
@@ -54,49 +55,89 @@ function LastVersion({ col, item }: { col: Collection; item: DeletedItem }) {
   )
 }
 
-function Row({ col, item, audit, editable, onRestore }: { col: Collection; item: DeletedItem; audit: boolean; editable: boolean; onRestore: () => void }) {
-  const [open, setOpen] = useState(false)
+/** The deleted records, one line each; Details opens everything about one, its last version included. */
+function Records({ col, records, audit, editable, onRestore }: { col: Collection; records: DeletedItem[]; audit: boolean; editable: boolean; onRestore: (item: DeletedItem) => void }) {
+  const panels = useOpenRows()
   return (
-    <li className="min-w-0 px-4 py-3 text-sm">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <button type="button" className="flex min-w-0 flex-1 basis-56 items-center gap-1.5 text-left hover:underline" aria-expanded={open} title={open ? t.history.deleted.hideLast : t.history.deleted.showLast} onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-          <span className="min-w-0 font-medium break-words">{displayId(item.id)}</span>
-        </button>
+    <DataTable label={t.history.deleted.title}>
+      <Thead>
+        <Th>{t.history.deleted.record}</Th>
+        <Th from="lg" className="w-32">
+          {t.history.deleted.deletedAt}
+        </Th>
+        <Th from="2xl" className="w-40">
+          {t.history.deleted.by}
+        </Th>
         {editable && (
-          <Button variant="outline" size="sm" onClick={onRestore}>
-            <RotateCcw /> {t.history.deleted.restore}
-          </Button>
+          <Th className="w-12 px-1.5 @lg:w-28 @lg:px-3" srOnly>
+            {t.history.deleted.restore}
+          </Th>
         )}
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-5 text-xs text-muted-foreground">
-        {item.summary.length ? (
-          item.summary.map((s) => (
-            <span key={s.field} className="min-w-0 break-words">
-              {fieldTitle(col, s.field)}: {s.value}
-            </span>
-          ))
-        ) : (
-          <span>{t.history.deleted.unnamed}</span>
-        )}
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pl-5 text-xs text-muted-foreground">
-        <span title={formatDateTime(item.deletedAt)}>
-          {t.history.deleted.deletedAt} {relativeTime(item.deletedAt)}
-        </span>
-        <Who item={item} />
-        <VerifiedBadge verified={!!item.verified} audit={audit} />
-        <code className="font-mono" title={item.hash}>
-          {item.short ?? shortHash(item.hash ?? '')}
-        </code>
-      </div>
-      {open && (
-        <div className="mt-3 pl-5">
-          <h3 className="mb-1 text-xs font-medium text-muted-foreground">{t.history.deleted.lastVersion}</h3>
-          <LastVersion col={col} item={item} />
-        </div>
-      )}
-    </li>
+        <DetailsTh />
+      </Thead>
+      <tbody>
+        {records.map((item, i) => {
+          const key = item.id + item.hash
+          const open = panels.isOpen(key)
+          const panel = `deleted-${i}`
+          const id = displayId(item.id)
+          const who = item.name || item.identity || t.activity.system
+          return (
+            <Fragment key={key}>
+              <tr className={cn(ROW, 'cursor-pointer hover:bg-muted/50')} {...rowToggle(() => panels.toggle(key))}>
+                <Td className="font-medium">{id}</Td>
+                <Td from="lg" title={formatDateTime(item.deletedAt)}>
+                  {relativeTime(item.deletedAt)}
+                </Td>
+                <Td from="2xl" title={item.identity && item.identity !== who ? `${who} ${item.identity}` : who}>
+                  {who}
+                </Td>
+                {editable && (
+                  <Td plain className="px-1.5 @lg:px-3">
+                    <Button variant="outline" size="sm" className="px-2" aria-label={`${t.history.deleted.restore}${t.common.colon}${id}`} title={t.history.deleted.restore} onClick={() => onRestore(item)}>
+                      <RotateCcw aria-hidden /> <span className="hidden @lg:inline">{t.history.deleted.restore}</span>
+                    </Button>
+                  </Td>
+                )}
+                <DetailsTd open={open} panel={panel} name={id} onToggle={() => panels.toggle(key)} />
+              </tr>
+              <PanelRow id={panel} open={open} colSpan={editable ? 5 : 4}>
+                <Facts
+                  items={[
+                    [t.history.deleted.record, <span className="break-all">{id}</span>],
+                    [
+                      t.history.deleted.summary,
+                      item.summary.length
+                        ? item.summary.map((s) => (
+                            <span key={s.field} className="block break-words">
+                              {fieldTitle(col, s.field)}
+                              {t.common.colon}
+                              {s.value}
+                            </span>
+                          ))
+                        : t.history.deleted.unnamed,
+                    ],
+                    [t.history.deleted.deletedAt, formatDateTime(item.deletedAt)],
+                    [
+                      t.history.deleted.by,
+                      <span className="flex flex-wrap items-center gap-2">
+                        <Who item={item} />
+                        <VerifiedBadge verified={!!item.verified} audit={audit} />
+                      </span>,
+                    ],
+                    [t.infra.commits.hash, <code className="font-mono break-all">{item.hash ?? item.short}</code>],
+                  ]}
+                />
+                <div>
+                  <h3 className="mb-1 text-xs font-medium text-muted-foreground">{t.history.deleted.lastVersion}</h3>
+                  <LastVersion col={col} item={item} />
+                </div>
+              </PanelRow>
+            </Fragment>
+          )
+        })}
+      </tbody>
+    </DataTable>
   )
 }
 
@@ -163,11 +204,7 @@ function Deleted({ col }: { col: Collection }) {
       ) : records.length === 0 ? (
         q.data.complete ? <EmptyState title={t.history.deleted.empty} /> : null
       ) : (
-        <ul className="divide-y rounded-xl border bg-card shadow-xs">
-          {records.map((r) => (
-            <Row key={r.id + r.hash} col={col} item={r} audit={q.data.audit} editable={editable} onRestore={() => setRestoring(r)} />
-          ))}
-        </ul>
+        <Records col={col} records={records} audit={q.data.audit} editable={editable} onRestore={setRestoring} />
       )}
       {q.data?.more && <p className="mt-3 text-xs text-muted-foreground">{t.history.deleted.more}</p>}
       {restoring && (

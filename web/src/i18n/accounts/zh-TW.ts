@@ -179,6 +179,7 @@ export default {
     loadFailed: '無法載入帳號',
     retry: '重試',
     you: '你',
+    attention: '需要處理',
     columns: { account: '帳號', state: '狀態', role: '角色', factors: '第二重驗證', lastSignIn: '上次登入', actions: '操作' },
     states: {
       invited: '已邀請',

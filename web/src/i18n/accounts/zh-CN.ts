@@ -179,6 +179,7 @@ export default {
     loadFailed: '无法加载账号',
     retry: '重试',
     you: '你',
+    attention: '需要处理',
     columns: { account: '账号', state: '状态', role: '角色', factors: '第二重验证', lastSignIn: '上次登录', actions: '操作' },
     states: {
       invited: '已邀请',

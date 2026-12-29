@@ -1,10 +1,13 @@
 import { Link, useLocation } from 'react-router'
+import { TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/common'
+import { DataTable, Td, Th, Thead, Values } from '@/components/DataTable'
 import { HostToolbar, NoHostMatch } from '@/components/infra/HostFilter'
 import { HubBanner, InfraFrame, LoadError, RepoLine } from '@/components/infra/InfraFrame'
 import { useHostFilter } from '@/hooks/use-host-filter'
+import { rowClass, useRowNav } from '@/hooks/use-row-nav'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/i18n/format'
 import { isBadResult } from '@/lib/applyState'
@@ -20,6 +23,7 @@ export function ResultBadge({ result }: { result: string }) {
 
 export default function InfraHosts() {
   const { meta } = useMeta()
+  const rowNav = useRowNav()
   const q = useInfraHosts(!!meta.user?.canInfra)
   const byName = new Map(q.data?.hosts.map((h) => [h.name, h]))
   const condition = (name: string) => {
@@ -32,6 +36,7 @@ export default function InfraHosts() {
     { key: 'behind', label: t.infra.hostFilter.status.behind, optional: true, is: (h) => condition(h) === 'behind' },
     { key: 'noReport', label: t.infra.hostFilter.status.noReport, optional: true, is: (h) => condition(h) === 'noReport' },
   ], { at: search ? key : '', choice: askedChoice(search) })
+  const C = t.infra.hosts.columns
   return (
     <InfraFrame page="hosts">
       <HubBanner hub={q.data?.hub} />
@@ -48,64 +53,67 @@ export default function InfraHosts() {
           {filter.shown.length === 0 ? (
             <NoHostMatch filter={filter} />
           ) : (
-            <div className="overflow-x-auto rounded-xl border bg-card shadow-xs">
-              <table className="w-full border-collapse text-sm">
-                <thead className="bg-muted/60">
-                  <tr className="border-b text-left text-xs text-muted-foreground">
-                    {[t.infra.hosts.columns.host, t.infra.hosts.columns.groups, t.infra.hosts.columns.features, t.infra.hosts.columns.result, t.infra.hosts.columns.applied, t.infra.hosts.columns.reported].map((h) => (
-                      <th key={h} className="h-10 px-4 font-semibold tracking-wide whitespace-nowrap">
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filter.shown.map((h) => (
-                    <tr key={h.name} className="border-b align-top last:border-0 hover:bg-brand/[0.07]">
-                      <td className="px-4 py-2.5">
-                        <Link to={`/infra/hosts/${encodeURIComponent(h.name)}`} className="font-medium hover:underline">
+            <DataTable label={t.infra.tabs.hosts}>
+              <Thead>
+                <Th>{C.host}</Th>
+                <Th from="2xl" className="w-40">{C.groups}</Th>
+                <Th from="4xl" className="w-40">{C.features}</Th>
+                <Th className="w-28 @2xl:w-32">{C.result}</Th>
+                <Th from="2xl" className="w-44">{C.applied}</Th>
+                <Th from="4xl" className="w-44">{C.reported}</Th>
+              </Thead>
+              <tbody>
+                {filter.shown.map((h, i) => {
+                  const href = `/infra/hosts/${encodeURIComponent(h.name)}`
+                  const none = h.managed ? t.infra.hosts.noReport : t.infra.hosts.unmanaged
+                  const reported = h.report ? formatDateTime(h.report.receivedAt || h.report.time) : '—'
+                  return (
+                    <tr key={h.name} {...rowNav(href, i === 0)} className={rowClass}>
+                      <Td title={h.name}>
+                        <Link to={href} className="font-medium hover:underline">
                           {h.name}
                         </Link>
-                        {!h.hasVars && <div className="text-xs text-muted-foreground">{t.infra.hosts.noVars}</div>}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {h.groups.map((g) => (
-                            <Badge key={g} variant="outline">
-                              {g}
-                            </Badge>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 text-xs">{h.features.length ? h.features.join(', ') : <span className="text-muted-foreground">—</span>}</td>
-                      <td className="px-4 py-2.5">
-                        {h.report ? (
-                          <>
-                            <ResultBadge result={h.report.result} />
-                            {h.report.message && <div className="mt-1 max-w-64 text-xs break-words text-muted-foreground">{h.report.message}</div>}
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground">{h.managed ? t.infra.hosts.noReport : t.infra.hosts.unmanaged}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5">
+                      </Td>
+                      <Td from="2xl" plain>
+                        <Values label={`${h.name}${t.common.colon}${C.groups}`} budget={12} items={h.groups.map((g) => ({ text: g, node: <Badge variant="outline">{g}</Badge> }))} />
+                      </Td>
+                      <Td from="4xl" plain className="text-xs">
+                        <Values label={`${h.name}${t.common.colon}${C.features}`} budget={14} items={h.features.map((x) => ({ text: x, node: x }))} />
+                      </Td>
+                      {h.report ? (
+                        <Td plain title={h.report.message}>
+                          <ResultBadge result={h.report.result} />
+                          {/* without the commit column, being behind main still shows */}
+                          {h.behind && (
+                            <span className="shrink-0 @2xl:hidden" title={t.infra.hosts.behind}>
+                              <TriangleAlert aria-hidden className="size-4 text-destructive" />
+                              <span className="sr-only">{t.infra.hosts.behind}</span>
+                            </span>
+                          )}
+                        </Td>
+                      ) : (
+                        <Td title={none}>
+                          <span className="text-muted-foreground">{none}</span>
+                        </Td>
+                      )}
+                      <Td from="2xl" plain>
                         {h.report ? (
                           <>
                             <span className="font-mono text-xs">{shortHash(h.report.appliedCommit) || '—'}</span>
-                            <div>
-                              <Badge variant={h.behind ? 'destructive' : 'secondary'}>{h.behind ? t.infra.hosts.behind : t.infra.hosts.onMain}</Badge>
-                            </div>
+                            <Badge variant={h.behind ? 'destructive' : 'secondary'}>{h.behind ? t.infra.hosts.behind : t.infra.hosts.onMain}</Badge>
                           </>
                         ) : (
                           <span className="text-muted-foreground">—</span>
                         )}
-                      </td>
-                      <td className="px-4 py-2.5 text-xs whitespace-nowrap">{h.report ? formatDateTime(h.report.receivedAt || h.report.time) : '—'}</td>
+                      </Td>
+                      <Td from="4xl" className="text-xs" title={reported}>
+                        {reported}
+                      </Td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  )
+                })}
+              </tbody>
+            </DataTable>
           )}
         </>
       )}
