@@ -144,6 +144,9 @@ func (s *Store) WriteInfra(ctx context.Context, who *auth.Identity, apply func()
 		}
 		if err != nil {
 			if len(files) > 0 { // it failed half way: take back what it wrote
+				// files are written, as in commitLoop: the cleanup no longer follows the request
+				ctx, cancel := detached(ctx, cleanupTimeout)
+				defer cancel()
 				parent, _ := s.repo.Head(ctx)
 				s.discard(ctx, parent, files)
 			}

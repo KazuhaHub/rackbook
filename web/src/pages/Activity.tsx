@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { CappedList } from '@/components/CappedList'
 import { DiffView } from '@/components/types/DiffView'
 import { VerifiedBadge, Who } from '@/components/CommitWho'
 import { EmptyState, PageHeader } from '@/components/common'
@@ -201,20 +202,23 @@ function Row({ item, audit }: { item: ActivityItem; audit: boolean }) {
           <VerifiedBadge verified={!!item.verified} audit={audit} />
           {item.token && <span>{t.activity.viaToken(item.token)}</span>}
           {item.restoredFrom && <span>{t.history.restoredFrom(item.restoredFrom.slice(0, 7))}</span>}
-          {item.records?.map((r) => {
-            const [coll, ...rest] = r.split('/')
-            const rid = rest.join('/')
-            const col = byName.get(coll)
-            return col ? (
-              <Link key={r} to={recordHref(coll, rid)} className="font-mono text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300">
-                {collectionTitle(col)} · {displayId(rid)}
-              </Link>
-            ) : (
-              <span key={r} className="font-mono">
-                {r}
-              </span>
-            )
-          })}
+          {!!item.records?.length && (
+            <CappedList
+              className="flex min-w-0 flex-wrap gap-x-3 gap-y-1"
+              items={item.records.map((r) => {
+                const [coll, ...rest] = r.split('/')
+                const rid = rest.join('/')
+                const col = byName.get(coll)
+                return col ? (
+                  <Link to={recordHref(coll, rid)} className="font-mono text-sky-700 underline decoration-sky-700/30 underline-offset-4 dark:text-sky-300">
+                    {collectionTitle(col)} · {displayId(rid)}
+                  </Link>
+                ) : (
+                  <span className="font-mono">{r}</span>
+                )
+              })}
+            />
+          )}
           <code className="font-mono" title={item.hash}>
             <GitCommitHorizontal className="mr-0.5 inline size-3" />
             {item.short}

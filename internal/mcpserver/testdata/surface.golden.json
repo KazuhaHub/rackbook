@@ -35,7 +35,7 @@
           "required": true
         }
       ],
-      "description": "Plan a change to the ledger: find the affected records, dry-run each write and propose one pull request.",
+      "description": "Plan a change to the ledger: find the affected records, dry-run the writes and summarise them before making them.",
       "name": "prepare_change"
     }
   ],
@@ -2361,6 +2361,252 @@
           "collection",
           "id",
           "commits"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create and update several records in one change, for records that belong together. 1 to 50 changes; they may refer to each other in any order, and either all are written or none. data is the whole record; an update needs id and expected_hash from records_get. Deletes are not taken: use records_delete. result.change tells whether it was committed or opened as a pull request (url): if one change needs a pull request, all of them go into it. A refusal lists the problems of each item; a conflict there gives only the id and current hash, so re-read with records_get. dry_run shows the diff without writing.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "description": "1 to 50 creates and updates, written in one change or not at all",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "description": "create or update",
+                  "type": "string"
+                },
+                "collection": {
+                  "description": "collection name from collections_list",
+                  "type": "string"
+                },
+                "confirm_not_secret": {
+                  "description": "set true only after a secret_suspected error on this item, when you have checked the value is not a secret",
+                  "type": "boolean"
+                },
+                "data": {
+                  "additionalProperties": true,
+                  "description": "the full record (not a patch): every field",
+                  "type": "object"
+                },
+                "expected_hash": {
+                  "description": "update only, required: the hash from records_get",
+                  "type": "string"
+                },
+                "id": {
+                  "description": "update only: the record id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action",
+                "collection",
+                "data"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "dry_run": {
+            "description": "validate and show the change without writing it",
+            "type": "boolean"
+          },
+          "idempotency_key": {
+            "description": "a repeated call with the same key and arguments within 24 hours returns the first result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "changes"
+        ],
+        "type": "object"
+      },
+      "name": "records_apply",
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "additionalProperties": false,
+            "description": "absent when nothing changed or on a dry run",
+            "properties": {
+              "id": {
+                "description": "the short commit hash, or the pull request number",
+                "type": "string"
+              },
+              "kind": {
+                "description": "commit or pull_request",
+                "type": "string"
+              },
+              "url": {
+                "description": "the pull request",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "dry_run": {
+            "additionalProperties": false,
+            "properties": {
+              "changed": {
+                "description": "false when the write would change nothing",
+                "type": "boolean"
+              },
+              "files": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "diff": {
+                      "description": "unified diff",
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "added or modified",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "status",
+                    "diff"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "problems": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "collection": {
+                      "type": "string"
+                    },
+                    "details": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "item": {
+                      "description": "position in changes, from 0; absent for a record outside the batch",
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "null",
+                  "array"
+                ]
+              },
+              "valid": {
+                "description": "the changes pass validation and the secret scan",
+                "type": "boolean"
+              },
+              "would_be": {
+                "description": "direct_push or pull_request",
+                "type": "string"
+              }
+            },
+            "required": [
+              "valid",
+              "changed",
+              "files",
+              "problems"
+            ],
+            "type": [
+              "null",
+              "object"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "type": "string"
+                },
+                "changed": {
+                  "type": "boolean"
+                },
+                "collection": {
+                  "type": "string"
+                },
+                "hash": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "item": {
+                  "description": "position in changes, from 0",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "item",
+                "action",
+                "collection",
+                "id",
+                "hash",
+                "changed"
+              ],
+              "type": "object"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "replayed": {
+            "description": "true when this is the first result of the same idempotency_key",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "records",
+          "message"
         ],
         "type": "object"
       }

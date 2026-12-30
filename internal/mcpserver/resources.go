@@ -122,7 +122,7 @@ Steps: read collections_describe for %s to learn its schema and references; call
 				c.Name, r.ID, r.Hash, rec, refs, c.Name, c.Name)), nil
 		})
 	s.AddPrompt(&mcp.Prompt{Name: "prepare_change",
-		Description: "Plan a change to the ledger: find the affected records, dry-run each write and propose one pull request.",
+		Description: "Plan a change to the ledger: find the affected records, dry-run the writes and summarise them before making them.",
 		Arguments:   []*mcp.PromptArgument{{Name: "goal", Description: "what should change, in plain words", Required: true}}},
 		func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 			goal := req.Params.Arguments["goal"]
@@ -131,7 +131,7 @@ Steps: read collections_describe for %s to learn its schema and references; call
 			}
 			return promptText(fmt.Sprintf(`Goal: %s
 
-Prepare this change to the ledger. Call collections_list, then find the affected records with ledger_search and records_query. For every record to change, call records_get and note its hash. Then run each records_create, records_update or records_delete with dry_run=true, one at a time, and read the diff and the validation result. Fix any problem before going on. When every dry run is clean, summarise the change (records, fields, before and after) and ask before making the real writes. Writes become pull requests; deletes always do.`, goal)), nil
+Prepare this change to the ledger. Call collections_list, then find the affected records with ledger_search and records_query. For every record to change, call records_get and note its hash. Then dry-run the writes (dry_run=true): creates and updates that belong together in one records_apply call, a single change with records_create or records_update, each delete with records_delete. Read the diff and the validation result. Fix any problem before going on. When every dry run is clean, summarise the change (records, fields, before and after) and ask before making the real writes. The result of a write says whether it was committed or opened as a pull request; deletes always open a pull request.`, goal)), nil
 		})
 	s.AddPrompt(&mcp.Prompt{Name: "explain_collection",
 		Description: "Summarise a collection's schema and conventions for a new contributor.",

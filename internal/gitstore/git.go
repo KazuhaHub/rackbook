@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kazuhahub/rackbook/internal/auth"
 	"github.com/kazuhahub/rackbook/internal/config"
@@ -157,6 +159,8 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append(full, c.Args...)...)
+	// A cancelled git is killed, but a child of it (ssh) may keep the output pipes open: do not wait for that one.
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = append(inheritedEnv(os.Environ()), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if c.IgnoreUserConfig {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
@@ -197,7 +201,7 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 			}
 		}
 		waited = true
-		werr := cmd.Wait()
+		werr := gitDone(cmd.Wait())
 		if stopped {
 			return "", errb.String(), ErrOutputLimit
 		}
@@ -206,7 +210,7 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 	if c.MaxStdout > 0 {
 		lw := &limitWriter{max: c.MaxStdout, stop: cancel}
 		cmd.Stdout = lw
-		err := cmd.Run()
+		err := gitDone(cmd.Run())
 		if lw.hit {
 			// the process was killed once the limit was passed: that is no failure
 			return lw.buf.String(), errb.String(), ErrOutputLimit
@@ -214,8 +218,16 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 		return lw.buf.String(), errb.String(), err
 	}
 	cmd.Stdout = &out
-	err := cmd.Run()
+	err := gitDone(cmd.Run())
 	return out.String(), errb.String(), err
+}
+
+// gitDone drops ErrWaitDelay: git itself succeeded, only a child it left behind still held the output.
+func gitDone(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }
 
 // ErrOutputLimit is returned by a Runner with Cmd.MaxStdout set when the
@@ -451,9 +463,16 @@ func PushCurrent(ctx context.Context, dir string) error {
 	return nil
 }
 
+// confirmedRecordRe reads the record a Secret-scan trailer names, after the
+// list of rule ids.
+var confirmedRecordRe = regexp.MustCompile(`\([a-z0-9, -]+\) record (.+)$`)
+
 // ConfirmedRecords reports, for each Record trailer value, whether the last
 // commit that changed the record carries a "Secret-scan: confirmed-not-secret"
-// trailer: the editor confirmed that what looks like a secret in it is not one.
+// trailer for it: the editor confirmed that what looks like a secret in it is
+// not one. A trailer that ends in " record <value>" (a batch) speaks for that
+// record only; one that names no record counts only in a commit with a single
+// Record trailer.
 // A record changed since by an unconfirmed commit is not in the result as true.
 // The error is nil with an empty map outside a Git repository.
 func ConfirmedRecords(ctx context.Context, dir string, reserved ...string) (map[string]bool, error) {
@@ -475,14 +494,26 @@ func ConfirmedRecords(ctx context.Context, dir string, reserved ...string) (map[
 		if len(parts) != 2 {
 			continue
 		}
-		confirmed := strings.Contains(parts[1], "confirmed-not-secret")
-		for _, ref := range strings.Split(strings.TrimSpace(parts[0]), "\x1f") {
+		all := false               // confirmed without naming a record
+		named := map[string]bool{} // records confirmed by name
+		for _, line := range strings.Split(parts[1], "\n") {
+			if !strings.Contains(line, "confirmed-not-secret") {
+				continue
+			}
+			if m := confirmedRecordRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+				named[m[1]] = true
+			} else {
+				all = true
+			}
+		}
+		refs := strings.Split(strings.TrimSpace(parts[0]), "\x1f")
+		for _, ref := range refs {
 			ref = strings.TrimSpace(ref)
 			if ref == "" || seen[ref] {
 				continue
 			}
 			seen[ref] = true
-			out[ref] = confirmed
+			out[ref] = named[ref] || (all && len(refs) == 1)
 		}
 	}
 	return out, nil

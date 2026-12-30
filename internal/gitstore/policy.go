@@ -50,6 +50,19 @@ func WriteOptionsFor(who *auth.Identity, cfg *config.Config, kind edit.Kind, col
 	return opts
 }
 
+// WriteOptionsForAll decides for a batch: it goes straight to the branch only
+// when every one of its changes may; otherwise the whole batch is one pull
+// request.
+func WriteOptionsForAll(who *auth.Identity, cfg *config.Config, ops []edit.Op) WriteOptions {
+	var opts WriteOptions
+	for _, op := range ops {
+		if o := WriteOptionsFor(who, cfg, op.Kind, op.Collection); o.ForcePR || opts == (WriteOptions{}) {
+			opts = o
+		}
+	}
+	return opts
+}
+
 // ModuleFor returns the module whose token or host credential the request used,
 // or nil. A host credential names its module, so a changed token name in
 // rackbook.yml does not move it to another one.
@@ -95,10 +108,15 @@ func ModuleGuard(who *auth.Identity, cfg *config.Config, op edit.Op) (edit.Op, e
 // one reviews a confirmation made by a script). The role check has already
 // happened.
 func MayConfirm(who *auth.Identity, cfg *config.Config, kind edit.Kind, collection string) bool {
+	return MayConfirmWith(who, cfg, WriteOptionsFor(who, cfg, kind, collection))
+}
+
+// MayConfirmWith is MayConfirm for a write already decided by opts, such as a
+// batch: a token may not confirm when the batch becomes a pull request.
+func MayConfirmWith(who *auth.Identity, cfg *config.Config, opts WriteOptions) bool {
 	if who == nil || who.Method != auth.MethodToken {
 		return true
 	}
-	opts := WriteOptionsFor(who, cfg, kind, collection)
 	pr := opts.ForcePR || (!opts.Direct && cfg != nil && cfg.Write.Mode == "pr")
 	return !pr
 }
