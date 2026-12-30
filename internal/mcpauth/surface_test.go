@@ -632,10 +632,10 @@ func TestToolsListHonoursATokensActionsAndCollections(t *testing.T) {
 	}
 }
 
-func TestTheAuditAnchorIdentityCannotSignInWithAnAccessToken(t *testing.T) {
+func TestReservedIdentitiesCannotSignInWithAnAccessToken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, hopts{git: true})
-	for _, sub := range []string{"rackbook-audit-anchor", "Rackbook-Audit-Anchor"} {
+	for _, sub := range []string{"rackbook-audit-anchor", "Rackbook-Audit-Anchor", "module:certs", "Module:certs"} {
 		code, _, _ := h.do("POST", "/mcp", h.jwt(oauthtest.Options{Subject: sub, Scope: "rackbook:write"}), map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"},
 			"Accept", "application/json, text/event-stream")
 		if code != 401 {

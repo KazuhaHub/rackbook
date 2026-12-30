@@ -682,6 +682,16 @@ func TestClaimIdentityCannotBeTheAuditAnchorIdentity(t *testing.T) {
 	}
 }
 
+func TestClaimIdentityCannotBeAModuleIdentity(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, options{roles: "  roles:\n    viewer: [\"*\"]\n"})
+	e.idp.Users["module"] = map[string]any{"sub": "sub-z", "preferred_username": "Module:certs", "name": "Z", "tid": tenant}
+	b := e.browser()
+	if r := b.login("module", ""); r.StatusCode == 303 && r.Loc() == "/" {
+		t.Fatalf("a username that starts with module: must be refused: %d %q", r.StatusCode, r.Loc())
+	}
+}
+
 func TestPublicPathsAreCanonicalOnly(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, options{})

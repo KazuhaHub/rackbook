@@ -66,6 +66,8 @@ type Options struct {
 	Public map[string]http.Handler
 	// Tokens enables the admin token endpoints (/api/admin/tokens).
 	Tokens *tokens.Registry
+	// HostSecrets are the module credentials of this host (serve --module-secret-file).
+	HostSecrets tokens.HostSecrets
 	// OAuth is the built-in authorization server (nil = off). Its public
 	// endpoints (metadata, token, registration, JWKS) are served without sign-in
 	// and may be called cross-origin; the rest is mounted behind the sign-in.
@@ -667,8 +669,12 @@ func (s *server) get(w http.ResponseWriter, r *http.Request) {
 	for _, b := range l.BackRefs(c.Name) {
 		back[b.Collection] = []*ledger.Record{}
 	}
+	// The host credential of a module reaches its own collection only, so it does not get the records of others.
+	who := s.who(r)
 	for coll, recs := range l.Backrefs(c.Name, rec) {
-		back[coll] = recs
+		if who == nil || who.Module == "" || coll == c.Name {
+			back[coll] = recs
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": rec.ID, "hash": rec.Hash, "data": rec.Data, "backrefs": back})
 }

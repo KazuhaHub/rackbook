@@ -30,6 +30,10 @@ const (
 // MCP paths refuse it as an identity.
 const AnchorIdentity = "rackbook-audit-anchor"
 
+// ModulePrefix starts the ID of a module's host credential (module:<name>). No
+// sign-in may produce such an ID: the OIDC and MCP paths refuse it.
+const ModulePrefix = "module:"
+
 // Identity is an authenticated caller. Authenticators build one per request
 // and finish it with Authenticator.Evaluate, which sets Role from the config
 // as it is now (a config reload on pull takes effect on the next request).
@@ -103,6 +107,9 @@ type Identity struct {
 	// Token is the name of the Rackbook API token the request used ("" =
 	// none). The identity is then the token's creator.
 	Token string
+	// Module is the module whose host credential made the request; empty for
+	// everything else.
+	Module string
 	// Allow narrows writes to certain collections and actions (an API token's
 	// collections/actions). action is create, update or delete. Nil = no
 	// narrowing beyond the role.

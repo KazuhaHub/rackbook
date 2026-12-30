@@ -178,7 +178,8 @@ modules:
   refused.
 - **`direct_push: true`** lets the module's creates and updates skip the pull
   request that token writes get by default (decision 5), so a nightly sync does
-  not open a PR a day. Without it, merge the module's PR before its next run:
+  not open a PR a day. (A `certs` module with a host credential, 8.1, has no
+  creator: `direct_push` alone decides.) Without it, merge the module's PR before its next run:
   the module reads the tracked branch, so it proposes the same change again
   until the PR is merged. As for a token's `write_mode: push`, it counts only
   while the token's creator is an admin. Without it, every module write is a
@@ -666,7 +667,7 @@ key into the program that talks to the network.
 modules:
   certs:
     type: certs
-    token: certs-sync          # scope write, collections [credentials], actions [update]
+    token: certs-sync          # the token's name; see "The credential" below
     collection: credentials
     fields: [expires, not_before, serial, fingerprint, issuer]
     direct_push: true
@@ -676,6 +677,33 @@ modules:
       certificates:
         - {record: tls-www, files: [/srv/certs/www/fullchain.pem], online: [{host: www.example.org, connect: 127.0.0.1}]}
 ```
+
+**The credential** is given in one of two ways:
+
+- **An API token**, for a module on another host: make the token named under
+  `token` on the tokens page (scope `write`, collections `[credentials]`,
+  actions `[update]`) and give it to the module.
+- **A host credential**, for a module on Rackbook's own host: the deployment
+  makes a secret there, `rbk_` and 43 letters or digits, in a file that the
+  server (uid 10001 in the container image) and root can read, and both sides
+  read that file. No person handles it and it does not expire.
+
+  ```sh
+  rackbook serve ... --module-secret-file=certs=/run/secrets/certs-module.token
+  ```
+
+  The flag is `NAME=PATH` (`NAME` is the entry under `modules:`), can be given
+  more than once and is read once at start: a missing or malformed file stops
+  the start; a `NAME` that is not a `certs` module of `rackbook.yml` only logs a
+  warning, and the credential is refused until it is one. The credential is at
+  most an editor, never an admin, may only update records of the module's
+  collection under the rules of 7.1, and reaches only
+  `/api/c/<collection>` and `/api/modules/<name>/`. Its writes are
+  `Edited-by: module:<name>`. `token` stays in `rackbook.yml`: it names the
+  module in the `Edited-via` trailer, and a token of that name that already
+  exists keeps working (revoke it on the tokens page once the host credential is
+  in use); a new one cannot be made while the host credential serves the module.
+  While `rackbook.yml` does not load it is read-only.
 
 - `fields` must contain `expires`. The module compares and writes only the
   fields listed there.
@@ -837,6 +865,10 @@ Remaining limits:
 - A file alone does not prove that the server uses it.
 - Whoever steals the module's token can write wrong values into handed-over
   records. Each write is a commit marked with the module's name.
+- The same holds for whoever can read the file of a host credential (root on
+  that host): they can also read the module's collection and settings and report
+  false runs. They can do nothing else with it. To replace it, have the
+  deployment make a new file and restart the server.
 
 A problem that is still there at a later daily check is mailed once by
 `rackbook-notify` (7.6).
@@ -855,6 +887,9 @@ Type=oneshot
 ExecCondition=/usr/local/bin/rackbook-certs due --config /etc/rackbook/certs.yml
 ExecStartPre=-+/usr/local/bin/rackbook-certs collect --config /etc/rackbook/certs.yml
 ExecStart=/usr/local/bin/rackbook-certs --config /etc/rackbook/certs.yml --once
+# the token of the tokens page; on Rackbook's own host, the file of the host
+# credential instead, the one the server reads with --module-secret-file (8.1):
+# LoadCredential=rackbook-token:/etc/rackbook/certs-module.token
 LoadCredential=rackbook-token:/etc/rackbook/credentials/certs-rackbook-token
 StateDirectory=rackbook-certs
 RuntimeDirectory=rackbook-certs

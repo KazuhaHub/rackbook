@@ -40,6 +40,24 @@ func TestWriteOptionsForModules(t *testing.T) {
 	}
 }
 
+func TestModuleGuardHostCredential(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{Modules: map[string]*config.Module{"certs": {Token: "renamed", Collection: "creds", Fields: []string{"expires"}}}}
+	who := &auth.Identity{ID: "module:certs", Method: auth.MethodToken, Token: "certs-sync", Module: "certs"}
+	// the module is found by its name, not by the token name of a changed config
+	if op, err := ModuleGuard(who, cfg, edit.Op{Kind: edit.Edit, Collection: "creds"}); err != nil || op.Module == nil || op.Module.Name != "certs" {
+		t.Fatalf("%v %+v", err, op)
+	}
+	// without its module it may write nothing, whoever now has the token name
+	gone := &config.Config{Modules: map[string]*config.Module{"other": {Token: "certs-sync", Collection: "creds", Fields: []string{"expires"}}}}
+	var me *edit.ModuleError
+	for _, c := range []*config.Config{gone, {}} {
+		if _, err := ModuleGuard(who, c, edit.Op{Kind: edit.Edit, Collection: "creds"}); !errors.As(err, &me) {
+			t.Errorf("%v", err)
+		}
+	}
+}
+
 func TestModuleGuard(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{Modules: map[string]*config.Module{"bot": {Token: "bot-token", Collection: "creds", Fields: []string{"expires"}}}}

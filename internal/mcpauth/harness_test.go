@@ -99,6 +99,8 @@ type hopts struct {
 	modules string
 	// sshKeys offers sshkeys_propose
 	sshKeys bool
+	// hostSecrets are the module credentials of the host
+	hostSecrets tokens.HostSecrets
 }
 
 const defaultRoles = `    admin: [boss@example.com]
@@ -147,7 +149,7 @@ func newHarness(t *testing.T, o hopts) *harness {
 		t.Fatal(err)
 	}
 	h.reg = &tokens.Registry{Store: st, Now: func() time.Time { return h.now }}
-	h.resource = &mcpauth.Resource{Config: st.Config, Auth: authn, Verifier: &oauth.Verifier{Now: func() time.Time { return h.now }}, Tokens: h.reg, Limiter: &tokens.Limiter{}}
+	h.resource = &mcpauth.Resource{Config: st.Config, Auth: authn, Verifier: &oauth.Verifier{Now: func() time.Time { return h.now }}, Tokens: h.reg, HostSecrets: o.hostSecrets, Limiter: &tokens.Limiter{}}
 	authn.SetBearer(h.resource)
 	meta := h.resource.MetadataHandler()
 	var proposals *sshpropose.Store
@@ -159,7 +161,7 @@ func newHarness(t *testing.T, o hopts) *harness {
 		Store: st, Auth: authn, Web: fstest.MapFS{"index.html": {Data: []byte("<html>")}},
 		MCP:    mcpauth.Handler(mcpserver.Handler(srv, true)),
 		Public: map[string]http.Handler{mcpauth.MetadataPath: meta, mcpauth.MetadataPathMCP: meta},
-		Tokens: h.reg,
+		Tokens: h.reg, HostSecrets: o.hostSecrets,
 	}))
 	t.Cleanup(h.ts.Close)
 	return h

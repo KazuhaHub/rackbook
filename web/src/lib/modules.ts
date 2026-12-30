@@ -13,7 +13,7 @@ export type ModuleRun = {
 }
 export type ModuleSettings = Record<string, unknown>
 export type ModuleType = '' | 'entra' | 'notify' | 'certs'
-export type TokenState = 'active' | 'revoked' | 'expired' | 'missing'
+export type TokenState = 'active' | 'revoked' | 'expired' | 'missing' | 'host'
 
 export type ModuleView = {
   name: string

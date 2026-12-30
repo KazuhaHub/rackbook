@@ -151,6 +151,11 @@ func (s *server) createToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "expiresDays must be between 0 (never) and 3650")
 		return
 	}
+	if name, m := s.o.Store.Config().ModuleForToken(strings.TrimSpace(b.Name)); s.o.HostSecrets.Serves(name, m) {
+		writeError(w, http.StatusUnprocessableEntity, "refused",
+			fmt.Sprintf("module %q uses the credential of this host, made by the deployment: no token %q is needed", name, m.Token))
+		return
+	}
 	c, err := s.o.Tokens.Create(r.Context(), tokens.CreateParams{
 		Name: strings.TrimSpace(b.Name), Scope: b.Scope, Collections: b.Collections, Actions: b.Actions,
 		WriteMode: b.WriteMode, ExpiresDays: b.ExpiresDays,

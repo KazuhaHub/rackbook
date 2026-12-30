@@ -50,10 +50,18 @@ func WriteOptionsFor(who *auth.Identity, cfg *config.Config, kind edit.Kind, col
 	return opts
 }
 
-// ModuleFor returns the module whose token the request used, or nil.
+// ModuleFor returns the module whose token or host credential the request used,
+// or nil. A host credential names its module, so a changed token name in
+// rackbook.yml does not move it to another one.
 func ModuleFor(who *auth.Identity, cfg *config.Config) (string, *config.Module) {
 	if who == nil || who.Method != auth.MethodToken {
 		return "", nil
+	}
+	if who.Module != "" {
+		if cfg == nil || cfg.Modules[who.Module] == nil {
+			return "", nil
+		}
+		return who.Module, cfg.Modules[who.Module]
 	}
 	return cfg.ModuleForToken(who.Token)
 }
@@ -65,6 +73,10 @@ func ModuleFor(who *auth.Identity, cfg *config.Config) (string, *config.Module) 
 func ModuleGuard(who *auth.Identity, cfg *config.Config, op edit.Op) (edit.Op, error) {
 	name, m := ModuleFor(who, cfg)
 	if m == nil {
+		// a host credential is nothing without its module: the config may have changed since the request was authenticated
+		if who != nil && who.Module != "" {
+			return op, &edit.ModuleError{Message: fmt.Sprintf("module %q is no longer in rackbook.yml", who.Module)}
+		}
 		return op, nil
 	}
 	switch {
