@@ -287,6 +287,8 @@ func (s *server) signinView(r *http.Request) map[string]any {
 		}
 	}
 	out["local"], out["secrets"], out["sso"], out["pins"] = local, secrets, sso, pins
+	// the MCP switch (settings.mcp.admins_direct): whether MCP is on, and the direct_push entries written by hand
+	out["mcp"] = map[string]any{"enabled": cfg.Auth.MCP.Enabled(), "otherDirectPush": signinedit.OtherDirectPush(cfg)}
 	out["banners"] = s.signinBannerList()
 	return out
 }

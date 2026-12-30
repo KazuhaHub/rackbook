@@ -1,6 +1,6 @@
 // Package signinedit changes the sign-in and security settings of rackbook.yml (the auth.login, auth.local,
-// auth.captcha, auth.throttle, auth.lock, auth.nist_cap, auth.twofa_limits and auth.oidc keys) for the console's
-// Sign-in & security page (docs/design-local-accounts.md, 9). Like the role editor (internal/rolesedit) it plans a
+// auth.captcha, auth.throttle, auth.lock, auth.nist_cap, auth.twofa_limits and auth.oidc keys, and one entry of
+// auth.mcp.direct_push) for the console's Sign-in & security page (docs/design-local-accounts.md, 9). Like the role editor (internal/rolesedit) it plans a
 // change (the new text of the file, its unified diff, the keys that change), refuses the changes that would lock
 // somebody out or that the design forbids, and writes the file with yamledit so comments, key order and layout
 // stay as they are. It never sees a secret: whether one is set, and what the save does with one, is all it is told.
@@ -30,6 +30,14 @@ type Settings struct {
 	NISTCap  int      `json:"nist_cap"`
 	TwoFA    TwoFA    `json:"twofa_limits"`
 	OIDC     OIDC     `json:"oidc"`
+	MCP      MCP      `json:"mcp"`
+}
+
+// MCP is what the console edits of auth.mcp.
+type MCP struct {
+	// AdminsDirect says auth.mcp.direct_push has the entry of the console's switch, {roles: [admin], collections: ["*"]}:
+	// what admins create and update through MCP is committed straight to the branch.
+	AdminsDirect bool `json:"admins_direct"`
 }
 
 // Login is auth.login.
@@ -95,6 +103,7 @@ const (
 	AreaCaptcha  = "captcha"
 	AreaLockout  = "lockout"
 	AreaSSO      = "sso"
+	AreaMCP      = "mcp"
 	// AreaTrustedIssuers is the list of outside issuers /mcp trusts: the console shows it and does not edit it, but a change by a
 	// pull is recorded under this area.
 	AreaTrustedIssuers = "trusted_issuers"
@@ -143,6 +152,7 @@ func FromConfig(cfg *config.Config) Settings {
 		TwoFA:    TwoFA{TOTPPerDay: e.TOTPPerDay, PasskeyPathPerHour: e.PasskeyPathPerHour},
 		OIDC: OIDC{Issuer: o.Issuer, ClientID: o.ClientID, Scopes: nonNil(o.Scopes), IdentityClaim: idc, Identity: identity,
 			NameClaim: name, Label: o.Label, AllowedTenants: nonNil(o.AllowedTenants)},
+		MCP: MCP{AdminsDirect: slices.ContainsFunc(cfg.Auth.MCP.DirectPush, adminsDirectEntry)},
 	}
 }
 
@@ -373,6 +383,7 @@ func (s Settings) entries() []entry {
 		e("oidc.name_claim", AreaSSO, s.OIDC.NameClaim),
 		e("oidc.label", AreaSSO, s.OIDC.Label),
 		e("oidc.allowed_tenants", AreaSSO, s.OIDC.AllowedTenants),
+		e(pathAdminsDirect, AreaMCP, s.MCP.AdminsDirect),
 	}
 }
 
@@ -421,7 +432,7 @@ func sameValue(a, b any) bool {
 // Areas lists the areas the changes fall in, each once, in a fixed order.
 func Areas(ch []Change) []string {
 	var out []string
-	for _, a := range []string{AreaSecurity, AreaCaptcha, AreaLockout, AreaSSO} {
+	for _, a := range []string{AreaSecurity, AreaCaptcha, AreaLockout, AreaSSO, AreaMCP} {
 		for _, c := range ch {
 			if c.Area == a {
 				out = append(out, a)

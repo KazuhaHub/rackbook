@@ -22,6 +22,8 @@ export type SignInSettings = {
     label: string
     allowed_tenants: string[]
   }
+  /** admins_direct: auth.mcp.direct_push has the switch's entry, {roles: [admin], collections: ["*"]} */
+  mcp: { admins_direct: boolean }
 }
 
 export type SecretName = 'captcha_secret' | 'oidc_client_secret'
@@ -38,6 +40,9 @@ export type TrustedIssuer = { issuer: string; alias: string; kind: string; audie
 /** The bounds of the numeric settings by key; durations are in seconds. Go sends Min and Max capitalised. */
 export type Bounds = Record<string, { Min?: number; Max?: number; min?: number; max?: number }>
 
+/** An entry of auth.mcp.direct_push written by hand. */
+export type DirectPush = { users: string[]; roles: string[]; collections: string[] }
+
 export type SignInView = {
   version: string
   loads: boolean
@@ -51,6 +56,8 @@ export type SignInView = {
   authMode: string
   auditAvailable: boolean
   trustedIssuers: TrustedIssuer[]
+  /** enabled: /mcp accepts OAuth access tokens; otherDirectPush: the direct-commit rules the switch leaves alone */
+  mcp: { enabled: boolean; otherDirectPush: DirectPush[] }
   /** the identity-claim warning as a code and parameters, worded by the console (null = none) */
   oidcWarning: { code: string; params: { claim: string } } | null
   local: { available: boolean; adminExists: boolean }

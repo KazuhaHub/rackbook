@@ -1,6 +1,7 @@
 package yamledit
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -176,5 +177,33 @@ func TestRemoveLastItemDropsTheKey(t *testing.T) {
 	out, err := RemoveItem([]byte(src), "rules", 0)
 	if got := mustEntry(t, out, err); got != "title: x\n\nnotes: []\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// RemoveKey drops the key and its value and keeps what was written around and inside it as comments.
+func TestRemoveKey(t *testing.T) {
+	const head, tail = "auth:\n  mcp:\n    name: x\n", "  auditors: [a]\n"
+	for name, tc := range map[string]struct{ value, left string }{
+		"plain": {"    direct_push:\n      - {roles: [admin]}\n", ""},
+		"inner comments": {"    direct_push: # who\n      # admins\n      - roles: [admin]\n        # why\n        collections: [a]\n\n      - {roles: [editor]}\n",
+			"    # who\n      # admins\n        # why\n\n"},
+		"comment after": {"    direct_push:\n      - {roles: [admin]}\n\n    # next\n", "\n    # next\n"},
+	} {
+		for _, crlf := range []bool{false, true} {
+			src, want := head+tc.value+tail, head+tc.left+tail
+			if crlf {
+				src, want = strings.ReplaceAll(src, "\n", "\r\n"), strings.ReplaceAll(want, "\n", "\r\n")
+			}
+			out, err := RemoveKey([]byte(src), "auth.mcp", "direct_push")
+			if err != nil || string(out) != want {
+				t.Errorf("%s (crlf %v): %v %q, want %q", name, crlf, err, out, want)
+			}
+		}
+	}
+	if _, err := RemoveKey([]byte(head), "auth.mcp", "direct_push"); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("a missing key: %v", err)
+	}
+	if _, err := RemoveKey([]byte("auth: {mcp: {name: x}}\n"), "auth.mcp", "name"); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("flow style: %v", err)
 	}
 }

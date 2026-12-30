@@ -21,6 +21,9 @@
 //   audit-down          the audit log cannot be written (banner; saves are refused with 503)
 //   audit-after         a save is committed but its audit event cannot be written (503, committed)
 //   reauth              the first save answers 403 reauth_required (the demo re-authentication page, demo-password-1 / 123456)
+//   mcp-on              the switch "commit admins' MCP changes directly" (Security tab) starts on; without it, off
+//   mcp-others          rackbook.yml also has direct-commit rules written by hand (the warning under the switch)
+//   mcp-off             no OAuth issuer for MCP: the switch is disabled (with `pr`, the switch says it has no effect)
 //   no-local-admin      there is no local administrator: sso_only and local_only are refused, a provider change needs a test
 //   readonly            the ledger is read-only
 //   test-fail           the test sign-in fails (idp_error)   test-pending  it stays pending for a few polls
@@ -45,6 +48,7 @@ const REFUSALS: [string, string, string?][] = [
   ['pr_mode_repoint', 'the identity provider cannot be changed through a pull request', 'oidc.issuer'],
   ['secret_detected', 'a value looks like a secret', undefined],
   ['secrets_unavailable', 'secrets cannot be stored without the state key', 'captcha_secret'],
+  ['mcp_disabled', 'no OAuth issuer is configured for MCP', 'mcp.admins_direct'],
 ]
 
 const DEFAULTS: Settings = {
@@ -65,6 +69,7 @@ const DEFAULTS: Settings = {
     label: '',
     allowed_tenants: [],
   },
+  mcp: { admins_direct: false },
 }
 
 const BOUNDS: Record<string, { Min: number; Max: number }> = {
@@ -81,7 +86,7 @@ const BOUNDS: Record<string, { Min: number; Max: number }> = {
   'twofa_limits.passkey_path_per_hour': { Min: 3, Max: 20 },
 }
 
-const AREAS: Record<string, string> = { login: 'security', local: 'security', throttle: 'security', nist_cap: 'security', twofa_limits: 'security', captcha: 'captcha', lock: 'lockout', oidc: 'sso' }
+const AREAS: Record<string, string> = { login: 'security', local: 'security', throttle: 'security', nist_cap: 'security', twofa_limits: 'security', captcha: 'captcha', lock: 'lockout', oidc: 'sso', mcp: 'mcp' }
 
 function flatten(o: Settings, prefix = '', out: Record<string, unknown> = {}) {
   for (const [k, v] of Object.entries(o)) {
@@ -99,6 +104,16 @@ export type MockResult = { status: number; body: unknown }
 export function createSignInMock(user: { id: string; name: string }, writeModePR: boolean) {
   let settings: Settings = structuredClone(DEFAULTS)
   if (has('problem-sso-only')) settings.login.sso_only = true
+  if (has('mcp-on')) settings.mcp.admins_direct = true
+  const mcp = {
+    enabled: !has('mcp-off'),
+    otherDirectPush: has('mcp-others')
+      ? [
+          { users: ['oauth:rackbook:alice@example.com'], roles: [], collections: ['todo'] },
+          { users: [], roles: ['admin', 'editor'], collections: ['devices', 'addresses'] },
+        ]
+      : [],
+  }
   let counter = 1
   let conflictLeft = has('conflict') ? 1 : 0
   let reauthLeft = has('reauth') ? 1 : 0
@@ -165,6 +180,7 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
     pins: pinned
       ? { pinned: true, issuer: true, clientId: true, issuerValue: DEFAULTS.oidc.issuer, clientIdValue: DEFAULTS.oidc.client_id }
       : { pinned: false },
+    mcp,
     banners: banners(),
   })
 
@@ -196,6 +212,7 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
       const [code, message, field] = REFUSALS[refuseAt % REFUSALS.length]
       refuse(code, message, field)
     }
+    if (!mcp.enabled && next.mcp.admins_direct !== settings.mcp.admins_direct) refuse('mcp_disabled', 'no OAuth issuer is configured for MCP', 'mcp.admins_direct')
     if (next.login.sso_only && !settings.login.sso_only && !localAdmin) refuse('sso_only_no_local_admin', 'sso_only cannot be turned on without a local administrator', 'login.sso_only')
     if (next.login.mode === 'local_only' && settings.login.mode !== 'local_only' && !localAdmin) refuse('no_local_admin', 'there is no local administrator to sign in with', 'login.mode')
     if (next.captcha.enabled && next.captcha.provider !== 'image' && !(secrets.captcha || has2('captcha_secret')) ) refuse('captcha_secret_required', 'a CAPTCHA from a provider cannot be enabled without its secret', 'captcha_secret')
@@ -210,9 +227,13 @@ export function createSignInMock(user: { id: string; name: string }, writeModePR
     if (repoint && !passed.has(fingerprint(next))) out.notes.push({ code: 'sso_untested', message: 'these settings have not been tested' })
     const ssoChanged = fingerprint(next) !== fingerprint(settings)
     if (ssoChanged && !localAdmin && !passed.has(fingerprint(next))) refuse('sso_test_required', 'these single sign-on settings must be tested first', 'oidc.issuer')
-    out.diff = changes.length
-      ? ['--- a/rackbook.yml', '+++ b/rackbook.yml', '@@ -1,6 +1,6 @@', ' auth:', ...changes.flatMap((c) => [`-  ${c.path}: ${c.from}`, `+  ${c.path}: ${c.to}`])].join('\n') + '\n'
-      : ''
+    const lines = changes.flatMap((c) => {
+      if (c.path !== 'mcp.admins_direct') return [`-  ${c.path}: ${c.from}`, `+  ${c.path}: ${c.to}`]
+      // the switch is an entry of a list; the key goes with it when no other entry is left
+      const sign = next.mcp.admins_direct ? '+' : '-'
+      return ['   mcp:', ...(mcp.otherDirectPush.length ? ['     direct_push:'] : [`${sign}    direct_push:`]), `${sign}      - {roles: [admin], collections: ["*"]}`]
+    })
+    out.diff = changes.length ? ['--- a/rackbook.yml', '+++ b/rackbook.yml', '@@ -1,6 +1,6 @@', ' auth:', ...lines].join('\n') + '\n' : ''
     return out
   }
 

@@ -624,6 +624,12 @@ auth:
       - {roles: [admin], collections: ["*"]}
 ```
 
+For admins there is a switch in the console: **Commit admins' MCP changes directly**, under *AI clients (MCP)* on the
+[Sign-in & security page](#the-sign-in--security-page). Turning it on adds the second entry above,
+`{roles: [admin], collections: ["*"]}`; turning it off removes that entry. Entries written by hand are listed there and
+never changed, and they still apply while the switch is off. It covers every AI client an admin has signed in to and given write access; API tokens keep
+their own write mode. Deletes are pull requests either way. With `write.mode: pr` it has no effect.
+
 `direct_push` users are method-gated: `mcphub:<user>` matches only MCPHub
 users, `oauth:<alias>:<user>` only that issuer's, and a plain e-mail address
 only with `match_email` and a verified e-mail; a bare username is a config
@@ -1730,8 +1736,9 @@ restart. Its two tabs follow the design (docs/design-local-accounts.md, section 
 
 - **Security**: the login mode and `sso_only` (with the local-administrator guard), local accounts (available or not, and why; the
   minimum password length; the invite, reset and re-authentication windows), the CAPTCHA (enabled, provider, site key, secret, where it applies,
-  trigger and threshold, the image warning, the outage banner), the throttle, the lock with the warning of each scope, the NIST cap and the
-  second-factor limits.
+  trigger and threshold, the image warning, the outage banner), the throttle, the lock with the warning of each scope, the NIST cap, the
+  second-factor limits and **AI clients (MCP)**: the switch that commits admins' MCP changes directly
+  ([What agents may write](#what-agents-may-write)).
 - **SSO**: the provider of `auth.oidc` (issuer, client id, scopes, identity claim and mode, name claim, button label, allowed tenants), its
   client secret, the **Test sign-in** and, read-only, the outside issuers `/mcp` trusts (`auth.mcp.trusted_issuers`, edited in `rackbook.yml`).
 
@@ -1743,7 +1750,7 @@ While there are unsaved changes a bar with **Check and save** stays at the botto
 reviewed in a dialog. Rarely used settings are folded; a block with a changed, wrong or refused setting, or a warning, stays open.
 When a sign-in is too old (here, in **Tokens** and in **Users**), the prompt is next to the button pressed and opens the sign-in page in a new
 tab: what was typed stays, and the person presses the button again. **My account** and the approval of an MCP client go to the page and
-come back. Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout` or `sso`, and the
+come back. Every change writes `settings_changed` (the area: `security`, `captcha`, `lockout`, `sso` or `mcp`, and the
 keys with old → new); a change that arrives by a pull writes it too, with `cause: config`; the commit is its own `commit` line.
 While the audit log cannot be written the page refuses changes (`503 audit_unavailable`).
 
@@ -1762,6 +1769,7 @@ While the audit log cannot be written the page refuses changes (`503 audit_unava
 | `secret_from_environment` | setting or clearing a secret that `RACKBOOK_CAPTCHA_SECRET` or `RACKBOOK_OIDC_CLIENT_SECRET` provides |
 | `secrets_unavailable` | setting a secret with no state key (secrets can then only come from the environment) |
 | `pr_mode_repoint` | changing the provider through a pull request (the client secret is bound to the provider in force) |
+| `mcp_disabled` | changing the MCP switch while no OAuth issuer is configured for MCP (`auth.mcp`) |
 | `invalid_settings` | a value outside its bounds, a bad duration, a site key with other characters than letters, digits, `-` and `_`, SSO removed while `auth.mode: oidc` is in the file, or anything `rackbook.yml`'s loader refuses |
 
 **Secrets are write-only.** The page and `GET /api/admin/signin` say only `has_captcha_secret` and `has_oidc_client_secret`, and where the secret in
@@ -2769,6 +2777,11 @@ Authentik、Google 等）。在 IdP 注册应用，重定向地址为 `<base-url
 同一目录只能有一个服务器在用）和 `--base-url`（令牌的签发者）。每个机制的大白话说明见
 [docs/oauth-server.md](docs/oauth-server.md)；Claude Code、MCP Inspector、VS Code、Cursor 的连接方法见上文
 “Built-in authorization server”。授权记录在“我的账户”和管理员的“已授权客户端”页，可随时撤销，立即生效。
+
+通过 MCP 的写入默认开拉取请求。控制台“登录与安全”页的“AI 客户端（MCP）”里有一个开关“管理员通过 MCP 的修改直接提交”：
+打开后，它在 `rackbook.yml` 的 `auth.mcp.direct_push` 里加上 `{roles: [admin], collections: ["*"]}` 这一条，管理员新增和
+修改的记录直接写入分支，不经过拉取请求，管理员登录并授权过写入的每个 AI 客户端都适用（API 令牌仍按各自的写入方式）；关闭时只删掉这一条。删除始终要开拉取
+请求。手写的其他条目只列出、不改动，开关关闭后仍然有效；`write.mode: pr` 时这个开关不起作用。
 
 可选：Cloudflare Access（`auth.mode: cloudflare-access`，见上文 “Alternative: Cloudflare Access”），
 Rackbook 校验 `Cf-Access-Jwt-Assertion` 并用其中的邮箱作为提交作者；此时才需要为 `/mcp` 配置 Access 的 Bypass 策略。

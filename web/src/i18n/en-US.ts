@@ -2546,6 +2546,14 @@ const messages = {
       trustedAudience: 'Audience',
       trustedIntrospection: 'Introspection',
     },
+    mcp: {
+      title: 'AI clients (MCP)',
+      adminsDirect: 'Commit admins’ MCP changes directly',
+      adminsDirectHelp: 'New and changed records go straight to the branch, with no pull request. This covers every AI client an admin has signed in to and given write access; API tokens keep their own write mode. Deletes always open a pull request.',
+      otherRules: 'rackbook.yml also has direct-commit rules written by hand. This switch does not change them, and they still apply when it is off.',
+      prMode: 'This ledger uses pull requests for every write, so the switch has no effect.',
+      disabled: 'No OAuth issuer is configured for MCP (auth.mcp), so this switch cannot be changed.',
+    },
     secret: {
       configured: 'Configured',
       notSet: 'Not set',
@@ -2664,6 +2672,7 @@ const messages = {
       secret_from_environment: 'This secret is set by the deployment’s environment and cannot be changed here.',
       secrets_unavailable: 'Secrets cannot be stored without the state key and --state-dir: set them in the deployment’s environment.',
       sso_test_required: 'There is no local administrator to come back with, so these single sign-on settings must be tested first: use Test sign-in with the settings as they are now, and sign in as an administrator.',
+      mcp_disabled: 'No OAuth issuer is configured for MCP (auth.mcp), so the direct-commit switch cannot be changed.',
       pr_mode_repoint: 'The identity provider cannot be changed through a pull request: its client secret is bound to the provider in force. Change auth.oidc in rackbook.yml by hand, then enter the secret again here.',
       secret_detected: 'A value looks like a secret and cannot be written to rackbook.yml.',
       unknown_secret: 'Unknown secret.',

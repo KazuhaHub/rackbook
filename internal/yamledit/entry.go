@@ -327,6 +327,40 @@ func RemoveEntry(src []byte, path, key string) ([]byte, error) {
 	return verifyParent(src, out, path, func(m map[string]any) { delete(m, key) })
 }
 
+// RemoveKey deletes the key of the block mapping at path with its value. Unlike RemoveEntry it keeps the blank and
+// comment lines written inside the value, and a comment on the key's line.
+func RemoveKey(src []byte, path, key string) ([]byte, error) {
+	if rest, ok := cutBOM(src); ok {
+		out, err := RemoveKey(rest, path, key)
+		return withBOM(out, err)
+	}
+	doc, err := Parse(src)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := mappingAt(doc, path)
+	if err != nil {
+		return nil, err
+	}
+	k, v, _ := pair(parent, key)
+	if k == nil {
+		return nil, fmt.Errorf("%w: %s.%s", ErrNoEntry, path, key)
+	}
+	start, end := k.Line-1, doc.spanEnd(v)
+	var keep strings.Builder
+	if k.LineComment != "" {
+		keep.WriteString(pad(k.Column-1) + k.LineComment + "\n")
+	}
+	for i := start + 1; i < end; i++ {
+		if l := bytes.TrimSpace(doc.line(i)); len(l) == 0 || l[0] == '#' {
+			// splice writes the file's own line ending
+			keep.WriteString(strings.ReplaceAll(string(src[doc.offset(i):doc.offset(i+1)]), "\r\n", "\n"))
+		}
+	}
+	out := splice(src, doc.offset(start), doc.offset(end), keep.String())
+	return verifyParent(src, out, path, func(m map[string]any) { delete(m, key) })
+}
+
 // AddItem appends one item to the list at path (after its last item). item is
 // the text after "- " (for example `ref: {from: a.b, to: c.d}`); want is the
 // value it must parse to. When the list does not exist and path is a single

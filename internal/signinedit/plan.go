@@ -44,6 +44,7 @@ const (
 	CodePRRepoint        = "pr_mode_repoint"
 	CodeSecret           = "secret_detected"
 	CodeUnknownSecret    = "unknown_secret"
+	CodeMCPDisabled      = "mcp_disabled"
 )
 
 // Refusal is a change that is not allowed, with the code the API answers by.
@@ -220,7 +221,8 @@ func Build(cfg *config.Config, req Request) (*Plan, error) {
 		p.Refusal = r
 	}
 	p.Notes = notes(cur, next, req, p)
-	if !p.Changed {
+	// without MCP there may be no auth.mcp to edit: the refusal is the whole answer
+	if !p.Changed || (p.Refusal != nil && p.Refusal.Code == CodeMCPDisabled) {
 		return p, nil
 	}
 	// the new text of the file
@@ -258,11 +260,18 @@ func Build(cfg *config.Config, req Request) (*Plan, error) {
 	return p, nil
 }
 
-// edited writes the changes into src: the scalars first (which may add the blocks the lists then go into), then the lists.
+// edited writes the changes into src: the scalars first (which may add the blocks the lists then go into), then the lists,
+// then the entry of the MCP switch.
 func edited(src []byte, changes []Change) ([]byte, error) {
 	var scalars []yamledit.PathChange
 	var lists []Change
+	var direct *bool
 	for _, c := range changes {
+		if c.Path == pathAdminsDirect { // not a key of the file: an entry of auth.mcp.direct_push
+			on, _ := c.value.(bool)
+			direct = &on
+			continue
+		}
 		if l, ok := c.value.([]string); ok {
 			_ = l
 			lists = append(lists, c)
@@ -279,6 +288,11 @@ func edited(src []byte, changes []Change) ([]byte, error) {
 	}
 	for _, c := range lists {
 		if out, err = yamledit.SetStringList(out, "auth."+c.Path, c.value.([]string)); err != nil {
+			return nil, err
+		}
+	}
+	if direct != nil {
+		if out, err = setAdminsDirect(out, *direct); err != nil {
 			return nil, err
 		}
 	}
@@ -330,6 +344,10 @@ func checkRules(cfg *config.Config, cur, next Settings, req Request, p *Plan) *R
 		if err := f.OIDCRule(next.OIDCConfig()); err != nil {
 			return &Refusal{Code: CodePinned, Message: err.Error(), Field: "oidc.issuer"}
 		}
+	}
+	// the MCP switch needs MCP
+	if Has(p.Changes, pathAdminsDirect) && !cfg.Auth.MCP.Enabled() {
+		return &Refusal{Code: CodeMCPDisabled, Message: "no OAuth issuer is configured for MCP (auth.mcp.builtin_issuer or auth.mcp.trusted_issuers), so the direct-commit switch cannot be changed", Field: pathAdminsDirect}
 	}
 	// SSO fields other than the provider need a provider
 	if next.OIDC.Issuer == "" && next.OIDC.ClientID == "" && Has(p.Changes, "oidc.scopes", "oidc.identity_claim", "oidc.identity", "oidc.name_claim", "oidc.label", "oidc.allowed_tenants") {

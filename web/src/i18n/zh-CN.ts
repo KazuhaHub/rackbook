@@ -2542,6 +2542,14 @@ const messages = {
       trustedAudience: '受众',
       trustedIntrospection: '令牌内省',
     },
+    mcp: {
+      title: 'AI 客户端（MCP）',
+      adminsDirect: '管理员通过 MCP 的修改直接提交',
+      adminsDirectHelp: '新增和修改的记录直接写入分支，不经过拉取请求。管理员登录并授权过写入的每个 AI 客户端都适用；API 令牌仍按各自的写入方式。删除始终要开拉取请求。',
+      otherRules: 'rackbook.yml 里还有手写的直接提交规则。这个开关不会改动它们，关闭后它们仍然有效。',
+      prMode: '这个台账的所有写入都走拉取请求，所以这个开关不起作用。',
+      disabled: 'rackbook.yml 中没有为 MCP 配置 OAuth 签发方（auth.mcp），因此无法更改这个开关。',
+    },
     secret: {
       configured: '已配置',
       notSet: '未设置',
@@ -2660,6 +2668,7 @@ const messages = {
       secret_from_environment: '这个密钥由部署的环境变量设置，无法在这里修改。',
       secrets_unavailable: '没有状态密钥和 --state-dir 就无法保存密钥：请在部署的环境变量中设置。',
       sso_test_required: '没有本地管理员作为退路，因此这些单点登录设置必须先经过测试：请按当前设置使用“测试登录”，并以管理员身份登录。',
+      mcp_disabled: 'rackbook.yml 中没有为 MCP 配置 OAuth 签发方（auth.mcp），因此无法更改直接提交开关。',
       pr_mode_repoint: '不能通过拉取请求更换身份提供方：其客户端密钥绑定在当前生效的提供方上。请手动修改 rackbook.yml 中的 auth.oidc，然后在这里重新输入密钥。',
       secret_detected: '某个值看起来像密钥，不能写入 rackbook.yml。',
       unknown_secret: '未知的密钥。',
