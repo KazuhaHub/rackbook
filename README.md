@@ -557,7 +557,7 @@ you are, limits, deprecated tools).
 |---|---|
 | `ledger` | `ledger_info`, `ledger_search`, `ledger_check`, `ledger_export` |
 | `collections` | `collections_list`, `collections_describe` |
-| `records` | `records_query`, `records_get`, `records_create`, `records_update`, `records_delete` |
+| `records` | `records_query`, `records_get`, `records_create`, `records_update`, `records_delete`, `records_apply` |
 | `history` | `history_list`, `history_diff` |
 | `expiry` | `expiry_list` |
 | `sshkeys` | `sshkeys_propose` (only where it is offered, see *What agents may write*) |
@@ -606,7 +606,13 @@ Each takes `dry_run: true` (the diff, the validation result and whether it would
 be a direct push or a pull request, writing nothing) and an optional
 `idempotency_key` (a repeat with the same key and arguments within 24 hours
 returns the first result; kept in memory, lost on restart). `records_delete`
-takes `clear_references`. A write returns `{change: {kind: commit|pull_request,
+takes `clear_references`. `records_apply` writes records that belong together (a
+device with its addresses and services): 1 to 50 creates and updates that may
+refer to each other in any order, written as one commit or one pull request, or
+not at all. If one of them needs a pull request, all of them go into it, and
+every refused item is listed with its reason. It does not delete. Restoring a
+record from its history stays per record; to undo a whole batch, `git revert`
+its commit. A write returns `{change: {kind: commit|pull_request,
 id, url?}, record?}`; the read tools `history_list` and `history_diff` show what
 changed, and `ledger_check` reports what pauses writes. Writes by an OAuth user or an
 API token are **contributor level**: each one opens its own pull request from
@@ -2422,9 +2428,11 @@ hit is `422 {"error":"secret_suspected","findings":[...]}`:
   and never for a block-tier finding.
 - **CLI:** repeat the command with `--confirm-not-secret`.
 - Every confirmation is recorded as a commit trailer, `Secret-scan:
-  confirmed-not-secret by <user> (<rule ids>)`. `rackbook check` leaves out the
-  warnings of a record whose last commit carries that trailer, so a confirmed
-  value stops warning until the record changes again.
+  confirmed-not-secret by <user> (<rule ids>)`; a commit of `records_apply` adds
+  ` record <collection>/<id>`, one line for each confirmed record. `rackbook
+  check` leaves out the warnings of a record whose last commit confirmed it, so a
+  confirmed value stops warning until the record changes again. In a commit with
+  several records, only the named ones count as confirmed.
 - Data types and state files have no confirmation flow: only block-tier findings
   refuse there, and heuristic ones show up as warnings in `check`.
 
@@ -2737,7 +2745,9 @@ Rackbook 是一个以 Git 为核心的基础设施台账：设备、内网地址
   “校验问题”可直接定位到出错的字段。
 - `rackbook mcp`：MCP 服务，让 AI 读取台账。工具名统一为 `<族>_<动作>`（`ledger_info`、`collections_list`、
   `records_query`、`records_get`、`history_list` 等；`serve` 下有写权限的调用方另有 `records_create`、
-  `records_update`、`records_delete`，均支持 `dry_run` 与 `idempotency_key`）。v0.2 的旧工具名（`list_records`、
+  `records_update`、`records_delete`、`records_apply`，均支持 `dry_run` 与 `idempotency_key`）。`records_apply` 用于相互关联的记录
+  （如一台设备和它的地址、服务）：一次提交 1 到 50 条新增和修改（不含删除），条目之间可以按任意顺序互相引用，全部写入（一个提交或一个拉取请求）或全部不写；
+  只要有一条需要拉取请求，整批就进同一个拉取请求；被拒绝的条目会逐条列出原因。历史恢复仍按单条记录进行，撤销整批请对该提交执行 `git revert`。v0.2 的旧工具名（`list_records`、
   `get_record`、`search`、`create_record` 等）从 v0.6.0 起作为已弃用别名继续可用，v0.17.0 移除。
   开启了基础设施编辑器（`--infra-write`，`--infra-dir` 或 `--infra-repo` 均可）、未开 `--read-only` 且使用内置授权服务器时，
   还有 `sshkeys_propose`：控制台角色为 `admin` 的人、用经内置授权页批准且带写权限的客户端，可以让 AI 提交一把 SSH 公钥。

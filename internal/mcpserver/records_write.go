@@ -20,7 +20,7 @@ import (
 )
 
 const writeInstructionsV2 = `
-Writes (records_create, records_update, records_delete) are validated exactly like the console's. Depending on who you are they either commit directly or open a pull request: result.change.kind says which (commit or pull_request, url = the PR). Deletes always open a pull request. Pass dry_run=true to see the diff, the validation result and whether it would be a PR, without writing anything. records_update and records_delete need expected_hash from records_get; a conflict error carries the current record in details, so re-read and retry. Send an idempotency_key to make a retry safe. If ledger_check reports history_rewritten, config_error or repo_dirty, writes are paused: report it, do not retry.`
+Writes (records_create, records_update, records_delete, records_apply) are validated exactly like the console's. Depending on who you are they either commit directly or open a pull request: result.change.kind says which (commit or pull_request, url = the PR). Deletes always open a pull request. Use records_apply for records that belong together (for example a device with its addresses and services): all of them are written in one change, or none. Pass dry_run=true to see the diff, the validation result and whether it would be a PR, without writing anything. records_update, records_delete and the updates of records_apply need expected_hash from records_get; a conflict error carries the current record in details (records_apply: only its id and hash), so re-read and retry. Send an idempotency_key to make a retry safe. If ledger_check reports history_rewritten, config_error or repo_dirty, writes are paused: report it, do not retry.`
 
 type recordsCreateIn struct {
 	Collection     string         `json:"collection" jsonschema:"collection name from collections_list"`
@@ -86,6 +86,7 @@ type writeOut2 struct {
 }
 
 func (t *tools) addRecordWriteTools(s *mcp.Server) {
+	t.addApplyTool(s)
 	write := func(destructive, idempotent bool) *mcp.ToolAnnotations {
 		return &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: idempotent, OpenWorldHint: new(false)}
 	}
@@ -154,47 +155,63 @@ func (t *tools) recordsWrite(ctx context.Context, req *mcp.CallToolRequest, tool
 	if dryRun {
 		return t.dryRun(ctx, id, op)
 	}
-	var idemKey string
-	if key != "" {
-		idemKey = credentialKey(id) + "\x00" + tool + "\x00" + key
-		t.idem.mu.Lock()
-		defer t.idem.mu.Unlock()
-		t.idem.prune()
-		if e, ok := t.idem.entries[idemKey]; ok {
-			if e.fingerprint != fingerprint(req) {
-				return apiError("conflict", "idempotency_key was already used with different arguments", nil), nil, nil
-			}
-			out := e.out
-			out.Replayed = true
-			return nil, out, nil
-		}
+	prev, remember, unlock, clash := t.once(req, id, tool, key)
+	defer unlock()
+	if clash != nil {
+		return clash, nil, nil
+	}
+	if out, ok := prev.(writeOut2); ok {
+		out.Replayed = true
+		return nil, out, nil
 	}
 	res, err := t.commit(ctx, id, op)
 	if err != nil {
 		return t.writeError(err), nil, nil
 	}
 	out := writeOut2{Cleared: res.Cleared}
-	switch {
-	case res.PullRequest:
-		out.Change = &changeOut{Kind: "pull_request", ID: pullNumber(res.Commit), URL: res.Commit}
-		out.Message = "opened a pull request; the change is not on the tracked branch until it is merged"
-	case res.Commit != "":
-		out.Change = &changeOut{Kind: "commit", ID: res.Commit}
-		out.Message = "committed"
-	case res.Changed():
-		// No Git: the files were changed in place.
-		out.Change = &changeOut{Kind: "commit", ID: ""}
-		out.Message = "written in place (the data directory is not a Git repository)"
-	default:
-		out.Message = "nothing changed"
-	}
+	out.Change, out.Message = changeOf(res)
 	if op.Kind != edit.Delete {
 		out.Record = &recordItem{ID: res.ID, Hash: res.Hash, Data: res.Data}
 	}
-	if key != "" {
-		t.idem.entries[idemKey] = idemEntry{at: t.idem.now(), fingerprint: fingerprint(req), out: out}
-	}
+	remember(out)
 	return nil, out, nil
+}
+
+// once serialises the writes that carry an idempotency key and remembers their
+// results. prev is the result of an earlier call with this key, clash the error
+// for a key used with other arguments; call unlock when done.
+func (t *tools) once(req *mcp.CallToolRequest, id *auth.Identity, tool, key string) (prev any, remember func(any), unlock func(), clash *mcp.CallToolResult) {
+	if key == "" {
+		return nil, func(any) {}, func() {}, nil
+	}
+	k := credentialKey(id) + "\x00" + tool + "\x00" + key
+	t.idem.mu.Lock()
+	unlock = t.idem.mu.Unlock
+	t.idem.prune()
+	if e, ok := t.idem.entries[k]; ok {
+		if e.fingerprint != fingerprint(req) {
+			return nil, nil, unlock, apiError("conflict", "idempotency_key was already used with different arguments", nil)
+		}
+		prev = e.out
+	}
+	remember = func(out any) {
+		t.idem.entries[k] = idemEntry{at: t.idem.now(), fingerprint: fingerprint(req), out: out}
+	}
+	return prev, remember, unlock, nil
+}
+
+// changeOf says what a write did, for the result of a write tool.
+func changeOf(res *gitstore.WriteResult) (*changeOut, string) {
+	switch {
+	case res.PullRequest:
+		return &changeOut{Kind: "pull_request", ID: pullNumber(res.Commit), URL: res.Commit}, "opened a pull request; the change is not on the tracked branch until it is merged"
+	case res.Commit != "":
+		return &changeOut{Kind: "commit", ID: res.Commit}, "committed"
+	case res.Changed():
+		// No Git: the files were changed in place.
+		return &changeOut{Kind: "commit", ID: ""}, "written in place (the data directory is not a Git repository)"
+	}
+	return nil, "nothing changed"
 }
 
 // pullNumber is the number at the end of a pull request URL, else the URL.
@@ -236,16 +253,23 @@ func (t *tools) dryRun(ctx context.Context, id *auth.Identity, op edit.Op) (*mcp
 	if pr {
 		d.WouldBe = "pull_request"
 	}
-	for _, f := range res.Files {
-		fd := fileDiff{Path: f, Status: "modified", Diff: types.UnifiedDiff(f, string(res.Before[f]), string(res.After[f]))}
-		if len(res.Before[f]) == 0 {
-			fd.Status = "added"
-		}
-		d.Files = append(d.Files, fd)
-	}
+	d.Files = fileDiffs(res)
 	out := writeOut2{Cleared: res.Cleared, DryRun: d, Message: "dry run: nothing was written"}
 	if op.Kind != edit.Delete && res.Hash != "" {
 		out.Record = &recordItem{ID: res.ID, Hash: res.Hash, Data: res.Data}
 	}
 	return nil, out, nil
+}
+
+// fileDiffs are the diffs of the files a dry run would write.
+func fileDiffs(res *edit.Result) []fileDiff {
+	out := []fileDiff{}
+	for _, f := range res.Files {
+		fd := fileDiff{Path: f, Status: "modified", Diff: types.UnifiedDiff(f, string(res.Before[f]), string(res.After[f]))}
+		if len(res.Before[f]) == 0 {
+			fd.Status = "added"
+		}
+		out = append(out, fd)
+	}
+	return out
 }

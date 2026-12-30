@@ -53,31 +53,32 @@ var replacements = map[string]string{
 // must allow. tools/list hides them from a caller whose role does not.
 var writeTools = map[string]roles.Action{
 	"records_create": roles.Write, "records_update": roles.Write, "records_delete": roles.Delete,
+	"records_apply": roles.Write,
 	"create_record": roles.Write, "update_record": roles.Write, "delete_record": roles.Delete,
 }
 
-// writeActions is the token action (create, update, delete) of each write tool.
-var writeActions = map[string]string{
-	"records_create": auth.ActCreate, "records_update": auth.ActUpdate, "records_delete": auth.ActDelete,
-	"create_record": auth.ActCreate, "update_record": auth.ActUpdate, "delete_record": auth.ActDelete,
+// writeActions are the token actions (create, update, delete) of each write
+// tool; a caller that may perform one of them somewhere is offered the tool.
+var writeActions = map[string][]string{
+	"records_create": {auth.ActCreate}, "records_update": {auth.ActUpdate}, "records_delete": {auth.ActDelete},
+	"records_apply": {auth.ActCreate, auth.ActUpdate},
+	"create_record": {auth.ActCreate}, "update_record": {auth.ActUpdate}, "delete_record": {auth.ActDelete},
 }
 
 // families lists the tools of each family in the order ledger_info reports them.
+// A family's version grows only with additive changes to that family.
 var families = []struct {
-	name  string
-	tools []string
+	name    string
+	version int
+	tools   []string
 }{
-	{"ledger", []string{"ledger_info", "ledger_search", "ledger_check", "ledger_export"}},
-	{"collections", []string{"collections_list", "collections_describe"}},
-	{"records", []string{"records_query", "records_get", "records_create", "records_update", "records_delete"}},
-	{"history", []string{"history_list", "history_diff"}},
-	{"expiry", []string{"expiry_list"}},
-	{"sshkeys", []string{toolSSHKeysPropose}},
+	{"ledger", 1, []string{"ledger_info", "ledger_search", "ledger_check", "ledger_export"}},
+	{"collections", 1, []string{"collections_list", "collections_describe"}},
+	{"records", 2, []string{"records_query", "records_get", "records_create", "records_update", "records_delete", "records_apply"}},
+	{"history", 1, []string{"history_list", "history_diff"}},
+	{"expiry", 1, []string{"expiry_list"}},
+	{"sshkeys", 1, []string{toolSSHKeysPropose}},
 }
-
-// familyVersion is the surface version of every family (it grows only with
-// additive changes to that family).
-const familyVersion = 1
 
 func readAnnotations() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: new(false), OpenWorldHint: new(false)}
@@ -335,7 +336,7 @@ func (t *tools) visibleTo(tool string, id *auth.Identity) bool {
 		return id == nil || (id.Grant != "" && id.Can(roles.Manage))
 	}
 	need, w := writeTools[tool]
-	return !w || id == nil || (id.Can(need) && t.mayAny(id, writeActions[tool]))
+	return !w || id == nil || (id.Can(need) && slices.ContainsFunc(writeActions[tool], func(a string) bool { return t.mayAny(id, a) }))
 }
 
 // mayAny says whether the credential's own narrowing (an API token's actions
@@ -369,7 +370,7 @@ func (t *tools) info(req mcp.Request, version string) infoOut {
 	slices.SortFunc(out.Deprecated, func(a, b deprecatedInfo) int { return compareStr(a.Tool, b.Tool) })
 	out.ProtocolVersion = version
 	for _, f := range families {
-		fi := familyInfo{Name: f.name, Version: familyVersion, Tools: []string{}}
+		fi := familyInfo{Name: f.name, Version: f.version, Tools: []string{}}
 		for _, name := range f.tools {
 			if t.names[name] && t.visibleTo(name, id) {
 				fi.Tools = append(fi.Tools, name)
@@ -438,7 +439,7 @@ func (t *tools) filterTools(next mcp.MethodHandler) mcp.MethodHandler {
 type idemEntry struct {
 	at          time.Time
 	fingerprint string
-	out         writeOut2
+	out         any // writeOut2 or applyOut
 }
 
 type idempotency struct {

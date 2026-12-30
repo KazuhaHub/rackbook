@@ -27,7 +27,7 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 |---|---|---|---|
 | `ledger` (server-wide) | `ledger_info`, `ledger_search`, `ledger_check`, `ledger_export` | v0.6.0 | read |
 | `collections` | `collections_list`, `collections_describe` | v0.6.0 | read |
-| `records` | `records_query`, `records_get`, `records_create`, `records_update`, `records_delete` | v0.6.0 | read / write |
+| `records` | `records_query`, `records_get`, `records_create`, `records_update`, `records_delete`, `records_apply` | v0.6.0 | read / write |
 | `docs` | `docs_get`, `docs_put`, `docs_delete` | v0.6.0 (decision 15) | read / docs |
 | `history` | `history_list`, `history_diff` | v0.6.0 | read |
 | `changes` | `changes_list`, `changes_get`, `changes_status`, `changes_comment` | v0.6.0 | read / write |
@@ -67,6 +67,19 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
   - the result is `{items:[{id, hash, data}], next_cursor}`.
 - `records_get(collection, id, include?)`: `include` can be `backrefs`, `doc`
   or `history`. Returns `{id, hash, data, backrefs?, doc?, history?}`.
+- `records_apply(changes, dry_run?, idempotency_key?)`: 1 to 50 creates and
+  updates in one change, for records that belong together. Each change is
+  `{action: "create" | "update", collection, id?, expected_hash?, data,
+  confirm_not_secret?}`; an update needs `id` and `expected_hash`, a create takes
+  neither. Deletes are not taken (`records_delete`). The changes may refer to
+  each other in any order, the resulting ledger is validated once, and either all
+  of them are written, as one commit or one pull request, or none. The result is
+  `{change?, records: [{item, action, collection, id, hash, changed}], message,
+  replayed?}`, where `item` is the position in `changes`; it holds no record
+  data. A record that already has the given data is `changed: false` and is not
+  named in the commit. A record may be renamed, and may take an id whose holder
+  is renamed away by the same call. Refused: two changes of one record, two
+  changes ending with one id, and an update of a record that the call creates.
 - `ledger_search(query, collections?, include_docs?, cursor?, limit?)`:
   substring search over records (and documents), with ranked hits.
 - `ledger_check(collection?, rule?, cursor?, limit?)`: validation problems.
@@ -110,8 +123,8 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 - **Prompts:**
   - `audit_record(collection, id)`: check a record against its references,
     documents and recent history, and report inconsistencies;
-  - `prepare_change(goal)`: find the affected records, run dry runs, propose
-    one PR;
+  - `prepare_change(goal)`: find the affected records, run dry runs (related
+    records together with `records_apply`), summarise before writing;
   - `explain_collection(collection)`: summarise the schema and conventions for
     a new contributor.
 
@@ -158,11 +171,27 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
   and the same arguments within 24 h returns the first result instead of a
   second change. The keys are kept in memory and are lost on restart, which is
   acceptable because `expected_hash` still prevents double writes.
-- Every write returns `{change: {kind: commit|pull_request, id, url?, branch?}, record?}`.
+- Every write returns `{change: {kind: commit|pull_request, id, url?, branch?}, record?}`
+  (`records_apply`: `records` instead of `record`).
+- A refused `records_apply` returns one error: the code all its problems share,
+  otherwise `invalid`, with `details.problems: [{item?, collection?, id?, error,
+  message, details?}]`. A problem on a record outside the call has no `item`.
+  With `dry_run` the problems are in `dry_run.problems`, together with the diffs
+  when only validation failed; diffs are left out when the secret scan refused
+  something. A conflicting item carries `details.current: {id, hash}` only, not
+  the record (null when it no longer exists), in a real write and a dry run
+  alike: read it again with `records_get`. `idempotency_key` works as for the
+  other writes.
+- A `records_apply` commit has one `Record:` trailer per changed record, and a
+  secret confirmation names the record it is for
+  (`Secret-scan: confirmed-not-secret by <who> (<rules>) record <collection>/<id>`).
+  Restore stays per record; to undo a whole batch, `git revert` its commit.
 - Policy is unchanged:
   - writes from MCP and tokens are PRs by default, and deletes always are;
   - direct push only as configured in `auth.mcp.direct_push` (the console's Sign-in & security page has a switch for
     admins, which sets `{roles: [admin], collections: ["*"]}` there; API tokens keep their own `write_mode`);
+  - `records_apply` goes straight to the branch only when every one of its
+    changes may; otherwise all of them go into one pull request;
   - the secret scan applies to every write, including documents.
 
 ## 6. Authorization per family
@@ -178,6 +207,13 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 built-in authorization server: a token of an outside issuer, MCPHub or an API
 token never sees or calls it.
 
+- `records_apply` checks every change like the single write of its action
+  (role, the token's collections and actions, module rules). One refusal refuses
+  the whole call and nothing is written. A refusal for the role, the token or a
+  module's collection comes before the ledger is read; the rules on the records
+  themselves (a module's source and fields) are checked against them. It is offered to a caller that may
+  create or update somewhere. A token may confirm a secret only when the whole
+  call goes straight to the branch.
 - Scopes only narrow the role; a viewer with `rackbook:write` still can't
   write.
 - An issuer that sends no scopes gets the role's full rights, as configured
@@ -198,7 +234,8 @@ token never sees or calls it.
 - **Changing a result shape or an argument's meaning** counts as a rename: the
   tool gets a new name.
 - `ledger_info.families[].version` is a per-family surface version
-  (`records: 1`). It increases only on additive changes to that family.
+  (`records: 2` since `records_apply`, the other families 1). It increases only
+  on additive changes to that family.
 
 ## 8. Limits
 

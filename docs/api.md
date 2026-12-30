@@ -734,12 +734,12 @@ grant's access token stops working at once.
 
 `POST /mcp` (streamable HTTP) — the tools of `rackbook mcp` on stdio (read
 only), plus `history_list` / `history_diff` and, for callers that may write,
-`records_create`, `records_update` and `records_delete`. The surface (families,
+`records_create`, `records_update`, `records_delete` and `records_apply`. The surface (families,
 arguments, result shapes, limits) is specified in `mcp-surface.md`; `ledger_info`
 reports what this server offers. Tools: `ledger_info`, `ledger_search`,
 `ledger_check`, `ledger_export`, `collections_list`, `collections_describe`,
 `records_query`, `records_get`, `records_create`, `records_update`,
-`records_delete`, `history_list`, `history_diff`, `expiry_list`; resources
+`records_delete`, `records_apply`, `history_list`, `history_diff`, `expiry_list`; resources
 `rackbook://info`, `rackbook://collections`, `rackbook://collections/{collection}`,
 `rackbook://records/{collection}/{id}`, `rackbook://export/markdown`,
 `rackbook://llms.txt`; prompts `audit_record`, `prepare_change`,
@@ -761,7 +761,10 @@ body does at top level; a referenced record is `conflict` with
 "pull_request", id, url?}, record?, cleared?, message}`; with `dry_run: true` it
 returns `{dry_run: {valid, changed, would_be: "direct_push" | "pull_request",
 files: [{path, status, diff}], problems: [{error, message, details?}]}, record?}`
-and writes nothing. `idempotency_key` makes a retry within 24 hours return the
+and writes nothing. `records_apply` takes up to 50 creates and updates as one
+change and returns `records: [{item, action, collection, id, hash, changed}]`
+instead of `record`; a refusal lists every item's problem in `details.problems`,
+and a conflict there holds only `current: {id, hash}` (`mcp-surface.md`). `idempotency_key` makes a retry within 24 hours return the
 first result (`replayed: true`).
 
 Deprecated aliases (removed in v0.17.0, same arguments and results as in v0.2):

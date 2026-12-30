@@ -145,6 +145,10 @@ type Result struct {
 	// trailer for changes that are not record edits (data type changes).
 	SubjectText string
 	RecordText  string
+	// Records and Items describe a batch (ApplyBatch): Records holds one
+	// "Record:" trailer value per changed record, Items one entry per op.
+	Records []string
+	Items   []BatchItem
 	// Cleared lists the references removed by a delete with ClearReferences.
 	Cleared []ledger.Reference
 	// Before and After are the old and new contents of the files a dry run would
@@ -334,26 +338,12 @@ func Apply(cfg *config.Config, op Op) (*Result, error) {
 		if op.Kind == Add {
 			id = ledger.ID(c.Collection, len(c.Records), op.Data)
 		}
-		sc := cfg.SecretScanner()
-		ann := secretscan.AnnotationsOf(c.SchemaRaw)
-		bad := sc.ScanRecordWith(c.Name, ledger.SafeID(cfg, c.Name, id), op.Data, ann)
-		if op.Kind == Edit && len(bad) > 0 {
-			// A secret the record already holds is for `rackbook check` to report;
-			// refusing every edit of such a record would also lock out the fix.
-			if cur, err := findRecord(c, Op{Kind: Edit, ID: op.ID}); err == nil {
-				bad = secretscan.Introduced(sc.ScanRecordWith(c.Name, ledger.SafeID(cfg, c.Name, id), cur.Data, ann), bad)
-			}
+		line, err := checkSecrets(cfg, c, op, id)
+		if err != nil {
+			return nil, err
 		}
-		if len(bad) > 0 {
-			block, confirm := secretscan.Split(bad)
-			if len(block) > 0 || !op.ConfirmNotSecret {
-				return nil, &secretscan.Error{Findings: bad}
-			}
-			by := strings.TrimSpace(op.ConfirmedBy)
-			if by == "" {
-				by = "unknown"
-			}
-			confirmed = []string{"Secret-scan: confirmed-not-secret by " + by + " (" + strings.Join(secretscan.RuleIDs(confirm), ", ") + ")"}
+		if line != "" {
+			confirmed = []string{line}
 		}
 	}
 
@@ -434,23 +424,10 @@ func Apply(cfg *config.Config, op Op) (*Result, error) {
 	for f, b := range files {
 		overlay[f] = b
 	}
-	after := ledger.Load(cfg, overlay)
-	if bad := validate.Introduced(validate.Run(base), validate.Run(after)); len(bad) > 0 {
-		return nil, &InvalidError{Issues: bad}
+	after, err := finish(cfg, base, overlay, op.DryRun, res)
+	if err != nil {
+		return nil, err
 	}
-	if op.DryRun {
-		res.Before, res.After = map[string][]byte{}, map[string][]byte{}
-	}
-	for f, b := range overlay {
-		if op.DryRun {
-			old, _ := base.ReadFile(f)
-			res.Before[f], res.After[f] = old, b
-		} else if err := writeFile(filepath.Join(cfg.Dir, filepath.FromSlash(f)), b); err != nil {
-			return nil, err
-		}
-		res.Files = append(res.Files, f)
-	}
-	sort.Strings(res.Files)
 	if op.Kind != Delete {
 		if ac := after.Collection(op.Collection); ac != nil {
 			if r := ac.Get(newID); r != nil {
@@ -462,6 +439,107 @@ func Apply(cfg *config.Config, op Op) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// checkSecrets scans the new data of an add or edit; id names the record in the
+// findings. When a confirmation silences the findings, line is the commit
+// trailer that records it.
+func checkSecrets(cfg *config.Config, c *ledger.Collection, op Op, id string) (line string, err error) {
+	sc := cfg.SecretScanner()
+	ann := secretscan.AnnotationsOf(c.SchemaRaw)
+	bad := sc.ScanRecordWith(c.Name, ledger.SafeID(cfg, c.Name, id), op.Data, ann)
+	if op.Kind == Edit && len(bad) > 0 {
+		// A secret the record already holds is for `rackbook check` to report;
+		// refusing every edit of such a record would also lock out the fix.
+		if cur, err := findRecord(c, Op{Kind: Edit, ID: op.ID}); err == nil {
+			bad = secretscan.Introduced(sc.ScanRecordWith(c.Name, ledger.SafeID(cfg, c.Name, id), cur.Data, ann), bad)
+		}
+	}
+	if len(bad) == 0 {
+		return "", nil
+	}
+	block, confirm := secretscan.Split(bad)
+	if len(block) > 0 || !op.ConfirmNotSecret {
+		return "", &secretscan.Error{Findings: bad}
+	}
+	by := strings.TrimSpace(op.ConfirmedBy)
+	if by == "" {
+		by = "unknown"
+	}
+	return "Secret-scan: confirmed-not-secret by " + by + " (" + strings.Join(secretscan.RuleIDs(confirm), ", ") + ")", nil
+}
+
+// finish validates the ledger with the new file contents (overlay) and, when no
+// new error would appear, writes them; either every file is written or none.
+// With dryRun nothing is written, and res.Before and res.After are filled even
+// when the validation fails. It returns the ledger as it is with the overlay.
+func finish(cfg *config.Config, base *ledger.Ledger, overlay map[string][]byte, dryRun bool, res *Result) (*ledger.Ledger, error) {
+	after := ledger.Load(cfg, overlay)
+	names := make([]string, 0, len(overlay))
+	for f := range overlay {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	if dryRun {
+		res.Before, res.After = map[string][]byte{}, map[string][]byte{}
+		for _, f := range names {
+			old, _ := base.ReadFile(f)
+			res.Before[f], res.After[f] = old, overlay[f]
+		}
+		res.Files = names
+	}
+	if bad := validate.Introduced(validate.Run(base), validate.Run(after)); len(bad) > 0 {
+		return after, &InvalidError{Issues: bad}
+	}
+	if !dryRun {
+		if err := writeAll(cfg.Dir, names, overlay); err != nil {
+			return nil, err
+		}
+		res.Files = names
+	}
+	return after, nil
+}
+
+// writeAll writes the files one by one. When one fails, those already written
+// get their old content back (a new file is removed), so a failed change leaves
+// the work tree as it was.
+func writeAll(dir string, names []string, data map[string][]byte) (err error) {
+	type previous struct {
+		path string
+		data []byte // nil: the file did not exist
+	}
+	var done []previous
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, p := range done {
+			var rerr error
+			if p.data == nil {
+				rerr = os.Remove(p.path)
+			} else {
+				rerr = writeFile(p.path, p.data)
+			}
+			if rerr != nil {
+				err = errors.Join(err, fmt.Errorf("undo %s: %w", p.path, rerr))
+			}
+		}
+	}()
+	for _, f := range names {
+		p := previous{path: filepath.Join(dir, filepath.FromSlash(f))}
+		old, rerr := os.ReadFile(p.path)
+		switch {
+		case rerr == nil:
+			p.data = append([]byte{}, old...)
+		case !errors.Is(rerr, os.ErrNotExist):
+			return rerr
+		}
+		if err := writeFile(p.path, data[f]); err != nil {
+			return err
+		}
+		done = append(done, p)
+	}
+	return nil
 }
 
 // clearReferences removes the references refs from the records that hold them

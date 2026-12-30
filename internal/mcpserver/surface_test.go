@@ -120,7 +120,7 @@ func TestLedgerInfo(t *testing.T) {
 		m := f.(map[string]any)
 		fams[m["name"].(string)] = m["version"].(float64)
 	}
-	if len(fams) != 4 || fams["ledger"] != 1 || fams["collections"] != 1 || fams["records"] != 1 || fams["expiry"] != 1 {
+	if len(fams) != 4 || fams["ledger"] != 1 || fams["collections"] != 1 || fams["records"] != 2 || fams["expiry"] != 1 {
 		t.Fatalf("families of a read-only server: %v", fams)
 	}
 	limits := out["limits"].(map[string]any)

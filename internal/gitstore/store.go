@@ -60,7 +60,7 @@ type Options struct {
 	// OnCommit, when set, is called after this server's own commit reached the
 	// tracked branch (a pushed commit; not a pull request branch). hash is the
 	// full commit hash, who the caller (nil = anonymous) and record the Record
-	// trailer value ("" for none). It runs under the write lock: keep it short.
+	// trailer value ("" for none; the values of a batch joined with commas). It runs under the write lock: keep it short.
 	OnCommit func(hash string, who *auth.Identity, record string)
 
 	// AfterPull, when set, runs after each periodic pull of Run that succeeded
@@ -123,6 +123,7 @@ type Store struct {
 
 	ghOwner, ghRepo, ghAPI string
 	lastStamp              time.Time
+	attemptTimeout         time.Duration                                  // see writeTimeout; tests shorten it
 	beforePush             func()                                         // test seam: runs between commit and push
 	pushFn                 func(ctx context.Context, branch string) error // test seam: replaces the push
 
@@ -159,7 +160,7 @@ func Open(ctx context.Context, o Options) (*Store, error) {
 			return nil, err
 		}
 	}
-	s := &Store{opts: o, log: o.Logger, http: o.HTTPClient, token: o.GitHubToken, app: o.GitHubApp, via: o.Via}
+	s := &Store{opts: o, log: o.Logger, http: o.HTTPClient, token: o.GitHubToken, app: o.GitHubApp, via: o.Via, attemptTimeout: writeTimeout}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
 	}
@@ -479,6 +480,25 @@ func ApplyOpAs(who *auth.Identity, op edit.Op) ApplyFunc {
 	}
 }
 
+// ApplyOpsAs is ApplyOpAs for a batch (edit.ApplyBatch): the module allow list
+// is applied to every op, and nothing is read when it refuses one of them.
+func ApplyOpsAs(who *auth.Identity, ops []edit.Op, dryRun bool) ApplyFunc {
+	return func(cfg *config.Config) (*edit.Result, error) {
+		guarded := make([]edit.Op, len(ops))
+		var refused []edit.ItemError
+		for i, op := range ops {
+			var err error
+			if guarded[i], err = ModuleGuard(who, cfg, op); err != nil {
+				refused = append(refused, edit.ItemError{Index: i, Collection: op.Collection, ID: ledger.SafeID(cfg, op.Collection, op.ID), Err: err})
+			}
+		}
+		if len(refused) > 0 {
+			return nil, &edit.BatchError{Items: refused}
+		}
+		return edit.ApplyBatch(cfg, guarded, dryRun)
+	}
+}
+
 // WriteFunc is the one write path for any change to the data repository:
 // record edits (ApplyOp), data type changes (types.Apply) and the MCP write
 // tools all go through it. Without Git the files are changed in place. With Git
@@ -525,7 +545,7 @@ func (s *Store) WriteFunc(ctx context.Context, apply ApplyFunc, who *auth.Identi
 			return nil, err
 		}
 		res = r
-		return &change{Files: r.Files, Subject: r.Subject(), Record: r.Record(), Trailers: r.Trailers}, nil
+		return &change{Files: r.Files, Subject: r.Subject(), Record: r.Record(), Records: r.Records, Trailers: r.Trailers}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -583,6 +603,9 @@ type change struct {
 	Files   []string // config-relative files written; empty = nothing changed
 	Subject string
 	Record  string // Record trailer value, "" for none
+	// Records, when set, are the records of a batch: each gets its own Record
+	// trailer, and Record (the values joined) is only what OnCommit is given.
+	Records []string
 	// Trailers are extra trailers after Record (Secret-scan confirmations).
 	Trailers []string
 	// infra marks an infra edit (WriteInfra): it may write under the infra
@@ -595,6 +618,10 @@ type change struct {
 // sync the clone to origin, apply, commit, then push (replaying apply on a
 // moved remote) or open a pull request. Callers hold mu and have checked s.git.
 // It returns the short commit hash, or the pull request URL with pr set.
+//
+// ctx can cancel a write until apply has written files. From then on the attempt
+// runs to its end (bounded by writeTimeout), so that what the caller and
+// Options.OnCommit are told is what happened.
 func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOptions, apply func() (*change, error)) (commit string, pr bool, err error) {
 	pr = !opts.Direct && (opts.ForcePR || s.cur.Load().Config.Write.Mode == "pr")
 	if pr && !s.canPR() {
@@ -609,6 +636,9 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 	author := s.authorFor(ctx, who)
 	var lastErr error
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", false, fmt.Errorf("the request was cancelled, nothing was committed: %w", err)
+		}
 		if err := s.syncLocked(ctx); err != nil {
 			return "", false, err
 		}
@@ -619,8 +649,19 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 		if len(ch.Files) == 0 {
 			return "", false, nil
 		}
+		// The files are written: from here on this attempt no longer follows the request.
+		ctx, cancel := detached(ctx, s.attemptTimeout)
+		defer cancel()
 		parent, _ := s.repo.Head(ctx)
-		msg := CommitMessage(ch.Subject, who, s.via, ch.Record, ch.Trailers...)
+		record, trailers := ch.Record, ch.Trailers
+		if len(ch.Records) > 0 {
+			record, trailers = "", nil
+			for _, r := range ch.Records {
+				trailers = append(trailers, "Record: "+r)
+			}
+			trailers = append(trailers, ch.Trailers...)
+		}
+		msg := CommitMessage(ch.Subject, who, s.via, record, trailers...)
 		commit := s.repo.Commit
 		if ch.infra {
 			commit = s.repo.commit
@@ -655,7 +696,10 @@ func (s *Store) commitLoop(ctx context.Context, who *auth.Identity, opts WriteOp
 		}
 		if err := push(ctx, s.branch); err != nil {
 			lastErr = err
-			// The push may have gone through although the client saw an error.
+			// The push may have gone through although the client saw an error,
+			// or ran out of time: look with a time limit of its own.
+			ctx, cancel := detached(ctx, cleanupTimeout)
+			defer cancel()
 			_, ferr := s.repo.git(ctx, "fetch", "--quiet", "origin")
 			if ferr == nil {
 				if _, aerr := s.repo.git(ctx, "merge-base", "--is-ancestor", "HEAD", "origin/"+s.branch); aerr == nil {
@@ -699,11 +743,14 @@ func (s *Store) committed(hash string, who *auth.Identity, ch *change) {
 
 // discard drops our unpushed commit and restores only the files the edit
 // touched; changes the store did not make are never reset. A file the edit
-// created (it is not in the parent commit) is removed again.
+// created (it is not in the parent commit) is removed again. It also runs when
+// the request was cancelled: a clone left dirty would pause every write.
 func (s *Store) discard(ctx context.Context, parent string, files []string) {
 	if parent == "" {
 		return
 	}
+	ctx, cancel := detached(ctx, cleanupTimeout)
+	defer cancel()
 	if _, err := s.repo.git(ctx, "reset", "--quiet", parent); err != nil {
 		s.log.Error("could not reset the index", "err", err)
 		return
@@ -722,6 +769,20 @@ func (s *Store) discard(ctx context.Context, parent string, files []string) {
 			s.log.Error("could not restore the edited file", "file", f, "err", err)
 		}
 	}
+}
+
+const (
+	// writeTimeout bounds one write attempt from the commit on. It is as long as
+	// the server's HTTP write timeout, which leaves a slow push time to succeed.
+	writeTimeout = 2 * time.Minute
+	// cleanupTimeout bounds what must still run after that: looking whether a
+	// push landed, and discard.
+	cleanupTimeout = 30 * time.Second
+)
+
+// detached is a context that the cancellation of ctx does not reach.
+func detached(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
