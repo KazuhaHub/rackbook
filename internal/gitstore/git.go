@@ -201,7 +201,7 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 			}
 		}
 		waited = true
-		werr := cmd.Wait()
+		werr := gitDone(cmd.Wait())
 		if stopped {
 			return "", errb.String(), ErrOutputLimit
 		}
@@ -210,7 +210,7 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 	if c.MaxStdout > 0 {
 		lw := &limitWriter{max: c.MaxStdout, stop: cancel}
 		cmd.Stdout = lw
-		err := cmd.Run()
+		err := gitDone(cmd.Run())
 		if lw.hit {
 			// the process was killed once the limit was passed: that is no failure
 			return lw.buf.String(), errb.String(), ErrOutputLimit
@@ -218,8 +218,16 @@ func (execRunner) Run(ctx context.Context, c Cmd) (string, string, error) {
 		return lw.buf.String(), errb.String(), err
 	}
 	cmd.Stdout = &out
-	err := cmd.Run()
+	err := gitDone(cmd.Run())
 	return out.String(), errb.String(), err
+}
+
+// gitDone drops ErrWaitDelay: git itself succeeded, only a child it left behind still held the output.
+func gitDone(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }
 
 // ErrOutputLimit is returned by a Runner with Cmd.MaxStdout set when the
