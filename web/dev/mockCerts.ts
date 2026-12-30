@@ -338,7 +338,7 @@ export function createCertsMock(count: number, show: ReadonlySet<string>, rows: 
       const failed = show.has('stale')
       const last = show.has('never') && !detail ? null : { started: at, finished: at, status: failed ? 'failed' : 'ok', counts, ...(failed ? { error: 'the module could not reach Rackbook' } : {}) }
       return {
-        name: CERT_MODULE, type: 'certs', token: 'certs-sync', tokenStatus: 'active', readOnly: false, collection: 'credentials', fields: CERT_MODULE_FIELDS, directPush: true,
+        name: CERT_MODULE, type: 'certs', token: 'certs-sync', tokenStatus: 'host', readOnly: false, collection: 'credentials', fields: CERT_MODULE_FIELDS, directPush: true,
         settings, version: versionOf(settings), paused: !!settings.paused, status: last ? last.status : 'never', lastRun: last, lastOk: last ? at : null, runs: last ? [last] : [],
         runRequest: requested ? { id: requested.id, requested: new Date(requested.at).toISOString(), by: 'editor@example.com' } : null,
         schedule: { times: settings.sync_at ?? ['03:00'], timezone: settings.timezone ?? 'UTC', default: !settings.sync_at },

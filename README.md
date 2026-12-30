@@ -660,6 +660,9 @@ only its SHA-256 (committed as `rackbook(auth): create token <name>` /
   create and update on named collections; it only counts while the creator is
   still an admin. Trailers: `Edited-by: <creator>`, `Edited-via: rackbook
   (token:<name>)` (`mcp (token:<name>)` over `/mcp`).
+- A `certs` module on the server's own host needs no token: the deployment
+  makes a credential there and passes it with `serve --module-secret-file
+  NAME=PATH` ([docs/modules.md](docs/modules.md), section 8.1).
 - API tokens reach only `/mcp`, record and collection reads and writes
   (`/api/c/…`, `/api/meta`, `/api/check`, `/api/history`, `/api/expiring`), exports and
   `/llms*`. Account, passkey, user, token and type endpoints refuse them.

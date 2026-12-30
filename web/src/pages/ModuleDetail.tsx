@@ -211,13 +211,19 @@ function ModuleDetailPage({ name }: { name: string }) {
             {m.schedule.default && <Badge variant="outline" className="ml-2">{t.modules.scheduleDefault}</Badge>}
           </Item>
           <Item label={t.modules.columns.token}>
-            <Link to="/admin/tokens" className="inline-flex items-center gap-1 font-mono text-xs hover:underline">
-              <KeyRound className="size-3 text-muted-foreground" /> {m.token}
-            </Link>
-            {m.tokenStatus !== 'active' && (
-              <Badge variant="destructive" className="ml-2">
-                {t.modules.tokenState[m.tokenStatus]}
-              </Badge>
+            {m.tokenStatus === 'host' ? (
+              t.modules.hostCredential
+            ) : (
+              <>
+                <Link to="/admin/tokens" className="inline-flex items-center gap-1 font-mono text-xs hover:underline">
+                  <KeyRound className="size-3 text-muted-foreground" /> {m.token}
+                </Link>
+                {m.tokenStatus !== 'active' && (
+                  <Badge variant="destructive" className="ml-2">
+                    {t.modules.tokenState[m.tokenStatus]}
+                  </Badge>
+                )}
+              </>
             )}
           </Item>
           <Item label={t.modules.columns.target}>{m.readOnly ? t.modules.noCollection : t.modules.writesTo(colTitle ?? '')}</Item>

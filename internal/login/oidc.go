@@ -422,6 +422,10 @@ func (s *Service) identityFromClaimsWith(a *authoidc.Assertion, oc config.OIDC) 
 		// local:<username> is the identity of a local account; a claim must not be able to look like one
 		return nil, "", overage{}, errors.New("claim " + idClaim + " must not start with " + roles.LocalPrefix)
 	}
+	if strings.HasPrefix(roles.FoldASCII(ident), auth.ModulePrefix) {
+		// module:<name> is the identity of a module's host credential
+		return nil, "", overage{}, errors.New("claim " + idClaim + " must not start with " + auth.ModulePrefix)
+	}
 	if strings.EqualFold(ident, auth.AnchorIdentity) {
 		// the identity of the audit anchor's commit belongs to Rackbook itself
 		return nil, "", overage{}, errors.New("claim " + idClaim + " must not be " + auth.AnchorIdentity)

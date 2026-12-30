@@ -46,7 +46,9 @@ type Resource struct {
 	// metadata over HTTP, so it is not a trusted_issuers entry.
 	Builtin *oauthserver.Server
 	Tokens  *tokens.Registry // nil = no API tokens
-	Limiter *tokens.Limiter
+	// HostSecrets are the module credentials of this host (serve --module-secret-file).
+	HostSecrets tokens.HostSecrets
+	Limiter     *tokens.Limiter
 	// TrustedProxies are the --trusted-proxy prefixes: CF-Connecting-IP is
 	// believed only from them.
 	TrustedProxies []netip.Prefix
@@ -185,7 +187,7 @@ func (r *Resource) accessToken(req *http.Request, raw string) (*auth.Identity, e
 	if user == "" {
 		return nil, r.invalidToken(req, "empty user")
 	}
-	if user == auth.AnchorIdentity {
+	if user == auth.AnchorIdentity || strings.HasPrefix(user, auth.ModulePrefix) {
 		return nil, r.invalidToken(req, "reserved user")
 	}
 	id := &auth.Identity{ID: user, Name: c.Username, Method: auth.MethodOAuth, Client: c.ClientID, Issuer: c.Alias,
@@ -248,6 +250,9 @@ func (r *Resource) token(req *http.Request, secret string) (*auth.Identity, erro
 	if blocked, wait := r.Limiter.Blocked(ip); blocked {
 		return nil, &auth.RequestError{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: "too many failed token attempts, try again later", RetryAfter: wait}
 	}
+	if name, ok := r.HostSecrets.Match(secret); ok {
+		return r.hostModule(req, name)
+	}
 	t, err := r.Tokens.Lookup(secret)
 	if err != nil {
 		r.Limiter.Fail(ip)
@@ -276,6 +281,36 @@ func (r *Resource) token(req *http.Request, secret string) (*auth.Identity, erro
 	}
 	id.DirectPush = t.WriteMode == tokens.ModePush && id.Role == roles.Admin && len(cols) > 0
 	return id, nil
+}
+
+// hostModule is the identity of a request made with the host credential of the
+// module name. It is a token identity, so everything that is for people only
+// refuses it, but it has no creator: it is at most editor, may only update
+// records of the module's collection (the module guard narrows that further)
+// and reaches only that collection and the module's own calls. auth.roles is
+// not consulted.
+func (r *Resource) hostModule(req *http.Request, name string) (*auth.Identity, error) {
+	m := r.Config().Modules[name]
+	if !r.HostSecrets.Serves(name, m) {
+		// not a guess, so it does not count against the limiter
+		r.log().Info("module credential refused", "reason", "no certs module of this name in rackbook.yml", "module", name)
+		return nil, &auth.RequestError{Status: http.StatusUnauthorized, Code: "invalid_token", Msg: "the token is not valid", Challenge: `Bearer error="invalid_token"`}
+	}
+	col, p := "/api/c/"+m.Collection, req.URL.Path
+	if p != col && !strings.HasPrefix(p, col+"/") && !strings.HasPrefix(p, "/api/modules/"+name+"/") {
+		return nil, &auth.RequestError{Status: http.StatusForbidden, Code: "forbidden", Msg: "the credential of a module may not use this endpoint"}
+	}
+	role := roles.Editor
+	if r.Auth.Degraded() {
+		role = roles.Viewer
+	}
+	collection := m.Collection
+	return &auth.Identity{
+		ID: auth.ModulePrefix + name, Method: auth.MethodToken, Token: m.Token, Module: name,
+		ScopeLimited: true, Scopes: []string{tokens.ScopeRead, tokens.ScopeWrite}, Role: role,
+		Allow:      func(action, c string) bool { return action == auth.ActUpdate && c == collection },
+		DirectPush: m.DirectPush,
+	}, nil
 }
 
 func contains(list []string, s string) bool {

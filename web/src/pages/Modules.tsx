@@ -101,7 +101,7 @@ export default function Modules() {
                         {m.toHandOver}
                       </Link>
                     )}
-                    {m.tokenStatus !== 'active' && (
+                    {m.tokenStatus !== 'active' && m.tokenStatus !== 'host' && (
                       <span className="shrink-0" title={t.modules.tokenState[m.tokenStatus]}>
                         <KeyRound aria-hidden className="size-4 text-amber-600 dark:text-amber-400" />
                         <span className="sr-only">{t.modules.tokenState[m.tokenStatus]}</span>

@@ -115,6 +115,7 @@ RACKBOOK_GITHUB_TOKEN.`,
 	f.Bool("infra-console", false, "turn on the remote console of the infra machines (a fixed list of actions run on a machine through the hub: service status and restart, journal, package upgrades, reboot); needs --infra-console-socket, --infra-console-key-file and --state-dir (every action is audited first), and is off under --read-only; an action also needs the fresh sign-in of an infra write (12 hours, any sign-in method)")
 	f.String("infra-console-socket", "", "the unix socket of the infra hub's console (the hub's console.socket); needs --infra-console")
 	f.String("infra-console-key-file", "", "the console key: a PEM file with one Ed25519 private key readable by its owner only (make it with `rackbook console-key init`); needs --infra-console")
+	f.StringArray("module-secret-file", nil, "NAME=PATH: PATH holds the credential of the certs module NAME (under modules: in rackbook.yml) that runs on this host, rbk_ and 43 letters or digits made by the deployment; read once at start; repeatable")
 	f.StringSlice("trusted-proxy", nil, "CIDRs (or addresses) of reverse proxies whose CF-Connecting-IP header is believed when rate-limiting failed API-token attempts")
 	return cmd
 }
@@ -145,6 +146,17 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger) // the few package-level warnings (fsutil) go to the same log
+	secretFiles, _ := f.GetStringArray("module-secret-file")
+	hostSecrets, err := tokens.LoadHostSecrets(secretFiles)
+	if err != nil {
+		return err
+	}
+	// only a warning: rackbook.yml comes from the ledger, which must not be able to stop the server
+	for name := range hostSecrets {
+		if !hostSecrets.Serves(name, cfg.Modules[name]) {
+			logger.Warn("--module-secret-file: rackbook.yml has no certs module of this name, so the credential is refused", "module", name)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for _, w := range cfg.Warnings {
@@ -399,7 +411,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	if infra != nil && stateDir != "" {
 		infra.RevealStatePath = filepath.Join(stateDir, "infra-reveals.json")
 	}
-	resource := &mcpauth.Resource{Config: store.Config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: registry, Limiter: &tokens.Limiter{}, TrustedProxies: proxies, Log: logger}
+	resource := &mcpauth.Resource{Config: store.Config, Auth: authn, Verifier: &oauth.Verifier{}, Tokens: registry, HostSecrets: hostSecrets, Limiter: &tokens.Limiter{}, TrustedProxies: proxies, Log: logger}
 	var oauthSrv api.OAuthServer
 	var grantsSrv *oauthserver.Server
 	sshProposalsOn := offersSSHProposals(infra, readOnly, builtin)
@@ -466,7 +478,7 @@ func runServe(cmd *cobra.Command, _ []string) error {
 		Local:          roster, Store: store, Auth: authn, ReadOnly: readOnly, BaseURL: baseURL, Web: dist, Logger: logger, RestrictHost: mode == auth.ModeNone, Login: loginMount,
 		MCP:    mcpauth.Handler(mcpserver.Handler(mcpSrv, mode != auth.ModeNone || baseURL != "" || cfg.Auth.MCP.Enabled())),
 		Public: map[string]http.Handler{mcpauth.MetadataPath: meta, mcpauth.MetadataPathMCP: meta},
-		Tokens: registry, Modules: modState, Prefs: prefStore, OAuth: oauthSrv, Infra: infra, Audit: auditLog,
+		Tokens: registry, HostSecrets: hostSecrets, Modules: modState, Prefs: prefStore, OAuth: oauthSrv, Infra: infra, Audit: auditLog,
 	})
 
 	addr, _ := f.GetString("listen")

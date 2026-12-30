@@ -69,13 +69,9 @@ func (s *server) moduleHuman(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// callerModule is the module whose token made the request ("" = not a module token).
+// callerModule is the module whose token or host credential made the request ("" = neither).
 func (s *server) callerModule(r *http.Request) (string, *config.Module) {
-	id := s.who(r)
-	if id == nil || id.Method != auth.MethodToken {
-		return "", nil
-	}
-	return s.o.Store.Config().ModuleForToken(id.Token)
+	return gitstore.ModuleFor(s.who(r), s.o.Store.Config())
 }
 
 func (s *server) isAdmin(r *http.Request) bool {
@@ -128,7 +124,7 @@ type moduleView struct {
 	Name       string   `json:"name"`
 	Type       string   `json:"type"` // "" = no settings in the console
 	Token      string   `json:"token"`
-	TokenState string   `json:"tokenStatus"` // active, revoked, expired, missing
+	TokenState string   `json:"tokenStatus"` // active, revoked, expired, missing, host (a credential of this host)
 	ReadOnly   bool     `json:"readOnly"`
 	Collection string   `json:"collection,omitempty"`
 	Fields     []string `json:"fields"`
@@ -201,6 +197,9 @@ func (s *server) moduleView(name string, m *config.Module, tokenStatus map[strin
 	}
 	if st, ok := tokenStatus[m.Token]; ok {
 		v.TokenState = st
+	}
+	if s.o.HostSecrets.Serves(name, m) {
+		v.TokenState = "host"
 	}
 	if set := m.ParsedSettings(); set != nil {
 		v.Paused = set.IsPaused()
