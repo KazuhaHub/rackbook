@@ -120,7 +120,8 @@ between requests, so a client that asks again has to be approved again. A reques
 for a scope the server does not have (anything but the configured read and write
 scopes) is answered `invalid_scope`; a request with no scope gets all of them.
 Writes through MCP still become pull requests unless `auth.mcp.direct_push` says
-otherwise.
+otherwise. For what admins create and update, the switch **Commit admins' MCP changes directly** on the console's
+Sign-in & security page sets that (deletes stay pull requests, and API tokens keep their own write mode).
 
 **Refresh rotation and reuse.** An access token lasts 10 minutes. The client
 renews it with a *refresh token*, a random value that Rackbook stores only as a

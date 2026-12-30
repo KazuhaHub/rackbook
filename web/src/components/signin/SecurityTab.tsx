@@ -5,7 +5,7 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { t } from '@/i18n'
-import { bound, type SecretIntent, type SignInSettings, type SignInView } from '@/lib/signinApi'
+import { bound, type DirectPush, type SecretIntent, type SignInSettings, type SignInView } from '@/lib/signinApi'
 import { FOLDS, mustOpen, setAt, type Problems } from '@/lib/signinDraft'
 import { DurationField, Field, NumberField, SecretField, Section, ToggleRow, problemText } from './fields'
 
@@ -26,7 +26,14 @@ const MODES = ['dual', 'sso_first', 'sso_redirect', 'local_only'] as const
 const PROVIDERS = ['image', 'turnstile', 'recaptcha', 'hcaptcha'] as const
 const SCOPES = ['ip', 'ip_account', 'account'] as const
 
-/** The Security tab: login mode, local accounts, CAPTCHA, throttle, lock, limits (design-local-accounts.md, 9.1). */
+/** A direct-commit rule as rackbook.yml writes it. */
+const ruleText = (r: DirectPush) =>
+  `{${(['users', 'roles', 'collections'] as const)
+    .filter((k) => r[k].length > 0)
+    .map((k) => `${k}: [${r[k].join(', ')}]`)
+    .join(', ')}}`
+
+/** The Security tab: login mode, local accounts, CAPTCHA, throttle, lock, limits and the MCP switch (design-local-accounts.md, 9.1). */
 export function SecurityTab({ view, draft, problems, secrets, locked, onChange, onSecrets, changed, refused }: Props) {
   const L = t.signin
   const set = (key: string, v: unknown) => onChange(setAt(draft, key, v))
@@ -168,6 +175,36 @@ export function SecurityTab({ view, draft, problems, secrets, locked, onChange, 
           <NumberField id="si-totp" label={L.limits.totpPerDay} value={draft.twofa_limits.totp_per_day} bounds={bounds} keyName="twofa_limits.totp_per_day" problems={problems} disabled={locked} onChange={(v) => set('twofa_limits.totp_per_day', v)} />
           <NumberField id="si-pk" label={L.limits.passkeyPerHour} value={draft.twofa_limits.passkey_path_per_hour} bounds={bounds} keyName="twofa_limits.passkey_path_per_hour" problems={problems} disabled={locked} onChange={(v) => set('twofa_limits.passkey_path_per_hour', v)} />
         </div>
+      </Section>
+
+      <Section title={L.mcp.title}>
+        <ToggleRow id="si-mcp-direct" label={L.mcp.adminsDirect} help={L.mcp.adminsDirectHelp} checked={draft.mcp.admins_direct} disabled={locked || !view.mcp.enabled} onChange={(v) => set('mcp.admins_direct', v)} />
+        {!view.mcp.enabled && (
+          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+            <Info className="mt-px size-3.5 shrink-0" /> {L.mcp.disabled}
+          </p>
+        )}
+        {view.writeMode === 'pr' && (
+          <Alert>
+            <TriangleAlert />
+            <AlertDescription>{L.mcp.prMode}</AlertDescription>
+          </Alert>
+        )}
+        {view.mcp.otherDirectPush.length > 0 && (
+          <Alert>
+            <TriangleAlert />
+            <AlertDescription>
+              {L.mcp.otherRules}
+              <ul className="mt-1 space-y-0.5">
+                {view.mcp.otherDirectPush.map((r, i) => (
+                  <li key={i} className="font-mono text-xs break-all">
+                    {ruleText(r)}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
       </Section>
     </div>
   )

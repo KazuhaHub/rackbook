@@ -161,7 +161,8 @@ arguments and their result shapes are part of Rackbook's SemVer promise (README,
 - Every write returns `{change: {kind: commit|pull_request, id, url?, branch?}, record?}`.
 - Policy is unchanged:
   - writes from MCP and tokens are PRs by default, and deletes always are;
-  - direct push only as configured in `auth.mcp.direct_push`;
+  - direct push only as configured in `auth.mcp.direct_push` (the console's Sign-in & security page has a switch for
+    admins, which sets `{roles: [admin], collections: ["*"]}` there; API tokens keep their own `write_mode`);
   - the secret scan applies to every write, including documents.
 
 ## 6. Authorization per family

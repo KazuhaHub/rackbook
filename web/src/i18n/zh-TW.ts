@@ -2540,6 +2540,14 @@ const messages = {
       trustedAudience: '對象（Audience）',
       trustedIntrospection: '權杖內省',
     },
+    mcp: {
+      title: 'AI 用戶端（MCP）',
+      adminsDirect: '管理員透過 MCP 的修改直接提交',
+      adminsDirectHelp: '新增和修改的記錄直接寫入分支，不經過合併請求。管理員登入並授權過寫入的每個 AI 用戶端都適用；API 權杖仍依各自的寫入方式。刪除一律要開合併請求。',
+      otherRules: 'rackbook.yml 裡還有手寫的直接提交規則。這個開關不會更動它們，關閉後它們仍然有效。',
+      prMode: '這個台帳的所有寫入都走合併請求，所以這個開關不起作用。',
+      disabled: 'rackbook.yml 中沒有為 MCP 設定 OAuth 簽發者（auth.mcp），因此無法變更這個開關。',
+    },
     secret: {
       configured: '已設定',
       notSet: '未設定',
@@ -2658,6 +2666,7 @@ const messages = {
       secret_from_environment: '這個私密金鑰由部署的環境變數設定，無法在這裡變更。',
       secrets_unavailable: '沒有狀態金鑰與 --state-dir 就無法儲存私密金鑰：請在部署的環境變數中設定。',
       sso_test_required: '沒有本機管理員可作為後路，因此這些單一登入設定必須先經過測試：請依目前的設定使用「測試登入」，並以管理員身分登入。',
+      mcp_disabled: 'rackbook.yml 中沒有為 MCP 設定 OAuth 簽發者（auth.mcp），因此無法變更直接提交開關。',
       pr_mode_repoint: '不能透過合併請求更換身分提供者：其用戶端密碼綁定在目前生效的提供者上。請手動修改 rackbook.yml 中的 auth.oidc，然後在這裡重新輸入私密金鑰。',
       secret_detected: '某個值看起來像私密金鑰，不能寫入 rackbook.yml。',
       unknown_secret: '未知的私密金鑰。',

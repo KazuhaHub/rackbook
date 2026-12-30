@@ -928,7 +928,9 @@ and RP (`rp/web/src/pages/manage/SecurityPage.tsx`, `SSOPage.tsx`):
 - **Security**: login mode and `sso_only` (with the local-admin guard and its message); local accounts (available or
   not, and why; passwordless; password minimum length; invite, reset and re-authentication windows); CAPTCHA
   (enabled, provider, site key, secret, contexts, trigger and threshold, the image warning, the outage banner);
-  throttle; lock (enabled, duration, scope with its help text); the NIST cap and the 2FA limits.
+  throttle; lock (enabled, duration, scope with its help text); the NIST cap and the 2FA limits; and **AI clients
+  (MCP)**, the switch that commits admins' MCP changes directly
+  (not those of API tokens, which keep their own write mode).
 - **SSO**: the OIDC provider (9.3), its test sign-in, and trusted outside issuers (2.3). SAML is out of scope;
   Rackbook has no SAML support, and this page does not pretend otherwise.
 
@@ -965,7 +967,10 @@ auth:
   nist_cap: 100                # 10..100
   twofa_limits: {totp_per_day: 10, passkey_path_per_hour: 10}   # 3..20 each
   oidc: {issuer: …, client_id: …, scopes: […], identity_claim: …, name_claim: …, label: …, allowed_tenants: […]}
-  mcp: {trusted_issuers: […]}
+  mcp:
+    trusted_issuers: […]       # shown, not edited
+    direct_push:               # the console's switch is this one entry; other entries are edited by hand
+      - {roles: [admin], collections: ["*"]}
 ```
 
 Constants, not settings: argon2id parameters, TOTP parameters, the flood ceiling, the set and table sizes, the
@@ -1074,7 +1079,7 @@ recorded. New field **`target`**: the account acted on when that is not the acto
 | `account_notices_seen` | the account | `addr`: the holder was shown an administrator's actions on the account (7: `notices`) |
 | `sessions_ended` | the account, or the admin/CLI with `target` | `reason`: `self`, `reauth_failed`, `admin`, `cli`; `detail: ["tokens:<names>", "grants:<ids>"]` |
 | `account_disabled`, `account_enabled`, `account_removed` | the admin | `target`; disable and remove list revocations |
-| `settings_changed` | the admin, or none with `because: config` for a change that arrived by a pull | `area`: `security`, `captcha`, `lockout`, `sso`, `trusted_issuers`; `detail`: the keys changed (names, and old → new for non-secret values); the commit is its own `commit` line |
+| `settings_changed` | the admin, or none with `because: config` for a change that arrived by a pull | `area`: `security`, `captcha`, `lockout`, `sso`, `mcp`, `trusted_issuers`; `detail`: the keys changed (names, and old → new for non-secret values); the commit is its own `commit` line |
 | `settings_secret_set`, `settings_secret_cleared` | the admin | `detail: ["name:captcha_secret"]` or `oidc_client_secret`; a clear caused by an issuer or client id change says `because: binding` |
 | `settings_problem` | none | `code`: `oidc_secret_binding`, `oidc_pin_mismatch`, `sso_only_without_local_admin`; shown as an admin banner until resolved |
 | `account_store_checkpoint`, `account_store_problem`, `account_store_restored`, `account_store_rekeyed` | none | as in 4.3–4.7 |

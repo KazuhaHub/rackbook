@@ -375,7 +375,8 @@ or, with `write.mode: pr`, a pull request. Design: `docs/design-audit.md`, secti
 ## Sign-in & security (`/api/admin/signin`)
 
 The page of the console where administrators change how people sign in (design:
-`docs/design-local-accounts.md`, section 9). It edits the non-secret `auth.*` keys of `rackbook.yml` as one commit through the
+`docs/design-local-accounts.md`, section 9). It edits the non-secret `auth.*` keys of `rackbook.yml` (and one entry of
+`auth.mcp.direct_push`, see `mcp.admins_direct` below) as one commit through the
 normal write path, like the role editor (`yamledit`: comments, key order and layout stay; the `Edited-by` and `Edited-via`
 trailers; the audit `commit` event; or, with `write.mode: pr`, a pull request), and the two secrets, which are write-only and
 stored in `<state-dir>/secrets.enc`, never in Git. Who may reach it: an administrator signed in on the console. An API token, an
@@ -383,12 +384,12 @@ OAuth or MCPHub access token, a viewer, an editor and an auditor who is not an a
 to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in `--read-only` mode; the preview works there).
 
 - `GET /api/admin/signin` → `{version, loads, problem?, file, settings, defaults, bounds, writeMode, readOnly, authMode,
-  auditAvailable, trustedIssuers, oidcWarning, has_captcha_secret, has_oidc_client_secret, secrets, local, sso, pins, banners}`.
+  auditAvailable, trustedIssuers, mcp, oidcWarning, has_captcha_secret, has_oidc_client_secret, secrets, local, sso, pins, banners}`.
   `settings` are the values in force (every default filled in), shaped like the keys of `rackbook.yml` under `auth`:
   `login: {mode, sso_only}`, `local: {passwordless, password_min_length, invite_ttl, reset_ttl, reauth_window}`,
   `captcha: {enabled, provider, site_key, login, links, trigger, threshold}`, `throttle: {max, window}`, `lock: {enabled, duration,
   scope}`, `nist_cap`, `twofa_limits: {totp_per_day, passkey_path_per_hour}` and `oidc: {issuer, client_id, scopes, identity_claim,
-  identity, name_claim, label, allowed_tenants}` (`identity` is `claim` or `subject`). Durations are `90m`, `24h`, `72h`. `defaults`
+  identity, name_claim, label, allowed_tenants}` (`identity` is `claim` or `subject`), and `mcp: {admins_direct}`. Durations are `90m`, `24h`, `72h`. `defaults`
   has the same shape, `bounds` maps a key (`throttle.max`) to `{min, max}` (durations in seconds). `version` is a hash of `settings`
   (not of the file: an unrelated change of `rackbook.yml` leaves it as it was). `loads` is false when the latest `rackbook.yml` does not
   load: the settings are then those of the last good file and nothing can be saved. **Secrets**: only `has_captcha_secret` and
@@ -403,6 +404,15 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   `auth.mcp.trusted_issuers` (`issuer`, `alias`, `kind`, `audience`, `introspection`), read-only. `banners` are `[{code, kind}]`:
   the `settings_problem` codes that hold now (`sso_only_without_local_admin`, `oidc_secret_binding`, `oidc_pin_mismatch`),
   `captcha_outage` and `audit_unavailable`.
+  **The MCP switch.** `settings.mcp.admins_direct` is true when `auth.mcp.direct_push` has exactly the entry
+  `{roles: [admin], collections: ["*"]}`: what admins create and update through MCP, from an AI client they signed in to, is then committed straight to the branch
+  (API tokens keep their own write mode)
+  (deletes are always pull requests; with `write.mode: pr` every write is one, so the switch has no effect). Saving `true`
+  adds that entry, `false` removes it and nothing else (the `direct_push` key goes when the entry was all it held); comments
+  and other lines stay. `mcp: {enabled, otherDirectPush}` in the answer says whether `/mcp` accepts OAuth access tokens
+  (`auth.mcp.builtin_issuer` or `trusted_issuers`) and lists the other entries as `{users, roles, collections}`: they are
+  written by hand, the console never changes them, and they apply whether the switch is on or off.
+
 **Recovery from a broken single sign-on configuration.** Saving the sign-in settings (and starting a test sign-in) from a single sign-on session needs a recent sign-in at the provider (design 6), so it needs a working live provider. If the provider is misconfigured or down, an administrator cannot save through an SSO session: sign in as a **local administrator** (`/auth/login?local=1`; a local session re-authenticates with its own password and second factor), or edit `auth.oidc` in `rackbook.yml` directly (a commit to the data repository, which the server reads on its next pull), and use `rackbook accounts recover <username> --grant-admin` if no local administrator exists.
 
 - `GET /api/admin/signin/banners` → `{banners}`: the same list, for the banner the console shows to administrators.
@@ -411,7 +421,7 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
   refusal?}`. `settings` may leave keys out (they keep their value). `secrets` is `{set: {captcha_secret?, oidc_client_secret?},
   clear: [name]}`: a blank value keeps what is stored (design 9.3: "empty means keep"), `clear` removes. `diff` is the unified diff
   of `rackbook.yml` that saving would make, `changes` the keys that change (none of them holds a secret), `areas` the audit areas
-  (`security`, `captcha`, `lockout`, `sso`), `notes` the warnings that are not refusals (`sso_sessions_end`: everyone signed in through
+  (`security`, `captcha`, `lockout`, `sso`, `mcp`), `notes` the warnings that are not refusals (`sso_sessions_end`: everyone signed in through
   SSO will be signed out, `sso_untested`, `identity_claim`), `repoints` whether the issuer, client id or identity claim change,
   `fingerprint` names the SSO settings (it holds nothing of a secret), `tested` says the caller has passed a test sign-in with these settings and the client
   secret the save would leave in force (a test made with the secret in use does not vouch for a typed one, and the reverse; the pairing is kept on the server), `secrets` what the save does with secrets (names only). A change a save
@@ -444,6 +454,7 @@ to the usual write gates (`403 cross_site`, `415`, `403 read_only` for a save in
 | 422 | `secret_from_environment` | a secret set or cleared that the environment provides |
 | 422 | `secrets_unavailable` | a secret set or cleared with no state key |
 | 422 | `pr_mode_repoint` | the issuer or client id changed in pull request mode |
+| 422 | `mcp_disabled` | `mcp.admins_direct` changed while no OAuth issuer is configured for MCP (no `auth.mcp.builtin_issuer` or `trusted_issuers`) |
 | 422 | `unknown_secret` | a secret name other than `captcha_secret` and `oidc_client_secret` |
 | 422 | `unsupported` | the layout of `rackbook.yml` cannot be edited in place (a flow list inside a flow mapping, an alias, a block scalar); `message` names it |
 | 422 | `secret_detected` | the secret scan blocks a value |
@@ -736,6 +747,8 @@ reports what this server offers. Tools: `ledger_info`, `ledger_search`,
 server are on, `sshkeys_propose` too, for an administrator's grant with the
 write scope (`mcp-surface.md`). Auth: the console's mode,
 an OAuth access token of a trusted issuer (`auth.mcp`, README), or an API token.
+Writes over `/mcp` are pull requests unless `auth.mcp.direct_push` allows a direct commit; for admins the console sets that
+with `mcp.admins_direct` (above). API tokens keep their own `write_mode`.
 `/.well-known/oauth-protected-resource` (RFC 9728, public) describes the
 resource; a missing or invalid token gets `401` with `WWW-Authenticate: Bearer
 resource_metadata="…"` (plus `scope="…"` with the built-in authorization server), a valid token without a role `403` with
