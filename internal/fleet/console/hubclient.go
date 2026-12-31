@@ -43,6 +43,7 @@ type hubClient struct {
 
 	mu             sync.Mutex
 	noConsoleUntil time.Time
+	noConsoleWait  time.Duration // how long the last 404 suspended this hub; 0 after an attach it accepted
 	watchdog       time.Duration
 }
 
@@ -73,9 +74,24 @@ func (h *hubClient) suspended(now time.Time) bool {
 	return now.Before(h.noConsoleUntil)
 }
 
-func (h *hubClient) suspend(until time.Time) {
+// suspend leaves this hub alone after a 404: first for first, then twice as long each time, up to most. It returns how long.
+// The count is this hub's own: another hub that the settings name later starts at first.
+func (h *hubClient) suspend(now time.Time, first, most time.Duration) time.Duration {
 	h.mu.Lock()
-	h.noConsoleUntil = until
+	defer h.mu.Unlock()
+	if h.noConsoleWait <= 0 {
+		h.noConsoleWait = first
+	} else {
+		h.noConsoleWait = min(h.noConsoleWait*2, most)
+	}
+	h.noConsoleUntil = now.Add(h.noConsoleWait)
+	return h.noConsoleWait
+}
+
+// accepted says that the hub took an attach: the next 404 starts the count again.
+func (h *hubClient) accepted() {
+	h.mu.Lock()
+	h.noConsoleWait = 0
 	h.mu.Unlock()
 }
 

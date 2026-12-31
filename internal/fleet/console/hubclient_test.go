@@ -273,8 +273,18 @@ func TestSuspend(t *testing.T) {
 	if h.suspended(now) {
 		t.Error("suspended at the start")
 	}
-	h.suspend(now.Add(time.Hour))
-	if !h.suspended(now.Add(time.Minute)) || h.suspended(now.Add(2*time.Hour)) {
-		t.Error("suspension window")
+	// a minute, then twice as long each time, never more than the most
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		if got := h.suspend(now, time.Minute, 5*time.Minute); got != want {
+			t.Errorf("suspension %d: %v, want %v", i, got, want)
+		}
+		if !h.suspended(now.Add(want-time.Second)) || h.suspended(now.Add(want)) {
+			t.Errorf("suspension %d: window", i)
+		}
+	}
+	// an attach that the hub accepted starts the count again
+	h.accepted()
+	if got := h.suspend(now, time.Minute, 5*time.Minute); got != time.Minute {
+		t.Errorf("after an accepted attach: %v", got)
 	}
 }

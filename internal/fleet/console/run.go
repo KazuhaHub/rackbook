@@ -34,13 +34,18 @@ type Options struct {
 
 // timing is every wait of the console.
 type timing struct {
-	offWait      time.Duration // between two reads of the settings while the console is off
-	gap          time.Duration // between a 204 (or a session) and the next attach
-	errMin       time.Duration // backoff after a failed challenge or attach
-	errMax       time.Duration
-	failMin      time.Duration // backoff after a session that failed before it was ready
-	failMax      time.Duration
-	noConsoleFor time.Duration // a hub that answered 404 is left alone this long
+	offWait time.Duration // between two reads of the settings while the console is off
+	gap     time.Duration // between a 204 (or a session) and the next attach
+	errMin  time.Duration // backoff after a failed challenge or attach
+	errMax  time.Duration
+	failMin time.Duration // backoff after a session that failed before it was ready
+	failMax time.Duration
+	// A hub that answered 404 (no console endpoints) is left alone noConsoleMin, then twice as long each time, up to
+	// noConsoleMax. Short at first: a hub that is given its console in the same change as this machine's console.json has
+	// no endpoints for the moment in between, and an hour of "not listening" would follow. An older hub costs one try (a challenge
+	// and an attach) an hour in the end.
+	noConsoleMin time.Duration
+	noConsoleMax time.Duration
 	faultWait    time.Duration // after a panic
 	handshake    time.Duration
 	authWait     time.Duration
@@ -69,7 +74,7 @@ func defaultTiming() timing {
 		offWait: 60 * time.Second, gap: time.Second,
 		errMin: 15 * time.Second, errMax: 5 * time.Minute,
 		failMin: 30 * time.Second, failMax: 10 * time.Minute,
-		noConsoleFor: time.Hour, faultWait: time.Minute,
+		noConsoleMin: time.Minute, noConsoleMax: time.Hour, faultWait: time.Minute,
 		handshake: 20 * time.Second, authWait: 20 * time.Second, settings: 10 * time.Second,
 		witness: 30 * time.Second, witnessRetry: 30 * time.Second, watchdog: holdWatchdog,
 		write: 30 * time.Second, lockCool: DefaultLockCool, rebootHold: DefaultRebootHold,
@@ -227,6 +232,7 @@ func (c *console) pass(ctx context.Context, g *guard) {
 		res, err = hub.attach(ctx, nonce)
 		if err == nil {
 			c.errBackoff = c.tm.errMin
+			hub.accepted()
 			if !res.Paired {
 				if held := time.Since(began); c.tm.shortHold > 0 && held < c.tm.shortHold {
 					// A hub that answers 204 long before its hold is over would get two handshakes a second out of us.
@@ -247,8 +253,8 @@ func (c *console) pass(ctx context.Context, g *guard) {
 	switch {
 	case ctx.Err() != nil:
 	case errors.Is(err, errNoConsole):
-		slog.Info("hub has no console endpoints, not asking it again for a while", "hub", hub.url)
-		hub.suspend(time.Now().Add(c.tm.noConsoleFor))
+		wait := hub.suspend(time.Now(), c.tm.noConsoleMin, c.tm.noConsoleMax)
+		slog.Info("hub has no console endpoints, not asking it again for a while", "hub", hub.url, "for", wait.String())
 	default:
 		slog.Warn("console attach failed", "hub", hub.url, "err", err)
 		c.sleep(ctx, agent.Jitter(c.errBackoff))
